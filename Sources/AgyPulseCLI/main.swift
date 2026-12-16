@@ -3,7 +3,8 @@ import Foundation
 
 func printUsage() {
     print("""
-    agy-pulse — Unified multi-agent AI coding telemetry CLI (Antigravity + Orca + Claude Code + Codex)
+    \(AppInfo.name) v\(AppInfo.version) — Unified multi-agent AI coding telemetry CLI
+    GitHub: \(AppInfo.repoURL) (\(AppInfo.license))
 
     Usage:
       agy-pulse [options]                     Show throughput summary
@@ -14,9 +15,12 @@ func printUsage() {
 
     Options:
       -r, --range <today|7d|30d|all>          Time window (default: today)
-      -d, --date <YYYY-MM-DD>                 Specific local date
+      -d, --date <YYYY-MM-DD>                 Specific single local date
+      --from <YYYY-MM-DD>                     Custom range start date (inclusive)
+      --to <YYYY-MM-DD>                       Custom range end date (inclusive)
       -s, --source <all|agy|orca|app|claude|codex>  Source filter (default: all)
       --json                                  Output structured JSON
+      -V, --version                           Print version & GitHub URL
       -h, --help                              Show help
     """)
 }
@@ -24,6 +28,10 @@ func printUsage() {
 let args = Array(CommandLine.arguments.dropFirst())
 if args.contains("-h") || args.contains("--help") {
     printUsage()
+    exit(0)
+}
+if args.contains("-V") || args.contains("--version") {
+    print("\(AppInfo.name) v\(AppInfo.version) (\(AppInfo.repoURL))")
     exit(0)
 }
 
@@ -39,6 +47,8 @@ if args.first == "open" {
 
 var range: TimeRange = .today
 var dateStr: String? = nil
+var fromStr: String? = nil
+var toStr: String? = nil
 var sourceFilter = "all"
 var asJSON = false
 var subcommand: String? = nil
@@ -64,6 +74,16 @@ while i < args.count {
             i += 1
             dateStr = args[i]
         }
+    case "--from":
+        if i + 1 < args.count {
+            i += 1
+            fromStr = args[i]
+        }
+    case "--to":
+        if i + 1 < args.count {
+            i += 1
+            toStr = args[i]
+        }
     case "-s", "--source":
         if i + 1 < args.count {
             i += 1
@@ -81,12 +101,10 @@ let store = TelemetryStore()
 let cliMinMtime: TimeInterval? = {
     if subcommand == "drilldown" { return nil }
     if subcommand == "live" { return Date().timeIntervalSince1970 - 600 }
-    if let ds = dateStr {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        if let d = df.date(from: ds) { return d.timeIntervalSince1970 - 3600 }
-        return nil
-    }
+    let df = DateFormatter()
+    df.dateFormat = "yyyy-MM-dd"
+    if let fs = fromStr, let d = df.date(from: fs) { return d.timeIntervalSince1970 - 3600 }
+    if let ds = dateStr, let d = df.date(from: ds) { return d.timeIntervalSince1970 - 3600 }
     let cal = Calendar.current
     let today = cal.startOfDay(for: Date())
     switch range {
@@ -148,7 +166,7 @@ if subcommand == "export-csv" {
         fputs("Error: export-csv requires <path>\n", stderr)
         exit(2)
     }
-    let csv = store.exportSessionsCSV(range: range, dateString: dateStr, sourceFilter: sourceFilter)
+    let csv = store.exportSessionsCSV(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter)
     do {
         try csv.write(toFile: outPath, atomically: true, encoding: .utf8)
         print("Exported CSV to \(outPath)")
@@ -159,7 +177,7 @@ if subcommand == "export-csv" {
     }
 }
 
-let snap = store.snapshot(range: range, dateString: dateStr, sourceFilter: sourceFilter)
+let snap = store.snapshot(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter)
 if asJSON {
     if let data = try? enc.encode(snap), let s = String(data: data, encoding: .utf8) {
         print(s)

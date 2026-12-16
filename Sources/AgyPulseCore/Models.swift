@@ -1,5 +1,13 @@
 import Foundation
 
+public enum AppInfo {
+    public static let name = "AGY Pulse"
+    public static let version = "0.2.0"
+    public static let repoName = "dff652/agy-pulse"
+    public static let repoURL = "https://github.com/dff652/agy-pulse"
+    public static let license = "MIT"
+}
+
 public enum AgentSource: String, Codable, CaseIterable, Hashable {
     case agyApp = "agy-app"
     case agyOrca = "agy-orca"
@@ -292,9 +300,13 @@ public struct NamedBucketItem: Codable, Equatable {
 }
 
 public struct DashboardPayload: Codable, Equatable {
+    public var appVersion: String
+    public var repoUrl: String
     public var window: String
     public var range: String
     public var date: String?
+    public var startDate: String?
+    public var endDate: String?
     public var isSingleDay: Bool
     public var sourceFilter: String
     public var generatedAt: String
@@ -314,6 +326,10 @@ public struct DashboardPayload: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case window, range, date, overall, alerts
+        case appVersion = "app_version"
+        case repoUrl = "repo_url"
+        case startDate = "start_date"
+        case endDate = "end_date"
         case isSingleDay = "is_single_day"
         case sourceFilter = "source_filter"
         case generatedAt = "generated_at"

@@ -13,6 +13,7 @@ final class PopoverViewController: NSViewController {
     var onOpenAlerts: (() -> Void)?
     var onOpenSession: ((String) -> Void)?
     var onSelectSource: ((String) -> Void)?
+    var onOpenGitHub: (() -> Void)?
     var onRefresh: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -29,13 +30,14 @@ final class PopoverViewController: NSViewController {
             onOpenDashboard: { [weak self] in self?.onOpenDashboard?() },
             onOpenAlerts: { [weak self] in self?.onOpenAlerts?() },
             onOpenSession: { [weak self] cid in self?.onOpenSession?(cid) },
+            onOpenGitHub: { [weak self] in self?.onOpenGitHub?() },
             onRefresh: { [weak self] in self?.onRefresh?() },
             onQuit: { [weak self] in self?.onQuit?() }
         )
         let host = NSHostingController(rootView: rootView)
         self.hostingController = host
         self.addChild(host)
-        host.view.frame = NSRect(x: 0, y: 0, width: 400, height: 528)
+        host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 576)
         self.view = host.view
     }
 
@@ -68,11 +70,12 @@ struct PopoverContentView: View {
     let onOpenDashboard: () -> Void
     let onOpenAlerts: () -> Void
     let onOpenSession: (String) -> Void
+    let onOpenGitHub: () -> Void
     let onRefresh: () -> Void
     let onQuit: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             headerBar
             channelPicker
 
@@ -96,19 +99,28 @@ struct PopoverContentView: View {
             Spacer(minLength: 0)
             footerBar
         }
-        .padding(14)
-        .frame(width: 400, height: 528)
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .frame(width: 416, height: 576, alignment: .top)
     }
 
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 14, weight: .bold))
+                .font(.system(size: 13.5, weight: .bold))
                 .foregroundColor(.accentColor)
-            Text("AGY Pulse")
-                .font(.system(size: 15, weight: .bold))
+            Text(AppInfo.name)
+                .font(.system(size: 14.5, weight: .bold))
+            Text("v\(AppInfo.version)")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(Color.primary.opacity(0.06))
+                .cornerRadius(4)
 
             if let lp = model.snap?.livePulse {
                 let isActive = lp.activeSessionsCount > 0 || lp.reqs1m > 0
@@ -117,11 +129,11 @@ struct PopoverContentView: View {
                         .fill(isActive ? Color.green : Color.secondary.opacity(0.45))
                         .frame(width: 6, height: 6)
                     Text(isActive ? "LIVE · \(lp.activeSessionsCount)" : "空闲")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(isActive ? .green : .secondary)
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
                 .background((isActive ? Color.green : Color.secondary).opacity(0.12))
                 .clipShape(Capsule())
             }
@@ -130,7 +142,7 @@ struct PopoverContentView: View {
 
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -140,6 +152,7 @@ struct PopoverContentView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }
+        .frame(height: 26)
     }
 
     // MARK: - Channel Segmented Switcher
@@ -335,9 +348,9 @@ struct PopoverContentView: View {
     // MARK: - Active & Recent Sessions
 
     private func sessionsSection(_ snap: DashboardPayload) -> some View {
-        let rows = Array(snap.sessionsList.prefix(4))
+        let rows = Array(snap.sessionsList.prefix(8))
         let hasLive = rows.contains { $0.isLive }
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(hasLive ? "活跃 & 最近会话（点击查看逐轮曲线）" : "今日最近会话 & 上下文水位（点击下钻）")
                     .font(.system(size: 11, weight: .semibold))
@@ -359,11 +372,15 @@ struct PopoverContentView: View {
                 }
                 .background(cardBackground)
             } else {
-                VStack(spacing: 6) {
-                    ForEach(rows, id: \.conversationId) { s in
-                        sessionRow(s)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 5.5) {
+                        ForEach(rows, id: \.conversationId) { s in
+                            sessionRow(s)
+                        }
                     }
+                    .padding(.vertical, 1)
                 }
+                .frame(maxHeight: 205)
             }
         }
     }
@@ -450,12 +467,24 @@ struct PopoverContentView: View {
 
             Spacer()
 
+            Button(action: onOpenGitHub) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 10))
+                    Text("GitHub")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(AppInfo.repoURL)
+
             Button("退出", action: onQuit)
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
         }
-        .padding(.top, 2)
+        .frame(height: 24)
     }
 
     // MARK: - Helpers

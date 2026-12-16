@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // Active UI filter state mirrored for automatic FSEvents live push
     private var currentRange: TimeRange = .today
     private var currentDate: String? = nil
+    private var currentStartDate: String? = nil
+    private var currentEndDate: String? = nil
     private var currentSource: String = "all"
     private var popoverSource: String = "all"
     private var pendingTabToOpen: String? = nil
@@ -90,6 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self.pushLiveUpdate()
             }
         }
+        popoverVC.onOpenGitHub = { [weak self] in
+            self?.popover.performClose(nil)
+            if let url = URL(string: AppInfo.repoURL) {
+                NSWorkspace.shared.open(url)
+            }
+        }
         popoverVC.onRefresh = { [weak self] in
             self?.bgQueue.async {
                 _ = self?.store.refreshIncremental()
@@ -102,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         popover.contentViewController = popoverVC
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 400, height: 528)
+        popover.contentSize = NSSize(width: 416, height: 576)
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -134,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             backing: .buffered,
             defer: false
         )
-        win.title = "AGY Pulse · 全渠道 AI 吞吐监控台"
+        win.title = "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI 吞吐监控台"
         win.minSize = NSSize(width: 900, height: 620)
         win.center()
         win.isReleasedWhenClosed = false
@@ -226,10 +234,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
 
         let viewSnap: DashboardPayload
-        if currentRange == .today && currentDate == nil && currentSource == "all" {
+        if currentRange == .today && currentDate == nil && currentStartDate == nil && currentEndDate == nil && currentSource == "all" {
             viewSnap = todayAllSnap
         } else {
-            viewSnap = store.snapshot(range: currentRange, dateString: currentDate, sourceFilter: currentSource)
+            viewSnap = store.snapshot(
+                range: currentRange,
+                dateString: currentDate,
+                startDate: currentStartDate,
+                endDate: currentEndDate,
+                sourceFilter: currentSource
+            )
         }
 
         let jsonStr: String?
@@ -275,11 +289,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "getStats":
             let rStr = (body["range"] as? String) ?? "today"
             let dStr = (body["date"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sDate = (body["startDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let eDate = (body["endDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let sStr = (body["source"] as? String) ?? "all"
             let force = (body["force"] as? Bool) ?? false
 
             currentRange = TimeRange(rawValue: rStr) ?? .today
             currentDate = (dStr?.isEmpty == false) ? dStr : nil
+            currentStartDate = (sDate?.isEmpty == false) ? sDate : nil
+            currentEndDate = (eDate?.isEmpty == false) ? eDate : nil
             currentSource = sStr
 
             bgQueue.async { [weak self] in
@@ -305,13 +323,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "exportCSV":
             let r = TimeRange(rawValue: (body["range"] as? String) ?? "today") ?? .today
             let d = (body["date"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
+            let fnameSuffix: String
+            if let sd = sd, let ed = ed {
+                fnameSuffix = sd == ed ? sd : "\(sd)_to_\(ed)"
+            } else {
+                fnameSuffix = d ?? r.rawValue
+            }
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
-                let csv = self.store.exportSessionsCSV(range: r, dateString: d, sourceFilter: s)
+                let csv = self.store.exportSessionsCSV(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
                 DispatchQueue.main.async {
                     self.saveWithPanel(
-                        defaultName: "agy-pulse-\(d ?? r.rawValue).csv",
+                        defaultName: "agy-pulse-\(fnameSuffix).csv",
                         content: Data(csv.utf8),
                         contentType: .commaSeparatedText
                     )
@@ -321,16 +347,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "exportJSON":
             let r = TimeRange(rawValue: (body["range"] as? String) ?? "today") ?? .today
             let d = (body["date"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
+            let fnameSuffix: String
+            if let sd = sd, let ed = ed {
+                fnameSuffix = sd == ed ? sd : "\(sd)_to_\(ed)"
+            } else {
+                fnameSuffix = d ?? r.rawValue
+            }
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
-                let snap = self.store.snapshot(range: r, dateString: d, sourceFilter: s)
+                let snap = self.store.snapshot(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
                 let pretty = JSONEncoder()
                 pretty.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 guard let data = try? pretty.encode(snap) else { return }
                 DispatchQueue.main.async {
                     self.saveWithPanel(
-                        defaultName: "agy-pulse-\(d ?? r.rawValue).json",
+                        defaultName: "agy-pulse-\(fnameSuffix).json",
                         content: data,
                         contentType: .json
                     )
@@ -339,6 +373,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         case "openPricingConfig":
             openOrCreatePricingConfig()
+
+        case "openExternalURL":
+            if let raw = body["url"] as? String,
+               raw.hasPrefix("https://github.com/"),
+               let url = URL(string: raw) {
+                NSWorkspace.shared.open(url)
+            }
 
         default:
             break
@@ -388,6 +429,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于 \(AppInfo.name) v\(AppInfo.version)", action: #selector(menuAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "GitHub 仓库 (\(AppInfo.repoName))", action: #selector(menuOpenGitHub), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "显示主大盘", action: #selector(menuShowWindow), keyEquivalent: "0")
         appMenu.addItem(withTitle: "立即刷新", action: #selector(menuRefresh), keyEquivalent: "r")
         appMenu.addItem(NSMenuItem.separator())
@@ -412,6 +456,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc private func menuShowWindow() { showMainWindow() }
+    @objc private func menuAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: AppInfo.name,
+            .applicationVersion: AppInfo.version,
+            .credits: NSAttributedString(string: "GitHub: \(AppInfo.repoURL)\nLicense: \(AppInfo.license)\n原生 macOS 多 Agent AI 吞吐监控台"),
+        ])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @objc private func menuOpenGitHub() {
+        if let url = URL(string: AppInfo.repoURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
     @objc private func menuRefresh() {
         bgQueue.async { [weak self] in
             _ = self?.store.refreshIncremental()

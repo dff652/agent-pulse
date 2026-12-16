@@ -329,6 +329,8 @@ public final class TelemetryStore {
     public func snapshot(
         range: TimeRange = .today,
         dateString: String? = nil,
+        startDate: String? = nil,
+        endDate: String? = nil,
         sourceFilter: String = "all",
         now: Date = Date()
     ) -> DashboardPayload {
@@ -340,7 +342,18 @@ public final class TelemetryStore {
         lock.unlock()
 
         let cal = Calendar.current
-        let (startTs, endTs, windowLabel, isSingleDay) = resolveWindow(range: range, dateString: dateString, now: now, cal: cal)
+        let resolved = resolveWindow(
+            range: range,
+            dateString: dateString,
+            startDate: startDate,
+            endDate: endDate,
+            now: now,
+            cal: cal
+        )
+        let startTs = resolved.startTs
+        let endTs = resolved.endTs
+        let windowLabel = resolved.label
+        let isSingleDay = resolved.isSingleDay
 
         let filtered = allTurns.filter { rec in
             if !matchesSourceFilter(rec.source, filter: sourceFilter) { return false }
@@ -457,16 +470,24 @@ public final class TelemetryStore {
             return $0.timestamp > $1.timestamp
         }
 
-        // Fill continuous day range for 7d/30d
+        // Fill continuous day range for 7d/30d and custom multi-day ranges
         var dayItems: [NamedBucketItem] = []
         if !isSingleDay, let sTs = startTs {
             var cur = cal.startOfDay(for: Date(timeIntervalSince1970: sTs))
-            let endDay = cal.startOfDay(for: now)
-            while cur <= endDay {
+            let endDay: Date
+            if let eTs = endTs {
+                // endTs is exclusive next-day midnight, so inclusive last day is eTs - 1s
+                endDay = cal.startOfDay(for: Date(timeIntervalSince1970: eTs - 1))
+            } else {
+                endDay = cal.startOfDay(for: now)
+            }
+            var guardDays = 0
+            while cur <= endDay && guardDays < 400 {
                 let dk = dayFmt.string(from: cur)
                 dayItems.append(NamedBucketItem(name: dk, stats: (byDayAcc[dk] ?? BucketAcc()).finalize()))
                 guard let next = cal.date(byAdding: .day, value: 1, to: cur) else { break }
                 cur = next
+                guardDays += 1
             }
         } else {
             dayItems = byDayAcc.keys.sorted().map { NamedBucketItem(name: $0, stats: byDayAcc[$0]!.finalize()) }
@@ -480,9 +501,13 @@ public final class TelemetryStore {
         let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
 
         return DashboardPayload(
+            appVersion: AppInfo.version,
+            repoUrl: AppInfo.repoURL,
             window: windowLabel,
             range: range.rawValue,
             date: dateString,
+            startDate: resolved.normStart,
+            endDate: resolved.normEnd,
             isSingleDay: isSingleDay,
             sourceFilter: sourceFilter,
             generatedAt: fullFmt.string(from: now),
@@ -582,8 +607,20 @@ public final class TelemetryStore {
         )
     }
 
-    public func exportSessionsCSV(range: TimeRange, dateString: String?, sourceFilter: String) -> String {
-        let snap = snapshot(range: range, dateString: dateString, sourceFilter: sourceFilter)
+    public func exportSessionsCSV(
+        range: TimeRange,
+        dateString: String?,
+        startDate: String? = nil,
+        endDate: String? = nil,
+        sourceFilter: String
+    ) -> String {
+        let snap = snapshot(
+            range: range,
+            dateString: dateString,
+            startDate: startDate,
+            endDate: endDate,
+            sourceFilter: sourceFilter
+        )
         var lines: [String] = []
         lines.append("last_active,source,project,title,conversation_id,model,reqs,total_tokens,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,active_context_tokens,cache_hit_pct,tool_calls,est_cost_usd,alerts")
         for s in snap.sessionsList {
@@ -782,31 +819,53 @@ public final class TelemetryStore {
     private func resolveWindow(
         range: TimeRange,
         dateString: String?,
+        startDate: String?,
+        endDate: String?,
         now: Date,
         cal: Calendar
-    ) -> (TimeInterval?, TimeInterval?, String, Bool) {
+    ) -> (startTs: TimeInterval?, endTs: TimeInterval?, label: String, isSingleDay: Bool, normStart: String?, normEnd: String?) {
         let dayFmt = DateFormatter()
         dayFmt.dateFormat = "yyyy-MM-dd"
         dayFmt.timeZone = cal.timeZone
 
+        // Custom inclusive date range: startDate ~ endDate
+        let rawS = startDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawE = endDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedS = (rawS?.isEmpty == false) ? dayFmt.date(from: rawS!) : nil
+        let parsedE = (rawE?.isEmpty == false) ? dayFmt.date(from: rawE!) : nil
+        if parsedS != nil || parsedE != nil {
+            var d1 = cal.startOfDay(for: parsedS ?? parsedE!)
+            var d2 = cal.startOfDay(for: parsedE ?? parsedS!)
+            if d1 > d2 { swap(&d1, &d2) }
+            let endExcl = cal.date(byAdding: .day, value: 1, to: d2)!
+            let sStr = dayFmt.string(from: d1)
+            let eStr = dayFmt.string(from: d2)
+            let single = (sStr == eStr)
+            let label = single ? sStr : "\(sStr) ~ \(eStr)"
+            return (d1.timeIntervalSince1970, endExcl.timeIntervalSince1970, label, single, sStr, eStr)
+        }
+
         if let ds = dateString, !ds.isEmpty, let parsedDate = dayFmt.date(from: ds) {
             let start = cal.startOfDay(for: parsedDate)
             let end = cal.date(byAdding: .day, value: 1, to: start)!
-            return (start.timeIntervalSince1970, end.timeIntervalSince1970, ds, true)
+            return (start.timeIntervalSince1970, end.timeIntervalSince1970, ds, true, ds, ds)
         }
 
         let todayStart = cal.startOfDay(for: now)
+        let todayStr = dayFmt.string(from: todayStart)
         switch range {
         case .today:
-            return (todayStart.timeIntervalSince1970, nil, "今天 (\(dayFmt.string(from: todayStart)))", true)
+            return (todayStart.timeIntervalSince1970, nil, "今天 (\(todayStr))", true, todayStr, todayStr)
         case .sevenDays:
             let start = cal.date(byAdding: .day, value: -6, to: todayStart)!
-            return (start.timeIntervalSince1970, nil, "近 7 天 (\(dayFmt.string(from: start)) ~ \(dayFmt.string(from: todayStart)))", false)
+            let sStr = dayFmt.string(from: start)
+            return (start.timeIntervalSince1970, nil, "近 7 天 (\(sStr) ~ \(todayStr))", false, sStr, todayStr)
         case .thirtyDays:
             let start = cal.date(byAdding: .day, value: -29, to: todayStart)!
-            return (start.timeIntervalSince1970, nil, "近 30 天 (\(dayFmt.string(from: start)) ~ \(dayFmt.string(from: todayStart)))", false)
+            let sStr = dayFmt.string(from: start)
+            return (start.timeIntervalSince1970, nil, "近 30 天 (\(sStr) ~ \(todayStr))", false, sStr, todayStr)
         case .all:
-            return (nil, nil, "全部历史", false)
+            return (nil, nil, "全部历史", false, nil, nil)
         }
     }
 

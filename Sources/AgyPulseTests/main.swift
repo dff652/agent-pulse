@@ -137,6 +137,17 @@ do {
     let csv = store.exportSessionsCSV(range: .today, dateString: nil, sourceFilter: "all")
     expect(csv.hasPrefix("\u{FEFF}last_active,source,project"), "CSV starts with UTF-8 BOM + header")
     expect(csv.contains("sess-alert") && csv.contains("sess-orca"), "CSV includes both sessions")
+
+    // Custom date range & auto-swap verification
+    let df = DateFormatter()
+    df.dateFormat = "yyyy-MM-dd"
+    let todayStr = df.string(from: now)
+    let yestStr = df.string(from: Calendar.current.date(byAdding: .day, value: -2, to: now)!)
+    let rangeSnap = store.snapshot(range: .today, startDate: todayStr, endDate: yestStr, sourceFilter: "all", now: now)
+    expect(!rangeSnap.isSingleDay && rangeSnap.byDay.count == 3, "Reversed start/end range auto-swaps and produces 3 continuous day buckets, got \(rangeSnap.byDay.count)")
+    expect(rangeSnap.appVersion == AppInfo.version && rangeSnap.repoUrl == AppInfo.repoURL, "AppInfo version & repoUrl included in payload")
+    let singleSnap = store.snapshot(range: .today, startDate: todayStr, endDate: todayStr, sourceFilter: "all", now: now)
+    expect(singleSnap.isSingleDay && singleSnap.overall.reqs == 3, "Single-day custom range sets isSingleDay=true")
 }
 
 print("AgyPulseTests: \(passed) passed, \(failed) failed")
