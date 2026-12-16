@@ -3,9 +3,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/build"
-APP_BUNDLE="$BUILD_DIR/AGY Pulse.app"
+APP_BUNDLE="$BUILD_DIR/AgentPulse.app"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-VERSION="${AGY_PULSE_VERSION:-0.2.0}"
+VERSION="${AGENT_PULSE_VERSION:-0.3.0}"
 
 cd "$ROOT"
 
@@ -19,9 +19,9 @@ echo "[2/4] Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-cp "$BIN_DIR/AgyPulseApp" "$APP_BUNDLE/Contents/MacOS/AgyPulseApp"
-cp "$BIN_DIR/agy-pulse" "$BUILD_DIR/agy-pulse"
-cp "$ROOT/Sources/AgyPulseApp/Resources/dashboard.html" "$APP_BUNDLE/Contents/Resources/dashboard.html"
+cp "$BIN_DIR/AgentPulseApp" "$APP_BUNDLE/Contents/MacOS/AgentPulseApp"
+cp "$BIN_DIR/agent-pulse" "$BUILD_DIR/agent-pulse"
+cp "$ROOT/Sources/AgentPulseApp/Resources/dashboard.html" "$APP_BUNDLE/Contents/Resources/dashboard.html"
 
 # Generate clean vector-rendered macOS app icon (.icns) using Swift CoreGraphics + iconutil
 ICONSET="$BUILD_DIR/AppIcon.iconset"
@@ -93,17 +93,17 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>AGY Pulse</string>
+  <string>AgentPulse</string>
   <key>CFBundleExecutable</key>
-  <string>AgyPulseApp</string>
+  <string>AgentPulseApp</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>io.agypulse.desktop</string>
+  <string>io.agentpulse.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>AGY Pulse</string>
+  <string>AgentPulse</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -120,8 +120,8 @@ EOF
 
 echo "[3/4] Code-signing ($CODESIGN_IDENTITY)..."
 codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP_BUNDLE"
-codesign --force --sign "$CODESIGN_IDENTITY" "$BUILD_DIR/agy-pulse"
+codesign --force --sign "$CODESIGN_IDENTITY" "$BUILD_DIR/agent-pulse"
 
 echo "[4/4] Done:"
 echo "  App : $APP_BUNDLE"
-echo "  CLI : $BUILD_DIR/agy-pulse"
+echo "  CLI : $BUILD_DIR/agent-pulse"

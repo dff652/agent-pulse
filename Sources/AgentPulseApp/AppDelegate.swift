@@ -1,5 +1,6 @@
-import AgyPulseCore
+import AgentPulseCore
 import AppKit
+import ServiceManagement
 import UniformTypeIdentifiers
 import WebKit
 
@@ -23,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var pendingTabToOpen: String? = nil
     private var pendingDrilldownCid: String? = nil
 
-    private let bgQueue = DispatchQueue(label: "io.agy-pulse.compute", qos: .userInitiated)
+    private let bgQueue = DispatchQueue(label: "io.agentpulse.compute", qos: .userInitiated)
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.withoutEscapingSlashes]
@@ -60,14 +61,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         store.stopWatching()
     }
 
+    // MARK: - Launch at Login (macOS 13+ native SMAppService)
+
+    private func isLaunchAtLoginEnabled() -> Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            // Silently ignore if running unsigned from .build; works cleanly from /Applications/AgentPulse.app
+        }
+    }
+
     // MARK: - Status Bar & Popover
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let btn = statusItem.button {
-            btn.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "AGY Pulse")
+            btn.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name)
             btn.imagePosition = .imageLeading
-            btn.title = " AGY"
+            btn.title = " Pulse"
             btn.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             btn.action = #selector(togglePopover(_:))
             btn.target = self
@@ -80,6 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         popoverVC.onOpenAlerts = { [weak self] in
             self?.popover.performClose(nil)
             self?.showMainWindow(selectTab: "alerts")
+        }
+        popoverVC.onOpenSettings = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.showMainWindow(selectTab: "settings")
         }
         popoverVC.onOpenSession = { [weak self] cid in
             self?.popover.performClose(nil)
@@ -130,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     private func setupMainWindow() {
         let cfg = WKWebViewConfiguration()
-        cfg.userContentController.add(self, name: "agyPulse")
+        cfg.userContentController.add(self, name: "agentPulse")
 
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = self
@@ -142,8 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             backing: .buffered,
             defer: false
         )
-        win.title = "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI 吞吐监控台"
-        win.minSize = NSSize(width: 900, height: 620)
+        win.title = "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台"
+        win.minSize = NSSize(width: 920, height: 640)
         win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
@@ -173,7 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         #endif
         let fallback = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("Sources/AgyPulseApp/Resources/dashboard.html")
+            .appendingPathComponent("Sources/AgentPulseApp/Resources/dashboard.html")
         return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
     }
 
@@ -202,7 +225,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func windowWillClose(_ notification: Notification) {
-        // Keep running quietly in macOS menu bar when main window closes
         NSApp.setActivationPolicy(.accessory)
     }
 
@@ -225,12 +247,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - Live Push
 
     private func pushLiveUpdate() {
-        let todayAllSnap = store.snapshot(range: .today, dateString: nil, sourceFilter: "all")
+        let loginEnabled = isLaunchAtLoginEnabled()
+        let todayAllSnap = store.snapshot(range: .today, sourceFilter: "all", launchAtLogin: loginEnabled)
         let popoverSnap: DashboardPayload
         if popoverSource == "all" {
             popoverSnap = todayAllSnap
         } else {
-            popoverSnap = store.snapshot(range: .today, dateString: nil, sourceFilter: popoverSource)
+            popoverSnap = store.snapshot(range: .today, sourceFilter: popoverSource, launchAtLogin: loginEnabled)
         }
 
         let viewSnap: DashboardPayload
@@ -242,7 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 dateString: currentDate,
                 startDate: currentStartDate,
                 endDate: currentEndDate,
-                sourceFilter: currentSource
+                sourceFilter: currentSource,
+                launchAtLogin: loginEnabled
             )
         }
 
@@ -259,27 +283,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.updateStatusBarTitle(todayAllSnap)
             self.popoverVC.update(with: popoverSnap, allSourcesSummary: todayAllSnap.bySource, selectedSource: selectedPopSrc)
             if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
-                self.webView?.evaluateJavaScript("window.__agyReceiveStats && window.__agyReceiveStats(\(jsPayload));")
+                self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
             }
         }
     }
 
     private func updateStatusBarTitle(_ snap: DashboardPayload) {
         guard let btn = statusItem.button else { return }
+        let mode = snap.settings.menuBarMode
         let pulse = snap.livePulse
-        if pulse.activeSessionsCount > 0 && pulse.tokensPerMin1m > 0 {
-            btn.title = " \(formatCompact(pulse.tokensPerMin1m))/m · \(pulse.activeSessionsCount)"
-        } else if pulse.activeSessionsCount > 0 {
-            btn.title = " \(formatCompact(pulse.tokensPerMin5m))/m · \(pulse.activeSessionsCount)"
-        } else {
-            btn.title = " \(formatCompact(snap.overall.total))"
+        switch mode {
+        case "icon_only":
+            btn.title = ""
+        case "cost":
+            btn.title = String(format: " $%.1f", snap.overall.estCostUsd)
+        case "live_tpm":
+            if pulse.totalTpm1m > 0 {
+                btn.title = " \(formatCompact(pulse.totalTpm1m)) TPM · \(pulse.activeSessionsCount)"
+            } else if pulse.totalTpm5m > 0 {
+                btn.title = " \(formatCompact(pulse.totalTpm5m)) TPM"
+            } else {
+                btn.title = " \(formatCompact(snap.overall.total))"
+            }
+        case "output_tps":
+            if pulse.outputTokPerSec1m > 0 {
+                btn.title = " \(Int(pulse.outputTokPerSec1m.rounded())) tok/s"
+            } else if pulse.outputTokPerSec5m > 0 {
+                btn.title = " \(Int(pulse.outputTokPerSec5m.rounded())) tok/s"
+            } else {
+                btn.title = " 0 tok/s"
+            }
+        default: // "throughput"
+            if pulse.activeSessionsCount > 0 && pulse.totalTpm1m > 0 {
+                btn.title = " \(formatCompact(pulse.totalTpm1m))/m · \(pulse.activeSessionsCount)"
+            } else {
+                btn.title = " \(formatCompact(snap.overall.total))"
+            }
         }
     }
 
     // MARK: - WKScriptMessageHandler Bridge
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "agyPulse",
+        guard message.name == "agentPulse",
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else {
             return
@@ -316,8 +362,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     return
                 }
                 DispatchQueue.main.async {
-                    self.webView?.evaluateJavaScript("window.__agyReceiveDrilldown && window.__agyReceiveDrilldown(\(jsStr));")
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveDrilldown && window.__pulseReceiveDrilldown(\(jsStr));")
                 }
+            }
+
+        case "saveSettings":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.store.settingsStore.update { s in
+                    if let m = body["menuBarMode"] as? String { s.menuBarMode = m }
+                    if let w = (body["contextWarnThreshold"] as? NSNumber)?.int64Value { s.contextWarnThreshold = w }
+                    if let c = (body["contextCriticalThreshold"] as? NSNumber)?.int64Value { s.contextCriticalThreshold = c }
+                    if let d = (body["cacheCliffDropPct"] as? NSNumber)?.doubleValue { s.cacheCliffDropPct = d }
+                    if let a = (body["activeAlertWindowMinutes"] as? NSNumber)?.intValue { s.activeAlertWindowMinutes = a }
+                }
+                self.pushLiveUpdate()
+            }
+
+        case "setLaunchAtLogin":
+            if let enabled = body["enabled"] as? Bool {
+                setLaunchAtLogin(enabled)
+                bgQueue.async { [weak self] in self?.pushLiveUpdate() }
+            }
+
+        case "muteAlert":
+            if let aid = body["alertId"] as? String, !aid.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.store.settingsStore.update { s in
+                        if !s.mutedAlertIds.contains(aid) {
+                            s.mutedAlertIds.append(aid)
+                        }
+                    }
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "clearMutedAlerts":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.store.settingsStore.update { $0.mutedAlertIds.removeAll() }
+                self.pushLiveUpdate()
+            }
+
+        case "savePricingRules":
+            if let arr = body["rules"] as? [[String: Any]] {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    var map: [String: ModelPrice] = [:]
+                    for row in arr {
+                        guard let prefix = (row["prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !prefix.isEmpty else { continue }
+                        let inp = (row["input_per_million"] as? NSNumber)?.doubleValue ?? 1.5
+                        let cr = (row["cache_read_per_million"] as? NSNumber)?.doubleValue ?? 0.15
+                        let cw = (row["cache_write_per_million"] as? NSNumber)?.doubleValue ?? inp
+                        let outp = (row["output_per_million"] as? NSNumber)?.doubleValue ?? 10.0
+                        let win = (row["context_window"] as? NSNumber)?.int64Value ?? 1_000_000
+                        map[prefix] = ModelPrice(
+                            inputPerMillion: max(0, inp),
+                            cacheReadPerMillion: max(0, cr),
+                            cacheWritePerMillion: max(0, cw),
+                            outputPerMillion: max(0, outp),
+                            contextWindow: max(10_000, win)
+                        )
+                    }
+                    self.store.pricing.saveOverrides(map)
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "resetPricingDefaults":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.store.pricing.resetToDefaults()
+                self.pushLiveUpdate()
             }
 
         case "exportCSV":
@@ -326,18 +444,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
-            let fnameSuffix: String
-            if let sd = sd, let ed = ed {
-                fnameSuffix = sd == ed ? sd : "\(sd)_to_\(ed)"
-            } else {
-                fnameSuffix = d ?? r.rawValue
-            }
+            let suffix = (sd != nil && ed != nil) ? (sd == ed ? sd! : "\(sd!)_to_\(ed!)") : (d ?? r.rawValue)
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
                 let csv = self.store.exportSessionsCSV(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
                 DispatchQueue.main.async {
                     self.saveWithPanel(
-                        defaultName: "agy-pulse-\(fnameSuffix).csv",
+                        defaultName: "agent-pulse-\(suffix).csv",
                         content: Data(csv.utf8),
                         contentType: .commaSeparatedText
                     )
@@ -350,12 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
-            let fnameSuffix: String
-            if let sd = sd, let ed = ed {
-                fnameSuffix = sd == ed ? sd : "\(sd)_to_\(ed)"
-            } else {
-                fnameSuffix = d ?? r.rawValue
-            }
+            let suffix = (sd != nil && ed != nil) ? (sd == ed ? sd! : "\(sd!)_to_\(ed!)") : (d ?? r.rawValue)
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
                 let snap = self.store.snapshot(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
@@ -364,15 +472,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 guard let data = try? pretty.encode(snap) else { return }
                 DispatchQueue.main.async {
                     self.saveWithPanel(
-                        defaultName: "agy-pulse-\(fnameSuffix).json",
+                        defaultName: "agent-pulse-\(suffix).json",
                         content: data,
                         contentType: .json
                     )
                 }
             }
-
-        case "openPricingConfig":
-            openOrCreatePricingConfig()
 
         case "openExternalURL":
             if let raw = body["url"] as? String,
@@ -404,25 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
     }
 
-    private func openOrCreatePricingConfig() {
-        let url = PricingCatalog.defaultConfigPath
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: url.path) {
-            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            var template: [String: ModelPrice] = [:]
-            for (prefix, price) in PricingCatalog.defaultRules {
-                template[prefix] = price
-            }
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? enc.encode(template) {
-                try? data.write(to: url)
-            }
-        }
-        NSWorkspace.shared.open(url)
-    }
-
-    // MARK: - App Menu (Cmd+C, Cmd+W, Cmd+Q, Cmd+R)
+    // MARK: - App Menu
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
@@ -432,10 +519,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         appMenu.addItem(withTitle: "关于 \(AppInfo.name) v\(AppInfo.version)", action: #selector(menuAbout), keyEquivalent: "")
         appMenu.addItem(withTitle: "GitHub 仓库 (\(AppInfo.repoName))", action: #selector(menuOpenGitHub), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "偏好设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         appMenu.addItem(withTitle: "显示主大盘", action: #selector(menuShowWindow), keyEquivalent: "0")
         appMenu.addItem(withTitle: "立即刷新", action: #selector(menuRefresh), keyEquivalent: "r")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "退出 AGY Pulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 \(AppInfo.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
@@ -456,6 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc private func menuShowWindow() { showMainWindow() }
+    @objc private func menuOpenSettings() { showMainWindow(selectTab: "settings") }
     @objc private func menuAbout() {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: AppInfo.name,

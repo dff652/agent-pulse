@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AGY Pulse · 全渠道 AI 吞吐监控台</title>
+<title>AgentPulse · 全渠道 AI Coding Agent 吞吐监控台</title>
 <style>
 :root {
   --bg: #f4f6fa;
@@ -54,7 +54,7 @@ body {
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
-td, .mono, code { user-select: text; }
+td, .mono, code, input { user-select: text; }
 .wrap { max-width: 1360px; margin: 0 auto; padding: 16px 22px 36px; }
 
 /* Header */
@@ -67,11 +67,16 @@ td, .mono, code { user-select: text; }
   width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(135deg, #0f172a 0%, #2563eb 55%, #7c3aed 100%);
   color: #fff; display: grid; place-items: center;
-  font-weight: 800; font-size: 14px; letter-spacing: -0.5px;
+  font-weight: 800; font-size: 15px;
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
 }
 .brand-title { font-weight: 700; font-size: 16.5px; letter-spacing: -0.2px; }
 .brand-sub { font-size: 12px; color: var(--muted); }
+.ver-pill {
+  font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
+  background: var(--surface-soft); border: 1px solid var(--border); color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .pill-status {
   display: inline-flex; align-items: center; gap: 6px;
@@ -93,6 +98,9 @@ td, .mono, code { user-select: text; }
   transition: background 0.15s, border-color 0.15s;
 }
 .btn:hover { background: var(--surface-soft); border-color: var(--accent); }
+.btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn-primary:hover { background: var(--accent); opacity: 0.92; color: #fff; }
+.btn-sm { height: 25px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
 
 /* Toolbar */
 .toolbar {
@@ -132,6 +140,8 @@ td, .mono, code { user-select: text; }
   background: var(--surface); color: var(--accent); font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
+
+/* Custom Date Range Popover */
 .date-wrap { position: relative; display: inline-flex; }
 .date-trigger {
   height: 28px; padding: 0 9px; border-radius: 7px;
@@ -163,19 +173,6 @@ td, .mono, code { user-select: text; }
   font-size: 12px; font-family: inherit; width: 100%;
 }
 .dp-actions { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-.btn-primary {
-  background: var(--accent); color: #fff; border-color: var(--accent);
-}
-.btn-primary:hover { background: var(--accent); opacity: 0.92; color: #fff; }
-.ver-pill {
-  font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
-  background: var(--surface-soft); border: 1px solid var(--border); color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.link-inline {
-  color: var(--accent); cursor: pointer; text-decoration: none; font-weight: 500;
-}
-.link-inline:hover { text-decoration: underline; }
 
 /* Live Pulse Banner */
 .pulse-banner {
@@ -185,17 +182,19 @@ td, .mono, code { user-select: text; }
   display: flex; align-items: center; justify-content: space-between;
   gap: 14px; flex-wrap: wrap;
 }
-.pulse-metrics { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.pulse-metrics { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .pm-item { display: flex; flex-direction: column; }
 .pm-label { font-size: 11px; color: var(--muted); }
-.pm-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pm-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .pulse-active-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .active-chip {
   font-size: 11.5px; padding: 4px 9px; border-radius: 8px;
   background: var(--surface); border: 1px solid var(--border);
   cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  max-width: 260px;
 }
 .active-chip:hover { border-color: var(--accent); }
+.chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
 
 /* KPI Grid */
 .kpi-grid {
@@ -264,7 +263,7 @@ td, .mono, code { user-select: text; }
 }
 
 .panel-head {
-  display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap;
 }
 .panel-title { font-weight: 600; font-size: 13.5px; }
 .panel-sub { font-size: 11.5px; color: var(--muted); }
@@ -311,16 +310,43 @@ tbody tr:hover { background: var(--surface-soft); }
 .tag-warn { background: var(--amber-soft); color: var(--amber); }
 
 /* Alert cards */
-.alert-list { display: flex; flex-direction: column; gap: 10px; }
+.alert-list { display: flex; flex-direction: column; gap: 9px; }
 .alert-card {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
-  padding: 12px 14px; border-radius: 11px;
+  padding: 11px 14px; border-radius: 11px;
   border: 1px solid var(--border); background: var(--surface-soft);
   cursor: pointer; transition: border-color 0.15s;
 }
 .alert-card:hover { border-color: var(--accent); }
 .alert-card.critical { border-left: 4px solid var(--rose); }
 .alert-card.warning { border-left: 4px solid var(--amber); }
+.alert-card.hist { opacity: 0.78; }
+
+/* Settings */
+.settings-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
+@media (max-width: 960px) { .settings-grid { grid-template-columns: 1fr; } }
+.form-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border);
+}
+.form-row:last-child { border-bottom: none; }
+.form-input, .form-select {
+  height: 30px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface-soft); color: var(--text); padding: 0 8px;
+  font-size: 12.5px; font-family: inherit;
+}
+.price-input {
+  width: 72px; height: 26px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface-soft); color: var(--text); padding: 0 6px;
+  font-size: 12px; text-align: right; font-variant-numeric: tabular-nums;
+}
+.toast {
+  position: fixed; bottom: 20px; right: 24px; z-index: 80;
+  background: #0f172a; color: #f8fafc; padding: 9px 14px; border-radius: 9px;
+  font-size: 12.5px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  opacity: 0; pointer-events: none; transition: opacity 0.2s;
+}
+.toast.show { opacity: 1; }
 
 /* Drilldown Drawer */
 .drawer-mask {
@@ -343,9 +369,11 @@ tbody tr:hover { background: var(--surface-soft); }
   padding: 0 10px; font-size: 12px; min-width: 220px;
 }
 .muted { color: var(--muted); }
-.empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.empty { padding: 26px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
 .hidden { display: none !important; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+.link-inline { color: var(--accent); cursor: pointer; text-decoration: none; font-weight: 500; }
+.link-inline:hover { text-decoration: underline; }
 .footer-note {
   margin-top: 16px; font-size: 11.5px; color: var(--muted);
   display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
@@ -359,8 +387,8 @@ tbody tr:hover { background: var(--surface-soft); }
       <div class="logo">⚡</div>
       <div>
         <div style="display:flex;align-items:center;gap:8px">
-          <div class="brand-title">AGY Pulse · 全渠道 AI 吞吐监控台</div>
-          <span class="ver-pill" id="appVerPill">v0.2.0</span>
+          <div class="brand-title">AgentPulse · 全渠道 AI 吞吐监控台</div>
+          <span class="ver-pill" id="appVerPill">v0.3.0</span>
         </div>
         <div class="brand-sub">Antigravity (App / Orca / CLI / IDE) · Claude Code · Codex 实时只读汇总</div>
       </div>
@@ -370,8 +398,7 @@ tbody tr:hover { background: var(--surface-soft); }
       <button class="btn" id="btnRefresh">↻ 刷新</button>
       <button class="btn" id="btnExportCSV">⤓ CSV</button>
       <button class="btn" id="btnExportJSON">⤓ JSON</button>
-      <button class="btn" id="btnPricing" title="自定义 ~/.config/agy-pulse/pricing.json">＄ 单价</button>
-      <button class="btn" id="btnGitHub" title="打开 GitHub 仓库 dff652/agy-pulse">↗ GitHub</button>
+      <button class="btn" id="btnGitHub" title="打开 GitHub 仓库 dff652/agent-pulse">↗ GitHub</button>
       <button class="btn" id="btnTheme">☾ 主题</button>
     </div>
   </div>
@@ -383,6 +410,7 @@ tbody tr:hover { background: var(--surface-soft); }
       <button class="tab-btn" data-tab="projects">项目详情 <span class="badge" id="cntProjects">0</span></button>
       <button class="tab-btn" data-tab="models">模型详情 <span class="badge" id="cntModels">0</span></button>
       <button class="tab-btn" data-tab="sessions">会话流水 <span class="badge" id="cntSessions">0</span></button>
+      <button class="tab-btn" data-tab="settings">⚙ 设置</button>
     </div>
     <div class="controls">
       <div class="seg" id="sourceSeg">
@@ -415,10 +443,10 @@ tbody tr:hover { background: var(--surface-soft); }
             <label class="dp-field">结束日期<input type="date" id="dpEnd" /></label>
           </div>
           <div class="dp-actions">
-            <button class="btn" id="dpSameDay" title="将结束日期同步为开始日期，仅查单日">单日</button>
+            <button class="btn btn-sm" id="dpSameDay" title="将结束日期同步为开始日期，仅查单日">单日</button>
             <div style="display:flex;gap:6px">
-              <button class="btn" id="dpClear">清除</button>
-              <button class="btn btn-primary" id="dpApply">应用查询</button>
+              <button class="btn btn-sm" id="dpClear">清除</button>
+              <button class="btn btn-sm btn-primary" id="dpApply">应用查询</button>
             </div>
           </div>
         </div>
@@ -426,20 +454,20 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </div>
 
-  <!-- Real-time Pulse Strip -->
+  <!-- Real-time Pulse Strip (Industry-standard TPM / Effective TPM / Output tok/s / RPM) -->
   <div class="pulse-banner">
     <div class="pulse-metrics">
-      <div class="pm-item">
-        <span class="pm-label">实时吞吐 (近 1 分钟)</span>
-        <span class="pm-val" id="pulse1m">-</span>
+      <div class="pm-item" title="近 1 分钟总吞吐速率（含缓存读）与每分钟请求数">
+        <span class="pm-label">总吞吐负载 (1m)</span>
+        <span class="pm-val" id="pulseTpm">-</span>
       </div>
-      <div class="pm-item">
-        <span class="pm-label">平滑速率 (近 5 分钟均)</span>
-        <span class="pm-val" id="pulse5m">-</span>
+      <div class="pm-item" title="不含 Prompt Cache 复用读，反映真正消耗额度的新增输入 + 输出速率">
+        <span class="pm-label">有效消耗速率 (不含缓存)</span>
+        <span class="pm-val" id="pulseEff">-</span>
       </div>
-      <div class="pm-item">
-        <span class="pm-label">实时输出速率 (5m)</span>
-        <span class="pm-val" id="pulseOut5m">-</span>
+      <div class="pm-item" title="滑动窗口平均输出速率（所有并行会话合计，非单次流式峰值解码速度）">
+        <span class="pm-label">实时输出速率 (窗口均)</span>
+        <span class="pm-val" id="pulseOut">-</span>
       </div>
       <div class="pm-item">
         <span class="pm-label">活跃会话 (近 2m)</span>
@@ -463,9 +491,9 @@ tbody tr:hover { background: var(--surface-soft); }
         <div class="kpi-foot"><span>缓存读 <b id="kpiCacheRead">-</b></span><span>缓存写 <b id="kpiCacheWrite">-</b></span></div>
       </div>
       <div class="card">
-        <div class="kpi-head"><span>等效 API 费用</span><span class="muted">按参考单价</span></div>
+        <div class="kpi-head"><span>等效 API 费用</span><span class="muted">参考单价</span></div>
         <div class="kpi-val"><span id="kpiCost">-</span></div>
-        <div class="kpi-foot"><span>缓存省 <b id="kpiSaved" style="color:var(--green)">-</b></span><span>点右上角可改价</span></div>
+        <div class="kpi-foot"><span>缓存省 <b id="kpiSaved" style="color:var(--green)">-</b></span><a class="link-inline" onclick="switchTab('settings')">调整单价 ›</a></div>
       </div>
       <div class="card">
         <div class="kpi-head"><span>单次平均上下文</span><span class="muted">Context</span></div>
@@ -533,14 +561,31 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
-  <!-- TAB 2: Alerts -->
+  <!-- TAB 2: Alerts (Denoised: Active vs Historical + Mute) -->
   <section id="tab-alerts" class="hidden">
+    <div class="card" style="margin-bottom:14px">
+      <div class="panel-head">
+        <div>
+          <span class="panel-title">活跃预警（近 <span id="alertWinMin">30</span> 分钟内）</span>
+          <span class="panel-sub" style="margin-left:8px">仅活跃预警计入顶栏红标，点击查看逐轮曲线</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn btn-sm hidden" id="btnRestoreMuted">恢复已忽略 (0)</button>
+          <button class="btn btn-sm" onclick="switchTab('settings')">调整阈值</button>
+        </div>
+      </div>
+      <div class="alert-list" id="activeAlertList"></div>
+    </div>
+
     <div class="card">
       <div class="panel-head">
-        <span class="panel-title">上下文水位 & 缓存命中率断崖预警</span>
-        <span class="panel-sub">点击任意预警可展开该会话逐轮曲线排查</span>
+        <div>
+          <span class="panel-title">区间内历史预警回顾</span>
+          <span class="panel-sub" id="histAlertCount" style="margin-left:8px">已静默的旧会话记录，不干扰红标</span>
+        </div>
+        <button class="btn btn-sm" id="btnToggleHist">展开 / 收起</button>
       </div>
-      <div class="alert-list" id="alertList"></div>
+      <div class="alert-list hidden" id="histAlertList"></div>
     </div>
   </section>
 
@@ -610,11 +655,112 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
+  <!-- TAB 6: Settings & Visual Pricing Editor -->
+  <section id="tab-settings" class="hidden">
+    <div class="settings-grid">
+      <div class="card">
+        <div class="panel-head">
+          <span class="panel-title">常规与预警设置</span>
+          <button class="btn btn-sm btn-primary" id="btnSaveSettings">保存设置</button>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">开机自动启动</div>
+            <div class="muted" style="font-size:11.5px">使用 macOS 原生 SMAppService（从 /Applications 运行生效）</div>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="setLaunchLogin" />
+            <span id="setLaunchLoginLabel" class="muted">关闭</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">菜单栏显示内容</div>
+            <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
+          </div>
+          <select class="form-select" id="setMenuBarMode">
+            <option value="throughput">智能吞吐（活跃显 TPM，空闲显今日总量）</option>
+            <option value="cost">今日等效费用 ($)</option>
+            <option value="live_tpm">实时 TPM 速率</option>
+            <option value="output_tps">实时输出速率 (tok/s)</option>
+            <option value="icon_only">仅显示图标</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">上下文预警线 / 高危线 (tokens)</div>
+            <div class="muted" style="font-size:11.5px">默认 150,000（橙色预警）/ 250,000（红色建议 /compact）</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="number" class="form-input" id="setWarnTh" style="width:92px" step="10000" min="20000" />
+            <span class="muted">/</span>
+            <input type="number" class="form-input" id="setCritTh" style="width:92px" step="10000" min="40000" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">缓存命中率断崖判定跌幅 (%)</div>
+            <div class="muted" style="font-size:11.5px">上一轮 ≥70% 且本轮骤降超过该百分点时标红</div>
+          </div>
+          <input type="number" class="form-input" id="setCliffPct" style="width:80px" step="5" min="10" max="90" />
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">活跃预警窗口 (分钟)</div>
+            <div class="muted" style="font-size:11.5px">仅该时间窗内活跃过的会话预警才计入顶栏红标</div>
+          </div>
+          <input type="number" class="form-input" id="setActiveWin" style="width:80px" step="5" min="5" max="240" />
+        </div>
+
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">关于 AgentPulse</div>
+            <div class="muted" style="font-size:11.5px">开源 MIT · 配置文件 <code>~/.config/agent-pulse/</code></div>
+          </div>
+          <a class="link-inline" id="aboutGitHubLink">github.com/dff652/agent-pulse ↗</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <span class="panel-title">模型参考单价表（USD / 1M tokens）</span>
+            <span class="panel-sub" style="margin-left:6px">保存后立即重算全站费用</span>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn btn-sm" id="btnResetPricing">恢复默认</button>
+            <button class="btn btn-sm btn-primary" id="btnSavePricing">保存单价</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>模型前缀</th>
+                <th class="num">新输入</th>
+                <th class="num">缓存读</th>
+                <th class="num">缓存写</th>
+                <th class="num">输出</th>
+                <th class="num">窗口</th>
+              </tr>
+            </thead>
+            <tbody id="pricingTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <div class="footer-note">
     <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）</span>
     <span>
-      <b id="footerVer">AGY Pulse v0.2.0</b> · MIT ·
-      <a class="link-inline" id="footerGitHub">github.com/dff652/agy-pulse</a>
+      <b id="footerVer">AgentPulse v0.3.0</b> · MIT ·
+      <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
 </div>
@@ -638,7 +784,7 @@ tbody tr:hover { background: var(--surface-soft); }
     <div class="chart-card" style="min-height:230px;margin-bottom:12px">
       <div class="chart-top">
         <span style="font-size:12.5px;font-weight:600">逐轮上下文增长曲线（蓝） & 缓存命中率（绿 · 红点为缓存掉崖）</span>
-        <span style="font-size:11px;color:#94a3b8" id="drChartLegend">虚线: 150K / 250K 警戒线</span>
+        <span style="font-size:11px;color:#94a3b8" id="drChartLegend">虚线: 预警 / 高危水位</span>
       </div>
       <div class="chart-body" id="drChartBox" style="min-height:175px"></div>
     </div>
@@ -664,6 +810,8 @@ tbody tr:hover { background: var(--surface-soft); }
   </div>
 </div>
 
+<div class="toast" id="toast"></div>
+
 <script>
 const state = {
   tab: "overview",
@@ -673,7 +821,9 @@ const state = {
   endDate: "",
   source: "all",
   metric: "total",
-  repoUrl: "https://github.com/dff652/agy-pulse",
+  repoUrl: "https://github.com/dff652/agent-pulse",
+  settingsInitialized: false,
+  pricingInitialized: false,
   data: null,
 };
 
@@ -719,9 +869,16 @@ function sourceBadge(src) {
   return `<span class="tag tag-${esc(src)}">${esc(m.name)}</span>`;
 }
 function postNative(payload) {
-  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPulse) {
-    window.webkit.messageHandlers.agyPulse.postMessage(payload);
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentPulse) {
+    window.webkit.messageHandlers.agentPulse.postMessage(payload);
   }
+}
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
 }
 
 function requestStats(force = false) {
@@ -764,24 +921,32 @@ function openDrilldown(cid) {
 }
 window.openDrilldown = openDrilldown;
 
+function muteAlert(ev, alertId) {
+  ev.stopPropagation();
+  postNative({ action: "muteAlert", alertId });
+  showToast("已忽略该预警");
+}
+window.muteAlert = muteAlert;
+
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
-  ["overview", "alerts", "projects", "models", "sessions"].forEach((t) => {
+  ["overview", "alerts", "projects", "models", "sessions", "settings"].forEach((t) => {
     document.getElementById("tab-" + t).classList.toggle("hidden", t !== tab);
   });
   if (tab === "overview" && state.data) renderChart();
+  if (tab === "settings" && state.data) hydrateSettingsForm(state.data, true);
 }
 window.switchTab = switchTab;
 
-window.__agyReceiveStats = function (payload) {
+window.__pulseReceiveStats = function (payload) {
   state.data = payload;
   renderAll();
 };
 
-window.__agyReceiveDrilldown = function (detail) {
+window.__pulseReceiveDrilldown = function (detail) {
   renderDrilldown(detail);
 };
 
@@ -892,33 +1057,53 @@ function renderChart() {
   });
 }
 
+function renderAlertCard(a, isHist) {
+  const label = a.project && a.project !== "(无工作区)" ? `${a.project} · ${a.title}` : a.title;
+  return `
+    <div class="alert-card ${esc(a.severity)} ${isHist ? 'hist' : ''}" onclick="openDrilldown('${esc(a.conversation_id)}')">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+          <span class="tag ${a.severity === 'critical' ? 'tag-crit' : 'tag-warn'}">${a.severity === 'critical' ? '高危' : '预警'}</span>
+          ${sourceBadge(a.source)}
+          <b>${esc(label)}</b>
+        </div>
+        <div style="font-weight:600;font-size:13px">${esc(a.message)}</div>
+        <div class="muted" style="font-size:12px;margin-top:2px">${esc(a.detail)}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;white-space:nowrap">
+        <div class="muted mono">${esc(a.timestamp.slice(5))}</div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-sm" onclick="muteAlert(event, '${esc(a.id)}')">忽略</button>
+          <span style="color:var(--accent);font-size:12px;align-self:center">曲线 ›</span>
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderTables() {
   const d = state.data;
   if (!d) return;
+  const sCfg = d.settings || {};
+  const warnTh = sCfg.context_warn_threshold || 150000;
+  const critTh = sCfg.context_critical_threshold || 250000;
 
-  // Alerts
-  const alerts = d.alerts || [];
-  const alEl = document.getElementById("alertList");
-  if (!alerts.length) {
-    alEl.innerHTML = '<div class="empty">当前时间窗口无高上下文水位（≥150K）或缓存掉崖预警 ✓</div>';
-  } else {
-    alEl.innerHTML = alerts.map((a) => `
-      <div class="alert-card ${esc(a.severity)}" onclick="openDrilldown('${esc(a.conversation_id)}')">
-        <div>
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
-            <span class="tag ${a.severity === 'critical' ? 'tag-crit' : 'tag-warn'}">${a.severity === 'critical' ? '高危' : '预警'}</span>
-            ${sourceBadge(a.source)}
-            <b>${esc(a.project)}</b> · <span>${esc(a.title)}</span>
-          </div>
-          <div style="font-weight:600;font-size:13px">${esc(a.message)}</div>
-          <div class="muted" style="font-size:12px;margin-top:2px">${esc(a.detail)}</div>
-        </div>
-        <div class="muted mono" style="white-space:nowrap;text-align:right">
-          <div>${esc(a.timestamp.slice(5))}</div>
-          <div style="color:var(--accent);margin-top:4px">查看曲线 ›</div>
-        </div>
-      </div>`).join("");
-  }
+  // Alerts: Active vs Historical
+  document.getElementById("alertWinMin").textContent = sCfg.active_alert_window_minutes || 30;
+  const activeAlerts = d.alerts || [];
+  const histAlerts = d.historical_alerts || [];
+  const mutedCnt = d.muted_alerts_count || 0;
+  const restoreBtn = document.getElementById("btnRestoreMuted");
+  restoreBtn.classList.toggle("hidden", mutedCnt === 0);
+  restoreBtn.textContent = `恢复已忽略 (${mutedCnt})`;
+
+  document.getElementById("activeAlertList").innerHTML = !activeAlerts.length
+    ? '<div class="empty">当前活跃会话均健康，无需要立刻处理的高上下文或缓存掉崖预警 ✓</div>'
+    : activeAlerts.map((a) => renderAlertCard(a, false)).join("");
+
+  document.getElementById("histAlertCount").textContent = `共 ${histAlerts.length} 条历史记录（不计入顶栏红标）`;
+  document.getElementById("histAlertList").innerHTML = !histAlerts.length
+    ? '<div class="empty">当前时间窗口无历史预警记录</div>'
+    : histAlerts.map((a) => renderAlertCard(a, true)).join("");
 
   // Projects
   const pq = (document.getElementById("projSearch").value || "").trim().toLowerCase();
@@ -969,8 +1154,8 @@ function renderTables() {
   document.getElementById("sessTableBody").innerHTML = !sess.length
     ? '<tr><td colspan="10" class="empty">无匹配会话记录</td></tr>'
     : sess.map((s) => {
-        const ctxColor = s.active_context_tokens >= 250000 ? "var(--rose)"
-          : s.active_context_tokens >= 150000 ? "var(--amber)" : "inherit";
+        const ctxColor = s.active_context_tokens >= critTh ? "var(--rose)"
+          : s.active_context_tokens >= warnTh ? "var(--amber)" : "inherit";
         return `
           <tr class="clickable" onclick="openDrilldown('${esc(s.conversation_id)}')">
             <td class="mono muted" style="white-space:nowrap">
@@ -992,7 +1177,41 @@ function renderTables() {
       }).join("");
 }
 
+function hydrateSettingsForm(d, force = false) {
+  const s = d.settings || {};
+  const loginCb = document.getElementById("setLaunchLogin");
+  loginCb.checked = Boolean(d.launch_at_login);
+  document.getElementById("setLaunchLoginLabel").textContent = d.launch_at_login ? "已开启" : "已关闭";
+
+  if (!state.settingsInitialized || force) {
+    state.settingsInitialized = true;
+    document.getElementById("setMenuBarMode").value = s.menu_bar_mode || "throughput";
+    document.getElementById("setWarnTh").value = s.context_warn_threshold || 150000;
+    document.getElementById("setCritTh").value = s.context_critical_threshold || 250000;
+    document.getElementById("setCliffPct").value = s.cache_cliff_drop_pct || 35;
+    document.getElementById("setActiveWin").value = s.active_alert_window_minutes || 30;
+  }
+
+  if (!state.pricingInitialized || force) {
+    state.pricingInitialized = true;
+    const rows = d.pricing_rules || [];
+    document.getElementById("pricingTableBody").innerHTML = rows.map((r) => `
+      <tr data-prefix="${esc(r.prefix)}">
+        <td class="mono"><b>${esc(r.prefix)}</b></td>
+        <td class="num"><input class="price-input" data-k="input_per_million" type="number" step="0.05" value="${r.price.input_per_million}"></td>
+        <td class="num"><input class="price-input" data-k="cache_read_per_million" type="number" step="0.01" value="${r.price.cache_read_per_million}"></td>
+        <td class="num"><input class="price-input" data-k="cache_write_per_million" type="number" step="0.05" value="${r.price.cache_write_per_million}"></td>
+        <td class="num"><input class="price-input" data-k="output_per_million" type="number" step="0.1" value="${r.price.output_per_million}"></td>
+        <td class="num"><input class="price-input" data-k="context_window" type="number" step="10000" value="${r.price.context_window}"></td>
+      </tr>`).join("");
+  }
+}
+
 function renderDrilldown(detail) {
+  const sCfg = (state.data && state.data.settings) || {};
+  const warnTh = sCfg.context_warn_threshold || 150000;
+  const critTh = sCfg.context_critical_threshold || 250000;
+
   document.getElementById("drSource").innerHTML = sourceBadge(detail.source);
   document.getElementById("drTitle").textContent = detail.title;
   document.getElementById("drSub").textContent =
@@ -1008,7 +1227,6 @@ function renderDrilldown(detail) {
       <div><b>${esc(a.message)}</b><div class="muted" style="font-size:11.5px">${esc(a.detail)}</div></div>
     </div>`).join("");
 
-  // Draw dual curve SVG: context growth (blue) + cache hit % (green) + red cliff dots
   const box = document.getElementById("drChartBox");
   const turns = detail.turns || [];
   if (!turns.length) {
@@ -1019,7 +1237,7 @@ function renderDrilldown(detail) {
     const pad = { l: 48, r: 40, t: 14, b: 24 };
     const iw = W - pad.l - pad.r;
     const ih = H - pad.t - pad.b;
-    const maxCtx = Math.max(260000, ...turns.map((t) => t.context_tokens));
+    const maxCtx = Math.max(critTh + 15000, ...turns.map((t) => t.context_tokens));
     const xAt = (i) => turns.length === 1 ? pad.l + iw / 2 : pad.l + (i / (turns.length - 1)) * iw;
     const yCtx = (v) => pad.t + ih * (1 - Math.min(1, v / maxCtx));
     const yPct = (p) => pad.t + ih * (1 - Math.min(1, p / 100));
@@ -1027,18 +1245,18 @@ function renderDrilldown(detail) {
     const ctxPts = turns.map((t, i) => `${xAt(i).toFixed(1)},${yCtx(t.context_tokens).toFixed(1)}`).join(" ");
     const hitPts = turns.map((t, i) => `${xAt(i).toFixed(1)},${yPct(t.cache_hit_pct).toFixed(1)}`).join(" ");
 
-    const y150 = yCtx(150000);
-    const y250 = yCtx(250000);
+    const yW = yCtx(warnTh);
+    const yC = yCtx(critTh);
     const cliffDots = turns
       .map((t, i) => t.cache_cliff ? `<circle cx="${xAt(i).toFixed(1)}" cy="${yPct(t.cache_hit_pct).toFixed(1)}" r="4.5" fill="#f43f5e" stroke="#fff" stroke-width="1.2"/>` : "")
       .join("");
 
     box.innerHTML = `
       <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-        <line x1="${pad.l}" y1="${y150.toFixed(1)}" x2="${W - pad.r}" y2="${y150.toFixed(1)}" stroke="rgba(251,191,36,0.45)" stroke-dasharray="4,4"/>
-        <text x="${pad.l - 6}" y="${(y150 + 3).toFixed(1)}" text-anchor="end" fill="#fbbf24" font-size="10">150K</text>
-        <line x1="${pad.l}" y1="${y250.toFixed(1)}" x2="${W - pad.r}" y2="${y250.toFixed(1)}" stroke="rgba(244,63,94,0.55)" stroke-dasharray="4,4"/>
-        <text x="${pad.l - 6}" y="${(y250 + 3).toFixed(1)}" text-anchor="end" fill="#fb7185" font-size="10">250K</text>
+        <line x1="${pad.l}" y1="${yW.toFixed(1)}" x2="${W - pad.r}" y2="${yW.toFixed(1)}" stroke="rgba(251,191,36,0.45)" stroke-dasharray="4,4"/>
+        <text x="${pad.l - 6}" y="${(yW + 3).toFixed(1)}" text-anchor="end" fill="#fbbf24" font-size="10">${fmtNum(warnTh)}</text>
+        <line x1="${pad.l}" y1="${yC.toFixed(1)}" x2="${W - pad.r}" y2="${yC.toFixed(1)}" stroke="rgba(244,63,94,0.55)" stroke-dasharray="4,4"/>
+        <text x="${pad.l - 6}" y="${(yC + 3).toFixed(1)}" text-anchor="end" fill="#fb7185" font-size="10">${fmtNum(critTh)}</text>
         <text x="${W - pad.r + 5}" y="${pad.t + 6}" fill="#34d399" font-size="10">100%</text>
         <text x="${W - pad.r + 5}" y="${pad.t + ih}" fill="#64748b" font-size="10">0%</text>
         <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ctxPts}"/>
@@ -1053,7 +1271,7 @@ function renderDrilldown(detail) {
     <tr>
       <td class="mono muted">#${t.turn_number}</td>
       <td class="mono muted">${esc(t.timestamp.slice(11))}</td>
-      <td class="num" style="font-weight:600;color:${t.context_tokens >= 250000 ? 'var(--rose)' : t.context_tokens >= 150000 ? 'var(--amber)' : 'inherit'}">${fmtNum(t.context_tokens)}</td>
+      <td class="num" style="font-weight:600;color:${t.context_tokens >= critTh ? 'var(--rose)' : t.context_tokens >= warnTh ? 'var(--amber)' : 'inherit'}">${fmtNum(t.context_tokens)}</td>
       <td class="num">${fmtNum(t.input)}</td>
       <td class="num">${fmtNum(t.cache_read)}</td>
       <td class="num">${fmtNum(t.output)}</td>
@@ -1068,36 +1286,41 @@ function renderAll() {
   if (!d) return;
   const ov = d.overall;
   const lp = d.live_pulse || {};
+  const sCfg = d.settings || {};
+  const warnTh = sCfg.context_warn_threshold || 150000;
+  const critTh = sCfg.context_critical_threshold || 250000;
 
   if (d.app_version) {
     document.getElementById("appVerPill").textContent = "v" + d.app_version;
-    document.getElementById("footerVer").textContent = "AGY Pulse v" + d.app_version;
+    document.getElementById("footerVer").textContent = `${d.app_name || 'AgentPulse'} v${d.app_version}`;
   }
   if (d.repo_url) state.repoUrl = d.repo_url;
 
   document.getElementById("scanMeta").textContent =
     `实时监控 · ${d.generated_at.slice(11)} · 增量 ${d.scan_ms}ms`;
 
-  // Live pulse banner
-  document.getElementById("pulse1m").textContent =
-    `${fmtNum(lp.tokens_per_min_1m)}/m (${Math.round(lp.tokens_per_sec_1m || 0)} tok/s · ${lp.reqs_1m || 0} reqs)`;
-  document.getElementById("pulse5m").textContent =
-    `${fmtNum(lp.tokens_per_min_5m)}/m (${lp.reqs_5m || 0} reqs)`;
-  document.getElementById("pulseOut5m").textContent = `${fmtNum(lp.output_per_min_5m)}/m`;
+  // Live pulse banner (TPM / Effective TPM / Output tok/s / RPM)
+  document.getElementById("pulseTpm").textContent =
+    `${fmtNum(lp.total_tpm_1m)} TPM (${lp.rpm_1m || 0} RPM)`;
+  document.getElementById("pulseEff").textContent =
+    `${fmtNum(lp.effective_tpm_1m)} TPM (5m均 ${fmtNum(lp.effective_tpm_5m)})`;
+  const outTps = (lp.output_tok_per_sec_1m > 0) ? lp.output_tok_per_sec_1m : (lp.output_tok_per_sec_5m || 0);
+  document.getElementById("pulseOut").textContent =
+    `${Math.round(outTps)} out tok/s (${fmtNum(lp.output_tpm_5m)}/m)`;
   document.getElementById("pulseActive").textContent = `${lp.active_sessions_count || 0} 个`;
 
   const chips = (lp.active_sessions || []).slice(0, 4);
   document.getElementById("activeChips").innerHTML = chips.length
     ? chips.map((s) => `
-        <span class="active-chip" onclick="openDrilldown('${esc(s.conversation_id)}')">
+        <span class="active-chip" onclick="openDrilldown('${esc(s.conversation_id)}')" title="${esc(s.title)}">
           <span class="dot pulse"></span>
           ${sourceBadge(s.source)}
-          <b>${esc(s.project)}</b>
-          <span class="mono" style="color:${s.active_context_tokens >= 250000 ? 'var(--rose)' : s.active_context_tokens >= 150000 ? 'var(--amber)' : 'var(--muted)'}">${fmtNum(s.active_context_tokens)}</span>
+          <b class="chip-label">${esc(s.display_label || s.title)}</b>
+          <span class="mono" style="color:${s.active_context_tokens >= critTh ? 'var(--rose)' : s.active_context_tokens >= warnTh ? 'var(--amber)' : 'var(--muted)'}">${fmtNum(s.active_context_tokens)}</span>
         </span>`).join("")
     : '<span class="muted" style="font-size:12px">当前空闲 · 有 Agent 写入日志时 1–2s 自动跳动</span>';
 
-  // Badges
+  // Badges (only active alerts trigger red warn pill!)
   const alertCnt = (d.alerts || []).length;
   const alertBadge = document.getElementById("cntAlerts");
   alertBadge.textContent = alertCnt;
@@ -1130,14 +1353,11 @@ function renderAll() {
   document.getElementById("kpiSessProj").textContent = `${ov.sessions} 会话 · ${ov.projects} 工程`;
   document.getElementById("kpiTracked").textContent = `${d.tracked_files} 文件`;
 
-  // Bars
   const totAll = Math.max(ov.total, 1);
   renderBarList("channelBars", (d.by_source || []).map(({ name, stats: s }) => {
     const m = SOURCE_META[name] || { name, color: "#2563eb" };
     return {
-      name: m.name,
-      val: s.total,
-      color: m.color,
+      name: m.name, val: s.total, color: m.color,
       label: `${fmtNum(s.total)} (${((s.total / totAll) * 100).toFixed(1)}%) · ${fmtUsd(s.est_cost_usd)}`,
     };
   }));
@@ -1159,6 +1379,7 @@ function renderAll() {
 
   renderChart();
   renderTables();
+  hydrateSettingsForm(d, false);
 }
 
 // Event wiring
@@ -1197,7 +1418,6 @@ document.getElementById("btnDateRange").addEventListener("click", (ev) => {
   if (!dpEnd.value) dpEnd.value = state.endDate || (state.data && state.data.end_date) || today;
   datePopover.classList.toggle("hidden");
 });
-
 document.addEventListener("click", (ev) => {
   if (!document.getElementById("dateWrap").contains(ev.target)) {
     datePopover.classList.add("hidden");
@@ -1220,9 +1440,7 @@ function applyCustomRange(s, e) {
   requestStats();
 }
 
-document.getElementById("dpApply").addEventListener("click", () => {
-  applyCustomRange(dpStart.value, dpEnd.value);
-});
+document.getElementById("dpApply").addEventListener("click", () => applyCustomRange(dpStart.value, dpEnd.value));
 document.getElementById("dpSameDay").addEventListener("click", () => {
   const v = dpStart.value || dpEnd.value || fmtLocalYMD(new Date());
   dpStart.value = v;
@@ -1276,14 +1494,57 @@ document.getElementById("btnExportCSV").addEventListener("click", () => {
 document.getElementById("btnExportJSON").addEventListener("click", () => {
   postNative({ action: "exportJSON", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source });
 });
-document.getElementById("btnPricing").addEventListener("click", () => {
-  postNative({ action: "openPricingConfig" });
-});
+
 function openGitHubRepo() {
   postNative({ action: "openExternalURL", url: state.repoUrl });
 }
 document.getElementById("btnGitHub").addEventListener("click", openGitHubRepo);
 document.getElementById("footerGitHub").addEventListener("click", openGitHubRepo);
+document.getElementById("aboutGitHubLink").addEventListener("click", openGitHubRepo);
+
+// Alerts controls
+document.getElementById("btnToggleHist").addEventListener("click", () => {
+  document.getElementById("histAlertList").classList.toggle("hidden");
+});
+document.getElementById("btnRestoreMuted").addEventListener("click", () => {
+  postNative({ action: "clearMutedAlerts" });
+  showToast("已恢复全部忽略的预警");
+});
+
+// Settings controls
+document.getElementById("setLaunchLogin").addEventListener("change", (ev) => {
+  postNative({ action: "setLaunchAtLogin", enabled: Boolean(ev.target.checked) });
+  showToast(ev.target.checked ? "已开启开机自动启动" : "已关闭开机自动启动");
+});
+document.getElementById("btnSaveSettings").addEventListener("click", () => {
+  postNative({
+    action: "saveSettings",
+    menuBarMode: document.getElementById("setMenuBarMode").value,
+    contextWarnThreshold: Number(document.getElementById("setWarnTh").value || 150000),
+    contextCriticalThreshold: Number(document.getElementById("setCritTh").value || 250000),
+    cacheCliffDropPct: Number(document.getElementById("setCliffPct").value || 35),
+    activeAlertWindowMinutes: Number(document.getElementById("setActiveWin").value || 30),
+  });
+  showToast("设置已保存并立即生效");
+});
+document.getElementById("btnSavePricing").addEventListener("click", () => {
+  const rules = [];
+  document.querySelectorAll("#pricingTableBody tr").forEach((tr) => {
+    const row = { prefix: tr.dataset.prefix };
+    tr.querySelectorAll("input.price-input").forEach((inp) => {
+      row[inp.dataset.k] = Number(inp.value || 0);
+    });
+    rules.push(row);
+  });
+  postNative({ action: "savePricingRules", rules });
+  showToast("模型单价已保存并实时重算费用");
+});
+document.getElementById("btnResetPricing").addEventListener("click", () => {
+  state.pricingInitialized = false;
+  postNative({ action: "resetPricingDefaults" });
+  showToast("已恢复默认参考单价");
+});
+
 document.getElementById("projSearch").addEventListener("input", renderTables);
 document.getElementById("sessSearch").addEventListener("input", renderTables);
 document.getElementById("btnCloseDrawer").addEventListener("click", () => {
@@ -1293,14 +1554,14 @@ document.getElementById("drawerMask").addEventListener("click", (ev) => {
   if (ev.target.id === "drawerMask") document.getElementById("drawerMask").classList.add("hidden");
 });
 
-const savedTheme = localStorage.getItem("agy-pulse-theme") || "light";
+const savedTheme = localStorage.getItem("agent-pulse-theme") || localStorage.getItem("agy-stats-theme") || "light";
 if (savedTheme === "dark") document.documentElement.setAttribute("data-theme", "dark");
 document.getElementById("btnTheme").addEventListener("click", () => {
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
   const next = isDark ? "light" : "dark";
   if (next === "dark") document.documentElement.setAttribute("data-theme", "dark");
   else document.documentElement.removeAttribute("data-theme");
-  localStorage.setItem("agy-pulse-theme", next);
+  localStorage.setItem("agent-pulse-theme", next);
 });
 
 window.addEventListener("resize", () => {

@@ -1,10 +1,10 @@
 import Foundation
 
 public enum AppInfo {
-    public static let name = "AGY Pulse"
-    public static let version = "0.2.0"
-    public static let repoName = "dff652/agy-pulse"
-    public static let repoURL = "https://github.com/dff652/agy-pulse"
+    public static let name = "AgentPulse"
+    public static let version = "0.3.0"
+    public static let repoName = "dff652/agent-pulse"
+    public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
 }
 
@@ -63,6 +63,10 @@ public struct TurnRecord: Codable, Equatable {
         inputTokens + cacheReadTokens + cacheWriteTokens
     }
 
+    public var effectiveTokens: Int64 {
+        inputTokens + cacheWriteTokens + outputTokens
+    }
+
     public var totalTokens: Int64 {
         totalInputTokens + outputTokens
     }
@@ -71,6 +75,13 @@ public struct TurnRecord: Codable, Equatable {
         let denom = inputTokens + cacheReadTokens
         guard denom > 0 else { return 0.0 }
         return (Double(cacheReadTokens) / Double(denom)) * 100.0
+    }
+
+    public var displayLabel: String {
+        if project != "(无工作区)" && !project.isEmpty {
+            return project
+        }
+        return title.isEmpty ? String(conversationId.prefix(10)) : title
     }
 
     public init(
@@ -137,12 +148,20 @@ public struct BucketStats: Codable, Equatable {
 }
 
 public struct LivePulseSnapshot: Codable, Equatable {
-    public var tokensPerMin1m: Int64
-    public var tokensPerSec1m: Double
-    public var tokensPerMin5m: Int64
-    public var tokensPerSec5m: Double
-    public var outputPerMin5m: Int64
-    public var reqs1m: Int
+    /// Total tokens/min (including prompt cache reads) — standard TPM load metric
+    public var totalTpm1m: Int64
+    public var totalTpm5m: Int64
+    /// Effective tokens/min (new input + cache write + output, excluding cache reads) — true burn rate
+    public var effectiveTpm1m: Int64
+    public var effectiveTpm5m: Int64
+    /// Output rate: intuitive output tokens/sec & tokens/min (window average)
+    public var outputTokPerSec1m: Double
+    public var outputTokPerSec5m: Double
+    public var outputTpm1m: Int64
+    public var outputTpm5m: Int64
+    /// Requests per minute
+    public var rpm1m: Int
+    public var rpm5m: Double
     public var reqs5m: Int
     public var activeSessionsCount: Int
     public var activeSessions: [ActiveSessionPulse]
@@ -150,12 +169,16 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
-        case tokensPerMin1m = "tokens_per_min_1m"
-        case tokensPerSec1m = "tokens_per_sec_1m"
-        case tokensPerMin5m = "tokens_per_min_5m"
-        case tokensPerSec5m = "tokens_per_sec_5m"
-        case outputPerMin5m = "output_per_min_5m"
-        case reqs1m = "reqs_1m"
+        case totalTpm1m = "total_tpm_1m"
+        case totalTpm5m = "total_tpm_5m"
+        case effectiveTpm1m = "effective_tpm_1m"
+        case effectiveTpm5m = "effective_tpm_5m"
+        case outputTokPerSec1m = "output_tok_per_sec_1m"
+        case outputTokPerSec5m = "output_tok_per_sec_5m"
+        case outputTpm1m = "output_tpm_1m"
+        case outputTpm5m = "output_tpm_5m"
+        case rpm1m = "rpm_1m"
+        case rpm5m = "rpm_5m"
         case reqs5m = "reqs_5m"
         case activeSessionsCount = "active_sessions_count"
         case activeSessions = "active_sessions"
@@ -168,6 +191,7 @@ public struct ActiveSessionPulse: Codable, Equatable {
     public var conversationId: String
     public var title: String
     public var project: String
+    public var displayLabel: String
     public var source: String
     public var model: String
     public var activeContextTokens: Int64
@@ -179,6 +203,7 @@ public struct ActiveSessionPulse: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case title, project, source, model
         case conversationId = "conversation_id"
+        case displayLabel = "display_label"
         case activeContextTokens = "active_context_tokens"
         case contextWindow = "context_window"
         case cacheHitPct = "cache_hit_pct"
@@ -191,9 +216,11 @@ public struct AlertItem: Codable, Equatable {
     public var id: String
     public var severity: String   // "critical" | "warning"
     public var kind: String       // "context_watermark" | "cache_cliff"
+    public var isActive: Bool     // true if session was active within activeAlertWindowMinutes
     public var conversationId: String
     public var title: String
     public var project: String
+    public var displayLabel: String
     public var source: String
     public var message: String
     public var detail: String
@@ -201,7 +228,9 @@ public struct AlertItem: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, severity, kind, title, project, source, message, detail, timestamp
+        case isActive = "is_active"
         case conversationId = "conversation_id"
+        case displayLabel = "display_label"
     }
 }
 
@@ -209,6 +238,7 @@ public struct SessionSummaryRow: Codable, Equatable {
     public var conversationId: String
     public var title: String
     public var project: String
+    public var displayLabel: String
     public var source: String
     public var model: String
     public var lastActive: String
@@ -229,6 +259,7 @@ public struct SessionSummaryRow: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case title, project, source, model, reqs, input, output, total
         case conversationId = "conversation_id"
+        case displayLabel = "display_label"
         case lastActive = "last_active"
         case isLive = "is_live"
         case cacheRead = "cache_read"
@@ -299,7 +330,13 @@ public struct NamedBucketItem: Codable, Equatable {
     public var stats: BucketStats
 }
 
+public struct PricingRuleRow: Codable, Equatable {
+    public var prefix: String
+    public var price: ModelPrice
+}
+
 public struct DashboardPayload: Codable, Equatable {
+    public var appName: String
     public var appVersion: String
     public var repoUrl: String
     public var window: String
@@ -315,7 +352,11 @@ public struct DashboardPayload: Codable, Equatable {
     public var orcaSessionDirs: Int
     public var overall: BucketStats
     public var livePulse: LivePulseSnapshot
+    /// Active (recent) alerts that need immediate attention — drives red badge count
     public var alerts: [AlertItem]
+    /// Historical (inactive) alerts within the queried window
+    public var historicalAlerts: [AlertItem]
+    public var mutedAlertsCount: Int
     public var bySource: [NamedBucketItem]
     public var byModel: [NamedBucketItem]
     public var byProject: [NamedBucketItem]
@@ -323,9 +364,13 @@ public struct DashboardPayload: Codable, Equatable {
     public var byHour: [NamedBucketItem]
     public var sessionsList: [SessionSummaryRow]
     public var topTools: [ToolCountItem]
+    public var settings: AppSettings
+    public var launchAtLogin: Bool
+    public var pricingRules: [PricingRuleRow]
 
     enum CodingKeys: String, CodingKey {
-        case window, range, date, overall, alerts
+        case window, range, date, overall, alerts, settings
+        case appName = "app_name"
         case appVersion = "app_version"
         case repoUrl = "repo_url"
         case startDate = "start_date"
@@ -337,6 +382,8 @@ public struct DashboardPayload: Codable, Equatable {
         case trackedFiles = "tracked_files"
         case orcaSessionDirs = "orca_session_dirs"
         case livePulse = "live_pulse"
+        case historicalAlerts = "historical_alerts"
+        case mutedAlertsCount = "muted_alerts_count"
         case bySource = "by_source"
         case byModel = "by_model"
         case byProject = "by_project"
@@ -344,5 +391,7 @@ public struct DashboardPayload: Codable, Equatable {
         case byHour = "by_hour"
         case sessionsList = "sessions_list"
         case topTools = "top_tools"
+        case launchAtLogin = "launch_at_login"
+        case pricingRules = "pricing_rules"
     }
 }

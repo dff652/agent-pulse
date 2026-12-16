@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift & Node toolchains
+        run: |
+          swift --version
+          node --version
+
+      - name: Verify embedded dashboard JavaScript syntax
+        run: |
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("Sources/AgentPulseApp/Resources/dashboard.html", "utf8");
+            const m = html.match(/<script>([\s\S]*?)<\/script>/);
+            if (!m) { console.error("No <script> block found"); process.exit(1); }
+            new Function(m[1]);
+            console.log("Dashboard JS syntax OK (" + m[1].length + " chars)");
+          '
+
+      - name: Run unit tests
+        run: swift run agent-pulse-tests
+
+      - name: Build release targets
+        run: swift build -c release

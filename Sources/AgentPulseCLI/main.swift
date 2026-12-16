@@ -1,4 +1,4 @@
-import AgyPulseCore
+import AgentPulseCore
 import Foundation
 
 func printUsage() {
@@ -7,21 +7,21 @@ func printUsage() {
     GitHub: \(AppInfo.repoURL) (\(AppInfo.license))
 
     Usage:
-      agy-pulse [options]                     Show throughput summary
-      agy-pulse live [--source all]           Watch live 1m/5m throughput in terminal (2s refresh)
-      agy-pulse drilldown <conversation_id>   Show per-turn context & cache curve for one session
-      agy-pulse export-csv <path> [options]   Export session metrics to UTF-8 CSV
-      agy-pulse open                          Launch AGY Pulse.app desktop menu bar app
+      agent-pulse [options]                     Show throughput summary
+      agent-pulse live [--source all]           Watch live TPM / out tok/s / RPM (2s refresh)
+      agent-pulse drilldown <conversation_id>   Show per-turn context & cache curve for one session
+      agent-pulse export-csv <path> [options]   Export session metrics to UTF-8 CSV
+      agent-pulse open                          Launch AgentPulse.app desktop menu bar app
 
     Options:
-      -r, --range <today|7d|30d|all>          Time window (default: today)
-      -d, --date <YYYY-MM-DD>                 Specific single local date
-      --from <YYYY-MM-DD>                     Custom range start date (inclusive)
-      --to <YYYY-MM-DD>                       Custom range end date (inclusive)
+      -r, --range <today|7d|30d|all>            Time window (default: today)
+      -d, --date <YYYY-MM-DD>                   Specific single local date
+      --from <YYYY-MM-DD>                       Custom range start date (inclusive)
+      --to <YYYY-MM-DD>                         Custom range end date (inclusive)
       -s, --source <all|agy|orca|app|claude|codex>  Source filter (default: all)
-      --json                                  Output structured JSON
-      -V, --version                           Print version & GitHub URL
-      -h, --help                              Show help
+      --json                                    Output structured JSON
+      -V, --version                             Print version & GitHub URL
+      -h, --help                                Show help
     """)
 }
 
@@ -36,10 +36,10 @@ if args.contains("-V") || args.contains("--version") {
 }
 
 if args.first == "open" {
-    let appPath = "/Applications/AGY Pulse.app"
+    let appPath = "/Applications/AgentPulse.app"
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    p.arguments = FileManager.default.fileExists(atPath: appPath) ? [appPath] : ["-a", "AGY Pulse"]
+    p.arguments = FileManager.default.fileExists(atPath: appPath) ? [appPath] : ["-a", "AgentPulse"]
     try? p.run()
     p.waitUntilExit()
     exit(p.terminationStatus)
@@ -100,7 +100,7 @@ while i < args.count {
 let store = TelemetryStore()
 let cliMinMtime: TimeInterval? = {
     if subcommand == "drilldown" { return nil }
-    if subcommand == "live" { return Date().timeIntervalSince1970 - 600 }
+    if subcommand == "live" { return Date().timeIntervalSince1970 - 960 }
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd"
     if let fs = fromStr, let d = df.date(from: fs) { return d.timeIntervalSince1970 - 3600 }
@@ -122,14 +122,14 @@ enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
 if subcommand == "live" {
     print("Watching live multi-agent throughput (Ctrl+C to stop)...")
     while true {
-        _ = store.refreshIncremental()
-        let pulse = store.livePulse(sourceFilter: sourceFilter)
+        _ = store.refreshIncremental(minMtime: Date().timeIntervalSince1970 - 960)
+        let lp = store.livePulse(sourceFilter: sourceFilter)
         print(
-            "[\(pulse.updatedAt)] 1m: \(formatCompact(pulse.tokensPerMin1m))/m (\(String(format: "%.0f", pulse.tokensPerSec1m)) tok/s, \(pulse.reqs1m) reqs) | " +
-            "5m: \(formatCompact(pulse.tokensPerMin5m))/m (\(pulse.reqs5m) reqs) | Active: \(pulse.activeSessionsCount)"
+            "[\(lp.updatedAt)] 1m: \(formatCompact(lp.totalTpm1m)) TPM (有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM) | " +
+            "输出: \(String(format: "%.0f", lp.outputTokPerSec1m)) out tok/s (5m均 \(String(format: "%.0f", lp.outputTokPerSec5m)) tok/s) | Active: \(lp.activeSessionsCount)"
         )
-        for s in pulse.activeSessions.prefix(3) {
-            print("   • [\(s.source)] \(s.project) | ctx=\(formatCompact(s.activeContextTokens))/\(formatCompact(s.contextWindow)) | hit=\(String(format: "%.1f%%", s.cacheHitPct)) | \(s.lastActiveSecondsAgo)s ago")
+        for s in lp.activeSessions.prefix(3) {
+            print("   • [\(s.source)] \(s.displayLabel) | ctx=\(formatCompact(s.activeContextTokens))/\(formatCompact(s.contextWindow)) | hit=\(String(format: "%.1f%%", s.cacheHitPct)) | \(s.lastActiveSecondsAgo)s ago")
         }
         fflush(stdout)
         Thread.sleep(forTimeInterval: 2.0)
@@ -186,13 +186,14 @@ if asJSON {
 }
 
 let ov = snap.overall
-print("=== AGY Pulse 全家桶吞吐报告 | \(snap.window) (渠道: \(snap.sourceFilter)) ===")
+let lp = snap.livePulse
+print("=== \(AppInfo.name) v\(AppInfo.version) 全渠道吞吐报告 | \(snap.window) (渠道: \(snap.sourceFilter)) ===")
 print(String(
     format: "总吞吐: %@  |  请求: %d reqs  |  缓存命中: %.1f%%  |  等效 API: $%.2f (省 $%.2f)",
     formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
 ))
 print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))")
-print("实时  : 近 1m \(formatCompact(snap.livePulse.tokensPerMin1m))/m (\(snap.livePulse.reqs1m) reqs) | 近 5m \(formatCompact(snap.livePulse.tokensPerMin5m))/m | 活跃会话 \(snap.livePulse.activeSessionsCount) | 预警 \(snap.alerts.count) | 扫描 \(snap.scanMs)ms")
+print("实时  : \(formatCompact(lp.totalTpm1m)) TPM（有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 输出 \(Int(lp.outputTokPerSec5m.rounded())) out tok/s | 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
 
 if !snap.bySource.isEmpty {
     print("\n[按 Agent / 渠道分布]")
@@ -219,8 +220,8 @@ if !snap.byProject.isEmpty {
     }
 }
 if !snap.alerts.isEmpty {
-    print("\n[上下文 / 缓存预警 (\(snap.alerts.count))]")
+    print("\n[活跃预警 (\(snap.alerts.count))]")
     for a in snap.alerts.prefix(5) {
-        print("  [\(a.severity.uppercased())] [\(a.source)] \(a.project) · \(a.title) — \(a.message)")
+        print("  [\(a.severity.uppercased())] [\(a.source)] \(a.displayLabel) — \(a.message)")
     }
 }

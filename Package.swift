@@ -2,27 +2,27 @@
 import PackageDescription
 
 let package = Package(
-    name: "AgyPulse",
+    name: "AgentPulse",
     platforms: [
         .macOS(.v13),
     ],
     products: [
-        .library(name: "AgyPulseCore", targets: ["AgyPulseCore"]),
-        .executable(name: "AgyPulseApp", targets: ["AgyPulseApp"]),
-        .executable(name: "agy-pulse", targets: ["AgyPulseCLI"]),
-        .executable(name: "agy-pulse-tests", targets: ["AgyPulseTests"]),
+        .library(name: "AgentPulseCore", targets: ["AgentPulseCore"]),
+        .executable(name: "AgentPulseApp", targets: ["AgentPulseApp"]),
+        .executable(name: "agent-pulse", targets: ["AgentPulseCLI"]),
+        .executable(name: "agent-pulse-tests", targets: ["AgentPulseTests"]),
     ],
     targets: [
         .target(
-            name: "AgyPulseCore",
+            name: "AgentPulseCore",
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .linkedFramework("CoreServices"),
             ]
         ),
         .executableTarget(
-            name: "AgyPulseApp",
-            dependencies: ["AgyPulseCore"],
+            name: "AgentPulseApp",
+            dependencies: ["AgentPulseCore"],
             resources: [
                 .copy("Resources/dashboard.html"),
             ],
@@ -34,12 +34,12 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "AgyPulseCLI",
-            dependencies: ["AgyPulseCore"]
+            name: "AgentPulseCLI",
+            dependencies: ["AgentPulseCore"]
         ),
         .executableTarget(
-            name: "AgyPulseTests",
-            dependencies: ["AgyPulseCore"]
+            name: "AgentPulseTests",
+            dependencies: ["AgentPulseCore"]
         ),
     ]
 )

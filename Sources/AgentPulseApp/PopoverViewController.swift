@@ -1,4 +1,4 @@
-import AgyPulseCore
+import AgentPulseCore
 import AppKit
 import SwiftUI
 
@@ -11,6 +11,7 @@ final class PopoverModel: ObservableObject {
 final class PopoverViewController: NSViewController {
     var onOpenDashboard: (() -> Void)?
     var onOpenAlerts: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     var onOpenSession: ((String) -> Void)?
     var onSelectSource: ((String) -> Void)?
     var onOpenGitHub: (() -> Void)?
@@ -29,6 +30,7 @@ final class PopoverViewController: NSViewController {
             },
             onOpenDashboard: { [weak self] in self?.onOpenDashboard?() },
             onOpenAlerts: { [weak self] in self?.onOpenAlerts?() },
+            onOpenSettings: { [weak self] in self?.onOpenSettings?() },
             onOpenSession: { [weak self] cid in self?.onOpenSession?(cid) },
             onOpenGitHub: { [weak self] in self?.onOpenGitHub?() },
             onRefresh: { [weak self] in self?.onRefresh?() },
@@ -69,6 +71,7 @@ struct PopoverContentView: View {
     let onSelectSource: (String) -> Void
     let onOpenDashboard: () -> Void
     let onOpenAlerts: () -> Void
+    let onOpenSettings: () -> Void
     let onOpenSession: (String) -> Void
     let onOpenGitHub: () -> Void
     let onRefresh: () -> Void
@@ -123,7 +126,7 @@ struct PopoverContentView: View {
                 .cornerRadius(4)
 
             if let lp = model.snap?.livePulse {
-                let isActive = lp.activeSessionsCount > 0 || lp.reqs1m > 0
+                let isActive = lp.activeSessionsCount > 0 || lp.rpm1m > 0
                 HStack(spacing: 4) {
                     Circle()
                         .fill(isActive ? Color.green : Color.secondary.opacity(0.45))
@@ -155,7 +158,7 @@ struct PopoverContentView: View {
         .frame(height: 26)
     }
 
-    // MARK: - Channel Segmented Switcher
+    // MARK: - Channel Picker
 
     private var channelPicker: some View {
         HStack(spacing: 3) {
@@ -181,13 +184,12 @@ struct PopoverContentView: View {
         .cornerRadius(8)
     }
 
-    // MARK: - Dual Top Cards (Throughput + Real-time Pulse Sparkline)
+    // MARK: - Dual Top Cards (Throughput + Industry-standard TPM / out tok/s Sparkline)
 
     private func topDualCards(_ snap: DashboardPayload) -> some View {
         let ov = snap.overall
         let lp = snap.livePulse
         return HStack(spacing: 9) {
-            // Left: Today throughput & cost
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("今日吞吐")
@@ -216,23 +218,23 @@ struct PopoverContentView: View {
             .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
             .background(cardBackground)
 
-            // Right: Real-time throughput + 15m Sparkline
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("实时吞吐")
+                    Text("实时速率 (1m)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text(lp.reqs5m > 0 ? "\(String(format: "%.0f", lp.tokensPerSec1m)) tok/s" : "近15m波形")
+                    let outTps = lp.outputTokPerSec1m > 0 ? lp.outputTokPerSec1m : lp.outputTokPerSec5m
+                    Text(outTps > 0 ? "\(Int(outTps.rounded())) out tok/s" : "近15m波形")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(lp.reqs1m > 0 ? .green : .secondary)
+                        .foregroundColor(outTps > 0 ? .green : .secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(formatCompact(lp.tokensPerMin1m))/m")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                    Text("\(formatCompact(lp.totalTpm1m)) TPM")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(lp.tokensPerMin1m > 0 ? .green : .primary)
-                    Text("5m \(formatCompact(lp.tokensPerMin5m))/m")
+                        .foregroundColor(lp.totalTpm1m > 0 ? .green : .primary)
+                    Text("· \(lp.rpm1m) RPM")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -275,19 +277,12 @@ struct PopoverContentView: View {
                     .cornerRadius(5)
             }
 
-            // 3-segment proportional bar: cache_read (green) | new input (blue) | output (purple)
             GeometryReader { geo in
                 HStack(spacing: 1.5) {
                     if ov.total > 0 {
-                        Rectangle()
-                            .fill(Color.green.opacity(0.85))
-                            .frame(width: max(2, geo.size.width * crFrac))
-                        Rectangle()
-                            .fill(Color.blue.opacity(0.85))
-                            .frame(width: max(2, geo.size.width * inFrac))
-                        Rectangle()
-                            .fill(Color.purple.opacity(0.85))
-                            .frame(width: max(2, geo.size.width * outFrac))
+                        Rectangle().fill(Color.green.opacity(0.85)).frame(width: max(2, geo.size.width * crFrac))
+                        Rectangle().fill(Color.blue.opacity(0.85)).frame(width: max(2, geo.size.width * inFrac))
+                        Rectangle().fill(Color.purple.opacity(0.85)).frame(width: max(2, geo.size.width * outFrac))
                     } else {
                         Rectangle().fill(Color.secondary.opacity(0.18))
                     }
@@ -316,7 +311,7 @@ struct PopoverContentView: View {
         }
     }
 
-    // MARK: - Channel Share Strip (All mode)
+    // MARK: - Channel Share Strip
 
     private func channelShareStrip(items: [NamedBucketItem], total: Int64) -> some View {
         let denom = max(1.0, Double(total))
@@ -345,11 +340,13 @@ struct PopoverContentView: View {
         }
     }
 
-    // MARK: - Active & Recent Sessions
+    // MARK: - Sessions (scrollable inside guaranteed-fit height)
 
     private func sessionsSection(_ snap: DashboardPayload) -> some View {
         let rows = Array(snap.sessionsList.prefix(8))
         let hasLive = rows.contains { $0.isLive }
+        let warnTh = snap.settings.contextWarnThreshold
+        let critTh = snap.settings.contextCriticalThreshold
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(hasLive ? "活跃 & 最近会话（点击查看逐轮曲线）" : "今日最近会话 & 上下文水位（点击下钻）")
@@ -375,7 +372,7 @@ struct PopoverContentView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 5.5) {
                         ForEach(rows, id: \.conversationId) { s in
-                            sessionRow(s)
+                            sessionRow(s, warnTh: warnTh, critTh: critTh)
                         }
                     }
                     .padding(.vertical, 1)
@@ -385,10 +382,11 @@ struct PopoverContentView: View {
         }
     }
 
-    private func sessionRow(_ s: SessionSummaryRow) -> some View {
+    private func sessionRow(_ s: SessionSummaryRow, warnTh: Int64, critTh: Int64) -> some View {
         let style = sourceStyle(s.source)
         let ratio = s.contextWindow > 0 ? min(1.0, Double(s.activeContextTokens) / Double(s.contextWindow)) : 0.0
-        let ctxColor: Color = s.activeContextTokens >= 250_000 ? .red : (s.activeContextTokens >= 150_000 ? .orange : .accentColor)
+        let ctxColor: Color = s.activeContextTokens >= critTh ? .red : (s.activeContextTokens >= warnTh ? .orange : .accentColor)
+        let heading = (s.project != "(无工作区)" && !s.project.isEmpty) ? "\(s.project) · \(s.title)" : s.title
 
         return Button {
             onOpenSession(s.conversationId)
@@ -405,7 +403,7 @@ struct PopoverContentView: View {
                         .background(style.color.opacity(0.15))
                         .foregroundColor(style.color)
                         .cornerRadius(4)
-                    Text("\(s.project) · \(s.title)")
+                    Text(heading)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(.primary)
                         .lineLimit(1)
@@ -442,52 +440,54 @@ struct PopoverContentView: View {
     // MARK: - Footer
 
     private var footerBar: some View {
-        let alertCnt = model.snap?.alerts.count ?? 0
+        let activeAlerts = model.snap?.alerts.count ?? 0
         return HStack(spacing: 8) {
             Button(action: onOpenAlerts) {
                 HStack(spacing: 4) {
-                    Image(systemName: alertCnt > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    Image(systemName: activeAlerts > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 10.5))
-                    Text(alertCnt > 0 ? "预警 \(alertCnt)" : "无预警")
+                    Text(activeAlerts > 0 ? "活跃预警 \(activeAlerts)" : "无活跃预警")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundColor(alertCnt > 0 ? .orange : .green)
+                .foregroundColor(activeAlerts > 0 ? .orange : .green)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background((alertCnt > 0 ? Color.orange : Color.green).opacity(0.12))
+                .background((activeAlerts > 0 ? Color.orange : Color.green).opacity(0.12))
                 .cornerRadius(6)
             }
             .buttonStyle(.plain)
 
             if let snap = model.snap {
-                Text("更新 \(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件")
-                    .font(.system(size: 10.5, design: .monospaced))
+                Text("\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件")
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
             }
 
             Spacer()
 
+            Button(action: onOpenSettings) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("偏好设置")
+
             Button(action: onOpenGitHub) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 10))
-                    Text("GitHub")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundColor(.secondary)
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)
             .help(AppInfo.repoURL)
 
             Button("退出", action: onQuit)
                 .buttonStyle(.plain)
-                .font(.system(size: 11.5))
+                .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
         .frame(height: 24)
     }
-
-    // MARK: - Helpers
 
     private var cardBackground: some View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)

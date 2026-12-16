@@ -39,6 +39,7 @@ public struct TelemetryPaths {
 public final class TelemetryStore {
     public let paths: TelemetryPaths
     public let pricing: PricingCatalog
+    public let settingsStore: SettingsStore
 
     private let lock = NSLock()
     private var turnsByKey: [String: TurnRecord] = [:]
@@ -50,13 +51,18 @@ public final class TelemetryStore {
 
     // Live watching
     private var fsStream: FSEventStreamRef?
-    private let watchQueue = DispatchQueue(label: "io.agy-pulse.fsevents", qos: .utility)
+    private let watchQueue = DispatchQueue(label: "io.agentpulse.fsevents", qos: .utility)
     private var onChangeCallback: (() -> Void)?
     private var sweepTimer: DispatchSourceTimer?
 
-    public init(paths: TelemetryPaths = .defaultHome(), pricing: PricingCatalog = PricingCatalog()) {
+    public init(
+        paths: TelemetryPaths = .defaultHome(),
+        pricing: PricingCatalog = PricingCatalog(),
+        settingsStore: SettingsStore = SettingsStore()
+    ) {
         self.paths = paths
         self.pricing = pricing
+        self.settingsStore = settingsStore
     }
 
     deinit {
@@ -332,6 +338,7 @@ public final class TelemetryStore {
         startDate: String? = nil,
         endDate: String? = nil,
         sourceFilter: String = "all",
+        launchAtLogin: Bool = false,
         now: Date = Date()
     ) -> DashboardPayload {
         lock.lock()
@@ -340,6 +347,9 @@ public final class TelemetryStore {
         let orcaDirs = orcaSessionDirCount
         let scanMs = lastScanDurationMs
         lock.unlock()
+
+        let settings = settingsStore.get()
+        let mutedSet = Set(settings.mutedAlertIds)
 
         let cal = Calendar.current
         let resolved = resolveWindow(
@@ -409,8 +419,10 @@ public final class TelemetryStore {
             turnsBySession[rec.conversationId, default: []].append(rec)
         }
 
-        // Compute alerts + session summary rows
-        var allAlerts: [AlertItem] = []
+        // Compute alerts (split into active vs historical, respecting muted IDs) + session summary rows
+        var activeAlerts: [AlertItem] = []
+        var historicalAlerts: [AlertItem] = []
+        var mutedCount = 0
         var sessionRows: [SessionSummaryRow] = []
         let nowTs = now.timeIntervalSince1970
 
@@ -420,8 +432,20 @@ public final class TelemetryStore {
                 return $0.stepIndex < $1.stepIndex
             }
             guard let latest = sorted.last else { continue }
-            let sessAlerts = detectAlertsForSession(turns: sorted, formatter: fullFmt)
-            allAlerts.append(contentsOf: sessAlerts)
+            let sessAlertsRaw = detectAlertsForSession(turns: sorted, formatter: fullFmt, settings: settings, nowTs: nowTs)
+            var unmutedSessAlerts = 0
+            for a in sessAlertsRaw {
+                if mutedSet.contains(a.id) {
+                    mutedCount += 1
+                    continue
+                }
+                unmutedSessAlerts += 1
+                if a.isActive {
+                    activeAlerts.append(a)
+                } else {
+                    historicalAlerts.append(a)
+                }
+            }
 
             var acc = BucketAcc()
             var modelCounts: [String: Int] = [:]
@@ -445,6 +469,7 @@ public final class TelemetryStore {
                 conversationId: cid,
                 title: latest.title,
                 project: latest.project,
+                displayLabel: latest.displayLabel,
                 source: latest.source.rawValue,
                 model: primaryModel,
                 lastActive: fullFmt.string(from: Date(timeIntervalSince1970: latest.timestamp)),
@@ -460,15 +485,17 @@ public final class TelemetryStore {
                 cacheHitPct: finalized.cacheHitPct,
                 toolCalls: finalized.toolCalls,
                 estCostUsd: finalized.estCostUsd,
-                alertCount: sessAlerts.count
+                alertCount: unmutedSessAlerts
             ))
         }
 
         sessionRows.sort { $0.lastActive > $1.lastActive }
-        allAlerts.sort {
+        let sortAlerts: (AlertItem, AlertItem) -> Bool = {
             if $0.severity != $1.severity { return $0.severity == "critical" }
             return $0.timestamp > $1.timestamp
         }
+        activeAlerts.sort(by: sortAlerts)
+        historicalAlerts.sort(by: sortAlerts)
 
         // Fill continuous day range for 7d/30d and custom multi-day ranges
         var dayItems: [NamedBucketItem] = []
@@ -501,6 +528,7 @@ public final class TelemetryStore {
         let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
 
         return DashboardPayload(
+            appName: AppInfo.name,
             appVersion: AppInfo.version,
             repoUrl: AppInfo.repoURL,
             window: windowLabel,
@@ -516,14 +544,19 @@ public final class TelemetryStore {
             orcaSessionDirs: orcaDirs,
             overall: overallAcc.finalize(),
             livePulse: livePulse,
-            alerts: Array(allAlerts.prefix(30)),
+            alerts: Array(activeAlerts.prefix(30)),
+            historicalAlerts: Array(historicalAlerts.prefix(40)),
+            mutedAlertsCount: mutedCount,
             bySource: sortNamedBuckets(bySourceAcc),
             byModel: sortNamedBuckets(byModelAcc),
             byProject: sortNamedBuckets(byProjectAcc),
             byDay: dayItems,
             byHour: hourItems,
             sessionsList: Array(sessionRows.prefix(150)),
-            topTools: toolCounts.sorted { $0.value > $1.value }.prefix(20).map { ToolCountItem(name: $0.key, count: $0.value) }
+            topTools: toolCounts.sorted { $0.value > $1.value }.prefix(20).map { ToolCountItem(name: $0.key, count: $0.value) },
+            settings: settings,
+            launchAtLogin: launchAtLogin,
+            pricingRules: pricing.allEffectiveRules()
         )
     }
 
@@ -547,6 +580,7 @@ public final class TelemetryStore {
         }
         guard let latest = sorted.last else { return nil }
 
+        let settings = settingsStore.get()
         let fullFmt = DateFormatter()
         fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
 
@@ -566,7 +600,7 @@ public final class TelemetryStore {
 
             let hit = t.cacheHitPct
             let isCliff: Bool
-            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= 35.0 {
+            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= settings.cacheCliffDropPct {
                 isCliff = true
             } else {
                 isCliff = false
@@ -592,7 +626,7 @@ public final class TelemetryStore {
             ))
         }
 
-        let alerts = detectAlertsForSession(turns: sorted, formatter: fullFmt)
+        let alerts = detectAlertsForSession(turns: sorted, formatter: fullFmt, settings: settings, nowTs: Date().timeIntervalSince1970)
         let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
         return SessionDrilldownPayload(
             conversationId: conversationId,
@@ -663,8 +697,11 @@ public final class TelemetryStore {
         let activeCutoff = nowTs - 120.0
 
         var tok1m: Int64 = 0
+        var eff1m: Int64 = 0
+        var out1m: Int64 = 0
         var reqs1m = 0
         var tok5m: Int64 = 0
+        var eff5m: Int64 = 0
         var out5m: Int64 = 0
         var reqs5m = 0
         var buckets15 = [Int64](repeating: 0, count: 15)
@@ -680,10 +717,13 @@ public final class TelemetryStore {
             }
             if rec.timestamp >= win5m {
                 tok5m += rec.totalTokens
+                eff5m += rec.effectiveTokens
                 out5m += rec.outputTokens
                 reqs5m += 1
                 if rec.timestamp >= win1m {
                     tok1m += rec.totalTokens
+                    eff1m += rec.effectiveTokens
+                    out1m += rec.outputTokens
                     reqs1m += 1
                 }
             }
@@ -714,6 +754,7 @@ public final class TelemetryStore {
                     conversationId: r.conversationId,
                     title: r.title,
                     project: r.project,
+                    displayLabel: r.displayLabel,
                     source: r.source.rawValue,
                     model: r.model,
                     activeContextTokens: r.totalInputTokens,
@@ -725,12 +766,16 @@ public final class TelemetryStore {
             }
 
         return LivePulseSnapshot(
-            tokensPerMin1m: tok1m,
-            tokensPerSec1m: ((Double(tok1m) / 60.0) * 10.0).rounded() / 10.0,
-            tokensPerMin5m: tok5m / 5,
-            tokensPerSec5m: ((Double(tok5m) / 300.0) * 10.0).rounded() / 10.0,
-            outputPerMin5m: out5m / 5,
-            reqs1m: reqs1m,
+            totalTpm1m: tok1m,
+            totalTpm5m: tok5m / 5,
+            effectiveTpm1m: eff1m,
+            effectiveTpm5m: eff5m / 5,
+            outputTokPerSec1m: ((Double(out1m) / 60.0) * 10.0).rounded() / 10.0,
+            outputTokPerSec5m: ((Double(out5m) / 300.0) * 10.0).rounded() / 10.0,
+            outputTpm1m: out1m,
+            outputTpm5m: out5m / 5,
+            rpm1m: reqs1m,
+            rpm5m: ((Double(reqs5m) / 5.0) * 10.0).rounded() / 10.0,
             reqs5m: reqs5m,
             activeSessionsCount: activeMap.count,
             activeSessions: activeList,
@@ -739,38 +784,49 @@ public final class TelemetryStore {
         )
     }
 
-    private func detectAlertsForSession(turns: [TurnRecord], formatter: DateFormatter) -> [AlertItem] {
+    private func detectAlertsForSession(
+        turns: [TurnRecord],
+        formatter: DateFormatter,
+        settings: AppSettings,
+        nowTs: TimeInterval
+    ) -> [AlertItem] {
         guard let latest = turns.last else { return [] }
         var alerts: [AlertItem] = []
+        let activeCutoff = nowTs - Double(settings.activeAlertWindowMinutes * 60)
+        let sessionIsActive = latest.timestamp >= activeCutoff
 
         // 1. Context Watermark Alert
         let ctx = latest.totalInputTokens
         let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
         let ratio = ctxWin > 0 ? Double(ctx) / Double(ctxWin) : 0.0
-        if ctx >= 250_000 || ratio >= 0.75 {
+        if ctx >= settings.contextCriticalThreshold || ratio >= 0.75 {
             alerts.append(AlertItem(
                 id: "ctx:\(latest.conversationId)",
                 severity: "critical",
                 kind: "context_watermark",
+                isActive: sessionIsActive,
                 conversationId: latest.conversationId,
                 title: latest.title,
                 project: latest.project,
+                displayLabel: latest.displayLabel,
                 source: latest.source.rawValue,
                 message: "高上下文水位 \(formatCompact(ctx))（建议 /compact 或开新会话）",
-                detail: "当前输入上下文占窗口 \(Int((ratio * 100).rounded()))%（模型窗口 \(formatCompact(ctxWin))），易触发延迟飙升或自动压缩。",
+                detail: "当前输入上下文占窗口 \(Int((ratio * 100).rounded()))%（阈值 \(formatCompact(settings.contextCriticalThreshold)) / 窗口 \(formatCompact(ctxWin))）。",
                 timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
             ))
-        } else if ctx >= 150_000 || ratio >= 0.60 {
+        } else if ctx >= settings.contextWarnThreshold || ratio >= 0.60 {
             alerts.append(AlertItem(
                 id: "ctx:\(latest.conversationId)",
                 severity: "warning",
                 kind: "context_watermark",
+                isActive: sessionIsActive,
                 conversationId: latest.conversationId,
                 title: latest.title,
                 project: latest.project,
+                displayLabel: latest.displayLabel,
                 source: latest.source.rawValue,
                 message: "上下文水位偏高 \(formatCompact(ctx))",
-                detail: "超过 150K 警戒线（窗口占比 \(Int((ratio * 100).rounded()))%），注意控制大图读取或适时压缩。",
+                detail: "超过 \(formatCompact(settings.contextWarnThreshold)) 警戒线（窗口占比 \(Int((ratio * 100).rounded()))%），注意控制大图读取或适时压缩。",
                 timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
             ))
         }
@@ -780,14 +836,16 @@ public final class TelemetryStore {
         let recentSlice = turns.suffix(12)
         for t in recentSlice {
             let hit = t.cacheHitPct
-            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= 35.0 {
+            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= settings.cacheCliffDropPct {
                 alerts.append(AlertItem(
                     id: "cliff:\(t.conversationId):\(t.stepIndex)",
                     severity: "warning",
                     kind: "cache_cliff",
+                    isActive: t.timestamp >= activeCutoff,
                     conversationId: t.conversationId,
                     title: t.title,
                     project: t.project,
+                    displayLabel: t.displayLabel,
                     source: t.source.rawValue,
                     message: "缓存命中率断崖：\(String(format: "%.0f%% → %.0f%%", ph, hit))",
                     detail: "Step #\(t.stepIndex) 重新输入 \(formatCompact(t.inputTokens))（可能因切换模型、会话超时或读入大图导致 Prompt Cache 失效）。",

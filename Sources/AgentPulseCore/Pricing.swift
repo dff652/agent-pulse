@@ -38,12 +38,11 @@ public struct CostResult: Equatable {
 
 public final class PricingCatalog {
     public static let defaultConfigPath: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/agent-pulse/pricing.json")
+    private static let legacyConfigPath: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/agy-pulse/pricing.json")
 
-    /// Reference API rates (USD per 1M tokens) used to estimate equivalent API value.
-    /// Users can override any prefix in ~/.config/agy-pulse/pricing.json.
     public static let defaultRules: [(prefix: String, price: ModelPrice)] = [
-        // Gemini 4 family (Antigravity)
         ("gemini-4-neon", ModelPrice(inputPerMillion: 2.50, cacheReadPerMillion: 0.25, cacheWritePerMillion: 2.50, outputPerMillion: 15.00, contextWindow: 1_000_000)),
         ("gemini-4-carbon", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
         ("gemini-4-hydrogen", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 2.50, contextWindow: 1_000_000)),
@@ -53,13 +52,11 @@ public final class PricingCatalog {
         ("gemini-2.5-flash", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 2.50, contextWindow: 1_000_000)),
         ("gemini", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
 
-        // Claude family
         ("claude-opus", ModelPrice(inputPerMillion: 15.00, cacheReadPerMillion: 1.50, cacheWritePerMillion: 18.75, outputPerMillion: 75.00, contextWindow: 200_000)),
         ("claude-sonnet", ModelPrice(inputPerMillion: 3.00, cacheReadPerMillion: 0.30, cacheWritePerMillion: 3.75, outputPerMillion: 15.00, contextWindow: 200_000)),
         ("claude-haiku", ModelPrice(inputPerMillion: 0.80, cacheReadPerMillion: 0.08, cacheWritePerMillion: 1.00, outputPerMillion: 4.00, contextWindow: 200_000)),
         ("claude", ModelPrice(inputPerMillion: 3.00, cacheReadPerMillion: 0.30, cacheWritePerMillion: 3.75, outputPerMillion: 15.00, contextWindow: 200_000)),
 
-        // OpenAI / Codex family
         ("gpt-6", ModelPrice(inputPerMillion: 2.50, cacheReadPerMillion: 0.25, cacheWritePerMillion: 2.50, outputPerMillion: 15.00, contextWindow: 258_400)),
         ("gpt-5", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 256_000)),
         ("o3", ModelPrice(inputPerMillion: 2.00, cacheReadPerMillion: 0.50, cacheWritePerMillion: 2.00, outputPerMillion: 8.00, contextWindow: 200_000)),
@@ -75,14 +72,68 @@ public final class PricingCatalog {
         contextWindow: 200_000
     )
 
+    public let configURL: URL
+    private let lock = NSLock()
     private var customOverrides: [String: ModelPrice] = [:]
 
     public init(configURL: URL? = nil) {
         let url = configURL ?? Self.defaultConfigPath
-        if let data = try? Data(contentsOf: url),
+        self.configURL = url
+        let fm = FileManager.default
+        if configURL == nil && !fm.fileExists(atPath: url.path) && fm.fileExists(atPath: Self.legacyConfigPath.path) {
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.copyItem(at: Self.legacyConfigPath, to: url)
+        }
+        reload()
+    }
+
+    public func reload() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let data = try? Data(contentsOf: configURL),
            let decoded = try? JSONDecoder().decode([String: ModelPrice].self, from: data) {
             self.customOverrides = decoded
+        } else {
+            self.customOverrides = [:]
         }
+    }
+
+    public func allEffectiveRules() -> [PricingRuleRow] {
+        lock.lock()
+        let overrides = customOverrides
+        lock.unlock()
+
+        var seen: Set<String> = []
+        var rows: [PricingRuleRow] = []
+        for (prefix, defPrice) in Self.defaultRules {
+            seen.insert(prefix)
+            rows.append(PricingRuleRow(prefix: prefix, price: overrides[prefix] ?? defPrice))
+        }
+        for (prefix, price) in overrides.sorted(by: { $0.key < $1.key }) where !seen.contains(prefix) {
+            rows.append(PricingRuleRow(prefix: prefix, price: price))
+        }
+        return rows
+    }
+
+    public func saveOverrides(_ rules: [String: ModelPrice]) {
+        lock.lock()
+        self.customOverrides = rules
+        lock.unlock()
+
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(rules) {
+            try? data.write(to: configURL, options: .atomic)
+        }
+    }
+
+    public func resetToDefaults() {
+        lock.lock()
+        self.customOverrides = [:]
+        lock.unlock()
+        try? FileManager.default.removeItem(at: configURL)
     }
 
     public static func normalizeModelName(_ raw: String) -> String {
@@ -97,8 +148,11 @@ public final class PricingCatalog {
 
     public func price(for model: String) -> ModelPrice {
         let norm = Self.normalizeModelName(model).lowercased()
-        // Longest matching custom override first
-        let sortedCustom = customOverrides.sorted { $0.key.count > $1.key.count }
+        lock.lock()
+        let overrides = customOverrides
+        lock.unlock()
+
+        let sortedCustom = overrides.sorted { $0.key.count > $1.key.count }
         for (prefix, price) in sortedCustom {
             if norm.hasPrefix(prefix.lowercased()) || norm.contains(prefix.lowercased()) {
                 return price
