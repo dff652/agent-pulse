@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/build"
 APP_BUNDLE="$BUILD_DIR/AgentPulse.app"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-VERSION="${AGENT_PULSE_VERSION:-0.3.0}"
+VERSION="${AGENT_PULSE_VERSION:-0.3.1}"
 
 cd "$ROOT"
 

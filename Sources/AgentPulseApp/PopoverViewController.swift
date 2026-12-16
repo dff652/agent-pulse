@@ -219,33 +219,42 @@ struct PopoverContentView: View {
             .background(cardBackground)
 
             VStack(alignment: .leading, spacing: 3) {
+                let isLiveSpeed = lp.liveSpeedTokPerSec > 0
+                let showSpeed = isLiveSpeed ? lp.liveSpeedTokPerSec : ov.avgOutputTokPerSec
+                let showTtft = lp.liveTtftSec > 0 ? lp.liveTtftSec : ov.avgTtftSec
                 HStack {
-                    Text("实时吞吐 (1m)")
+                    Text(isLiveSpeed ? "实时生成速率" : "平均生成速率")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
                     Spacer()
-                    let outTps = lp.outputTokPerSec1m > 0 ? lp.outputTokPerSec1m : lp.outputTokPerSec5m
-                    Text(outTps > 0 ? "输出 \(formatRatePerSec(outTps))/s" : "近15m波形")
+                    Text(showTtft > 0 ? String(format: "TTFT %.1fs", showTtft) : "近15m波形")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(outTps > 0 ? .green : .secondary)
+                        .foregroundColor(showTtft > 0 ? .accentColor : .secondary)
                 }
-                let liveTps = lp.totalTokPerSec1m > 0 ? lp.totalTokPerSec1m : lp.totalTokPerSec5m
-                let is1m = lp.totalTokPerSec1m > 0
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(formatRatePerSec(liveTps))
+                    Text(showSpeed > 0 ? formatRatePerSec(showSpeed) : "-")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(liveTps > 0 ? .green : .primary)
+                        .foregroundColor(isLiveSpeed ? .green : .primary)
                     Text("tok/s")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(liveTps > 0 ? .green.opacity(0.85) : .secondary)
-                    if !is1m && liveTps > 0 {
-                        Text("(5m)")
+                        .foregroundColor(isLiveSpeed ? .green.opacity(0.85) : .secondary)
+                    if !isLiveSpeed && showSpeed > 0 {
+                        Text("(今日均)")
                             .font(.system(size: 9.5))
                             .foregroundColor(.secondary)
                     }
                 }
-                Text("\(formatCompact(is1m ? lp.totalTpm1m : lp.totalTpm5m)) TPM · \(lp.rpm1m) RPM")
+                let tpmLine: String = {
+                    if lp.totalTpm1m > 0 {
+                        return "\(formatCompact(lp.totalTpm1m)) TPM · \(lp.rpm1m) RPM"
+                    } else if lp.totalTpm5m > 0 {
+                        return "5m均 \(formatCompact(lp.totalTpm5m)) TPM · \(lp.reqs5m) reqs"
+                    } else {
+                        return "空闲 · 今日 \(ov.reqs) reqs"
+                    }
+                }()
+                Text(tpmLine)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundColor(.secondary)
                     .lineLimit(1)

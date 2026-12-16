@@ -306,18 +306,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 btn.title = " \(formatCompact(snap.overall.total))"
             }
         case "output_tps":
-            if pulse.outputTokPerSec1m > 0 {
-                btn.title = " \(formatRatePerSec(pulse.outputTokPerSec1m)) out/s"
-            } else if pulse.outputTokPerSec5m > 0 {
-                btn.title = " \(formatRatePerSec(pulse.outputTokPerSec5m)) out/s"
+            let speed = pulse.liveSpeedTokPerSec > 0 ? pulse.liveSpeedTokPerSec : snap.overall.avgOutputTokPerSec
+            if speed > 0 {
+                btn.title = " \(formatRatePerSec(speed)) tok/s"
             } else {
-                btn.title = " 0 out/s"
+                btn.title = " 0 tok/s"
             }
-        default: // "throughput" — show live tok/s when active, today's total when idle
-            if pulse.activeSessionsCount > 0 && pulse.totalTokPerSec1m > 0 {
-                btn.title = " \(formatRatePerSec(pulse.totalTokPerSec1m)) tok/s · \(pulse.activeSessionsCount)"
-            } else if pulse.activeSessionsCount > 0 && pulse.totalTokPerSec5m > 0 {
-                btn.title = " \(formatRatePerSec(pulse.totalTokPerSec5m)) tok/s · \(pulse.activeSessionsCount)"
+        default: // "throughput" — show real model output tok/s when active, today's total when idle
+            if pulse.activeSessionsCount > 0 {
+                let speed = pulse.liveSpeedTokPerSec > 0 ? pulse.liveSpeedTokPerSec : snap.overall.avgOutputTokPerSec
+                if speed > 0 {
+                    btn.title = " \(formatRatePerSec(speed)) tok/s · \(pulse.activeSessionsCount)"
+                } else if pulse.totalTpm1m > 0 {
+                    btn.title = " \(formatCompact(pulse.totalTpm1m)) TPM · \(pulse.activeSessionsCount)"
+                } else {
+                    btn.title = " \(formatCompact(snap.overall.total))"
+                }
             } else {
                 btn.title = " \(formatCompact(snap.overall.total))"
             }

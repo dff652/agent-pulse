@@ -1,5 +1,6 @@
 import AgentPulseCore
 import Foundation
+import SQLite3
 
 var passed = 0
 var failed = 0
@@ -70,11 +71,13 @@ do {
     expect(recs.first?.toolNames == ["Bash"], "Claude tools merged from second block")
 }
 
-// 3. Test Codex cached_input_tokens subtraction + duplicate total_token_usage dedup
+// 3. Test Codex cached_input_tokens subtraction + duplicate total_token_usage dedup + timing/TTFT extraction
 do {
     let lines = [
         #"{"type":"session_meta","payload":{"id":"codex-1","cwd":"/Users/test/ie-platform"}}"#,
         #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","cwd":"/Users/test/ie-platform"}}"#,
+        #"{"type":"event_msg","timestamp":"2026-12-16T08:09:50.000Z","payload":{"type":"task_started"}}"#,
+        #"{"type":"event_msg","timestamp":"2026-12-16T08:09:53.000Z","payload":{"type":"item_completed","started_at_ms":1797408592500,"completed_at_ms":1797408593000}}"#,
         #"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec"}}"#,
         #"{"type":"event_msg","timestamp":"2026-12-16T08:10:00.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200000,"cached_input_tokens":180000,"cache_write_input_tokens":0,"output_tokens":500},"total_token_usage":{"input_tokens":200000,"cached_input_tokens":180000,"output_tokens":500},"model_context_window":258400}}}"#,
         #"{"type":"event_msg","timestamp":"2026-12-16T08:10:01.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200000,"cached_input_tokens":180000,"cache_write_input_tokens":0,"output_tokens":500},"total_token_usage":{"input_tokens":200000,"cached_input_tokens":180000,"output_tokens":500},"model_context_window":258400}}}"#,
@@ -88,6 +91,59 @@ do {
     expect(recs.first?.totalInputTokens == 200000, "Codex totalInputTokens == 200000")
     expect(recs.first?.contextWindow == 258400, "Codex context window parsed")
     expect(recs.first?.toolNames == ["exec"], "Codex pending tools attached")
+    expect(abs((recs.first?.durationSec ?? 0) - 10.0) < 0.05, "Codex turn duration == 10.0s, got \(recs.first?.durationSec ?? -1)")
+    expect(abs((recs.first?.ttftSec ?? 0) - 2.5) < 0.05, "Codex TTFT == 2.5s, got \(recs.first?.ttftSec ?? -1)")
+    expect(abs((recs.first?.outputTokPerSec ?? 0) - 50.0) < 0.5, "Codex output speed == 50.0 tok/s, got \(recs.first?.outputTokPerSec ?? -1)")
+}
+
+// Helper to encode Antigravity steps.metadata protobuf with f1 (start), f6 (first token), f7 (done)
+func encodeVarint(_ v: UInt64) -> [UInt8] {
+    var val = v
+    var out: [UInt8] = []
+    while true {
+        let byte = UInt8(val & 0x7F)
+        val >>= 7
+        if val == 0 {
+            out.append(byte)
+            break
+        } else {
+            out.append(byte | 0x80)
+        }
+    }
+    return out
+}
+
+func encodeTimestampField(fieldNum: UInt64, sec: UInt64, nanos: UInt64 = 0) -> [UInt8] {
+    var inner: [UInt8] = []
+    inner.append(contentsOf: encodeVarint((1 << 3) | 0))
+    inner.append(contentsOf: encodeVarint(sec))
+    if nanos > 0 {
+        inner.append(contentsOf: encodeVarint((2 << 3) | 0))
+        inner.append(contentsOf: encodeVarint(nanos))
+    }
+    var msg: [UInt8] = []
+    msg.append(contentsOf: encodeVarint((fieldNum << 3) | 2))
+    msg.append(contentsOf: encodeVarint(UInt64(inner.count)))
+    msg.append(contentsOf: inner)
+    return msg
+}
+
+func makeStepMetadataBlob(startSec: UInt64, ttftSec: UInt64, totalSec: UInt64) -> Data {
+    var bytes: [UInt8] = []
+    bytes.append(contentsOf: encodeTimestampField(fieldNum: 1, sec: startSec))
+    bytes.append(contentsOf: encodeTimestampField(fieldNum: 6, sec: startSec + ttftSec))
+    bytes.append(contentsOf: encodeTimestampField(fieldNum: 7, sec: startSec + totalSec))
+    return Data(bytes)
+}
+
+// 3b. Test Antigravity steps.metadata protobuf wire timing decoder
+do {
+    let blob = makeStepMetadataBlob(startSec: 1_797_417_900, ttftSec: 4, totalSec: 10)
+    let timing = LogParsers.parseAntigravityStepMetadataTiming(blob)
+    expect(timing != nil, "Protobuf timing should parse cleanly")
+    expect(abs((timing?.durationSec ?? 0) - 10.0) < 0.01, "Protobuf duration == 10.0s")
+    expect(abs((timing?.ttftSec ?? 0) - 4.0) < 0.01, "Protobuf TTFT == 4.0s")
+    expect(abs((timing?.decodeSec ?? 0) - 6.0) < 0.01, "Protobuf decode == 6.0s")
 }
 
 // 4. Test SettingsStore persistence + sanitization + PricingCatalog save/reset
@@ -161,14 +217,46 @@ do {
     let orcaLog = #"{"step_index":1,"created_at":"\#(t2)","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":45000,"output_tokens":800}"# + "\n"
     try orcaLog.write(to: orcaBrain.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
 
+    // Create real Antigravity per-conversation SQLite DB with protobuf step timing for sess-alert:
+    // step 1: output=1000, dur=10s, ttft=4s -> 100 tok/s
+    // step 2: output=1200, dur=10s, ttft=6s -> 120 tok/s
+    // Combined weighted avg = 2200 / 20s = 110.0 tok/s, avg TTFT = 5.0s
+    let convsDir = tmp.appendingPathComponent(".gemini/antigravity/conversations")
+    try FileManager.default.createDirectory(at: convsDir, withIntermediateDirectories: true)
+    let convDbPath = convsDir.appendingPathComponent("sess-alert.db").path
+    var dbHandle: OpaquePointer?
+    if sqlite3_open(convDbPath, &dbHandle) == SQLITE_OK, let h = dbHandle {
+        sqlite3_exec(h, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);", nil, nil, nil)
+        let b1 = makeStepMetadataBlob(startSec: UInt64(now.timeIntervalSince1970) - 40, ttftSec: 4, totalSec: 10)
+        let b2 = makeStepMetadataBlob(startSec: UInt64(now.timeIntervalSince1970) - 10, ttftSec: 6, totalSec: 10)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(h, "INSERT INTO steps (idx, metadata) VALUES (?, ?);", -1, &stmt, nil) == SQLITE_OK, let st = stmt {
+            for (stepIdx, blob) in [(1, b1), (2, b2)] {
+                sqlite3_reset(st)
+                sqlite3_bind_int64(st, 1, Int64(stepIdx))
+                blob.withUnsafeBytes { raw in
+                    _ = sqlite3_bind_blob(st, 2, raw.baseAddress, Int32(blob.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                }
+                sqlite3_step(st)
+            }
+            sqlite3_finalize(st)
+        }
+        sqlite3_close(h)
+    }
+
     let settingsStore = SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
     let pricingCatalog = PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json"))
     let store = TelemetryStore(paths: TelemetryPaths.defaultHome(tmp), pricing: pricingCatalog, settingsStore: settingsStore)
     let count = store.refreshIncremental()
-    expect(count == 4, "Store should parse 4 turns across app + old + orca, got \(count)")
+    expect(count >= 4, "Store should parse 4 turns + timing enrichments, got \(count)")
 
     let snap = store.snapshot(range: .today, now: now)
     expect(snap.overall.reqs == 4, "Overall reqs == 4")
+    expect(snap.overall.timedReqs == 2, "2 timed requests from sess-alert.db, got \(snap.overall.timedReqs)")
+    expect(abs(snap.overall.avgOutputTokPerSec - 110.0) < 0.2, "Weighted avg speed == 110.0 tok/s, got \(snap.overall.avgOutputTokPerSec)")
+    expect(abs(snap.overall.avgTtftSec - 5.0) < 0.05, "Avg TTFT == 5.0s, got \(snap.overall.avgTtftSec)")
+    expect(abs(snap.livePulse.liveSpeedTokPerSec - 110.0) < 0.2 && snap.livePulse.liveSpeedWindow == "2m", "Live real speed == 110.0 tok/s (2m), got \(snap.livePulse.liveSpeedTokPerSec) (\(snap.livePulse.liveSpeedWindow))")
+    expect(abs(snap.livePulse.liveTtftSec - 5.0) < 0.05, "Live TTFT == 5.0s, got \(snap.livePulse.liveTtftSec)")
     expect(snap.bySource.count == 2, "2 sources (agy-app + agy-orca)")
     expect(snap.livePulse.rpm1m == 3, "Live pulse 1m RPM == 3 (excludes 2h-old turn)")
     expect(snap.livePulse.totalTpm1m == 433_000, "Total 1m TPM == 433,000, got \(snap.livePulse.totalTpm1m)")
@@ -208,6 +296,8 @@ do {
     let drill = store.sessionDrilldown(conversationId: "sess-alert")
     expect(drill?.turns.count == 2, "Drilldown should have 2 turns")
     expect(drill?.turns.last?.cacheCliff == true, "Turn 2 marked as cacheCliff")
+    expect(abs((drill?.turns.first?.outputTokPerSec ?? 0) - 100.0) < 0.2, "Drilldown turn 1 speed == 100 tok/s")
+    expect(abs((drill?.turns.first?.ttftSec ?? 0) - 4.0) < 0.05, "Drilldown turn 1 TTFT == 4.0s")
 
     let csv = store.exportSessionsCSV(range: .today, dateString: nil, sourceFilter: "all")
     expect(csv.hasPrefix("\u{FEFF}last_active,source,project"), "CSV starts with UTF-8 BOM + header")

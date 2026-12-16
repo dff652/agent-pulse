@@ -456,23 +456,23 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </div>
 
-  <!-- Real-time Pulse Strip (Prominent tok/s primary + small K/M TPM & RPM reference) -->
+  <!-- Real-time Pulse Strip (Prominent true output tok/s + TTFT + small K/M TPM & RPM reference) -->
   <div class="pulse-banner">
     <div class="pulse-metrics">
-      <div class="pm-item" title="近 1 分钟总吞吐速率（含缓存读），下方保留标准 TPM 与 RPM">
-        <span class="pm-label">实时总吞吐 (1m)</span>
-        <span class="pm-val" id="pulseTps">-</span>
+      <div class="pm-item" title="基于真实请求起止耗时的模型输出生成速率（Σ output ÷ Σ 请求耗时），下方保留含缓存的总 TPM 与 RPM">
+        <span class="pm-label">实时生成速率</span>
+        <span class="pm-val" id="pulseSpeed">-</span>
         <span class="pm-sub" id="pulseTpmSub">-</span>
       </div>
-      <div class="pm-item" title="不含 Prompt Cache 复用读，反映真正消耗额度的新增输入 + 输出速率">
-        <span class="pm-label">有效速率 (不含缓存)</span>
-        <span class="pm-val" id="pulseEffTps">-</span>
+      <div class="pm-item" title="当前时间窗口内所有已测请求的加权平均输出速率，下方展示不含缓存读的有效 TPM">
+        <span class="pm-label">窗口平均速率</span>
+        <span class="pm-val" id="pulseAvgSpeed">-</span>
         <span class="pm-sub" id="pulseEffSub">-</span>
       </div>
-      <div class="pm-item" title="滑动窗口平均输出速率（所有并行会话合计，非单次流式峰值解码速度）">
-        <span class="pm-label">实时输出速率 (窗口均)</span>
-        <span class="pm-val" id="pulseOutTps">-</span>
-        <span class="pm-sub" id="pulseOutSub">-</span>
+      <div class="pm-item" title="请求发出至收到首个 Token 的平均首字延迟（来自 Antigravity/Orca 对话库与 Codex 事件）">
+        <span class="pm-label">首字延迟 (TTFT)</span>
+        <span class="pm-val" id="pulseTtft">-</span>
+        <span class="pm-sub" id="pulseTtftSub">-</span>
       </div>
       <div class="pm-item">
         <span class="pm-label">活跃会话 (近 2m)</span>
@@ -629,8 +629,9 @@ tbody tr:hover { background: var(--surface-soft); }
           <thead>
             <tr>
               <th>模型</th><th class="num">会话</th><th class="num">请求</th>
+              <th class="num">平均速率</th><th class="num">首字延迟</th>
               <th class="num">总吞吐</th><th class="num">新输入</th><th class="num">缓存复用</th>
-              <th class="num">输出</th><th class="num">均上下文</th><th class="num">命中率</th><th class="num">等效费用</th>
+              <th class="num">输出</th><th class="num">命中率</th><th class="num">等效费用</th>
             </tr>
           </thead>
           <tbody id="modelTableBody"></tbody>
@@ -687,8 +688,8 @@ tbody tr:hover { background: var(--surface-soft); }
             <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
           </div>
           <select class="form-select" id="setMenuBarMode">
-            <option value="throughput">智能吞吐（活跃显 tok/s，空闲显今日总量）</option>
-            <option value="output_tps">实时输出速率 (out/s)</option>
+            <option value="throughput">智能速率（活跃显真实 tok/s，空闲显今日总量）</option>
+            <option value="output_tps">常显真实生成速率 (tok/s)</option>
             <option value="live_tpm">实时 TPM 速率</option>
             <option value="cost">今日等效费用 ($)</option>
             <option value="icon_only">仅显示图标</option>
@@ -765,7 +766,7 @@ tbody tr:hover { background: var(--surface-soft); }
   <div class="footer-note">
     <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）</span>
     <span>
-      <b id="footerVer">AgentPulse v0.3.0</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.3.1</b> · MIT ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -805,7 +806,8 @@ tbody tr:hover { background: var(--surface-soft); }
           <thead>
             <tr>
               <th>#</th><th>时间</th><th class="num">上下文水位</th><th class="num">新输入</th>
-              <th class="num">缓存复用</th><th class="num">输出</th><th class="num">命中率</th>
+              <th class="num">缓存复用</th><th class="num">输出</th><th class="num">速率</th>
+              <th class="num">TTFT</th><th class="num">命中率</th>
               <th class="num">费用</th><th>调用工具</th>
             </tr>
           </thead>
@@ -1133,17 +1135,18 @@ function renderTables() {
   // Models
   const models = d.by_model || [];
   document.getElementById("modelTableBody").innerHTML = !models.length
-    ? '<tr><td colspan="10" class="empty">当前范围暂无模型数据</td></tr>'
+    ? '<tr><td colspan="11" class="empty">当前范围暂无模型数据</td></tr>'
     : models.map(({ name, stats: s }) => `
       <tr>
         <td class="mono"><b>${esc(name)}</b></td>
         <td class="num">${s.sessions}</td>
         <td class="num">${fmtExact(s.reqs)}</td>
+        <td class="num" style="color:var(--accent);font-weight:600">${s.avg_output_tok_per_sec > 0 ? Math.round(s.avg_output_tok_per_sec) + " tok/s" : "-"}</td>
+        <td class="num muted">${s.avg_ttft_sec > 0 ? s.avg_ttft_sec.toFixed(1) + "s" : "-"}</td>
         <td class="num"><b>${fmtNum(s.total)}</b></td>
         <td class="num">${fmtNum(s.input)}</td>
         <td class="num">${fmtNum(s.cache_read)}</td>
         <td class="num">${fmtNum(s.output)}</td>
-        <td class="num">${fmtNum(s.avg_context)}</td>
         <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
         <td class="num"><b>${fmtUsd(s.est_cost_usd)}</b></td>
       </tr>`).join("");
@@ -1224,8 +1227,10 @@ function renderDrilldown(detail) {
     `${detail.project} · ${detail.model} · ${detail.conversation_id}`;
 
   const ov = detail.overall;
+  const speedPart = ov.avg_output_tok_per_sec > 0 ? ` · 均速 ${Math.round(ov.avg_output_tok_per_sec)} tok/s` : "";
+  const ttftPart = ov.avg_ttft_sec > 0 ? ` · TTFT ${ov.avg_ttft_sec.toFixed(1)}s` : "";
   document.getElementById("drSummary").textContent =
-    `${detail.turns.length} 轮 · 总吞吐 ${fmtNum(ov.total)} · 命中率 ${ov.cache_hit_pct.toFixed(1)}% · 等效 ${fmtUsd(ov.est_cost_usd)}`;
+    `${detail.turns.length} 轮 · 总吞吐 ${fmtNum(ov.total)}${speedPart}${ttftPart} · 命中率 ${ov.cache_hit_pct.toFixed(1)}% · 等效 ${fmtUsd(ov.est_cost_usd)}`;
 
   const al = detail.alerts || [];
   document.getElementById("drAlerts").innerHTML = al.map((a) => `
@@ -1281,6 +1286,8 @@ function renderDrilldown(detail) {
       <td class="num">${fmtNum(t.input)}</td>
       <td class="num">${fmtNum(t.cache_read)}</td>
       <td class="num">${fmtNum(t.output)}</td>
+      <td class="num" style="color:var(--accent);font-weight:600">${t.output_tok_per_sec ? Math.round(t.output_tok_per_sec) + "/s" : "-"}</td>
+      <td class="num muted">${t.ttft_sec ? t.ttft_sec.toFixed(1) + "s" : "-"}</td>
       <td class="num">${t.cache_hit_pct.toFixed(1)}% ${t.cache_cliff ? '<span class="tag tag-crit">断崖</span>' : ""}</td>
       <td class="num">${fmtUsd(t.est_cost_usd)}</td>
       <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc((t.tool_calls || []).join(', '))}">${esc((t.tool_calls || []).slice(0, 4).join(", "))}</td>
@@ -1305,7 +1312,7 @@ function renderAll() {
   document.getElementById("scanMeta").textContent =
     `实时监控 · ${d.generated_at.slice(11)} · 增量 ${d.scan_ms}ms`;
 
-  // Live pulse banner (Prominent tok/s + small K/M TPM & RPM subtext)
+  // Live pulse banner (Prominent true output tok/s + TTFT + small K/M TPM & RPM subtext)
   const fmtRate = (v) => {
     const n = Number(v || 0);
     const a = Math.abs(n);
@@ -1317,28 +1324,28 @@ function renderAll() {
     return "0";
   };
 
-  const tps1m = Number(lp.total_tok_per_sec_1m || 0);
-  const tps5m = Number(lp.total_tok_per_sec_5m || 0);
-  const showTps = tps1m > 0 ? tps1m : tps5m;
-  const tpsEl = document.getElementById("pulseTps");
-  tpsEl.textContent = `${fmtRate(showTps)} tok/s${tps1m <= 0 && tps5m > 0 ? " (5m)" : ""}`;
-  tpsEl.classList.toggle("live-accent", showTps > 0);
-  document.getElementById("pulseTpmSub").textContent =
-    `${fmtNum(tps1m > 0 ? lp.total_tpm_1m : lp.total_tpm_5m)} TPM · ${lp.rpm_1m || 0} RPM`;
+  const liveSpd = Number(lp.live_speed_tok_per_sec || 0);
+  const avgSpd = Number(ov.avg_output_tok_per_sec || 0);
+  const showLiveSpd = liveSpd > 0 ? liveSpd : avgSpd;
+  const speedEl = document.getElementById("pulseSpeed");
+  speedEl.textContent = showLiveSpd > 0
+    ? `${fmtRate(showLiveSpd)} tok/s${liveSpd > 0 && lp.live_speed_window && lp.live_speed_window !== "2m" ? " (" + lp.live_speed_window + ")" : (liveSpd <= 0 ? " (窗口均)" : "")}`
+    : "-";
+  speedEl.classList.toggle("live-accent", liveSpd > 0);
+  const showTpm = (lp.total_tpm_1m > 0) ? lp.total_tpm_1m : lp.total_tpm_5m;
+  document.getElementById("pulseTpmSub").textContent = lp.total_tpm_1m > 0
+    ? `${fmtNum(lp.total_tpm_1m)} TPM · ${lp.rpm_1m || 0} RPM`
+    : (showTpm > 0 ? `5m均 ${fmtNum(showTpm)} TPM · ${lp.reqs_5m || 0} reqs` : `空闲 · 5m 0 TPM`);
 
-  const eff1m = Number(lp.effective_tok_per_sec_1m || 0);
-  const eff5m = Number(lp.effective_tok_per_sec_5m || 0);
-  const showEff = eff1m > 0 ? eff1m : eff5m;
-  document.getElementById("pulseEffTps").textContent = `${fmtRate(showEff)} tok/s`;
+  document.getElementById("pulseAvgSpeed").textContent = avgSpd > 0 ? `${fmtRate(avgSpd)} tok/s` : "-";
   document.getElementById("pulseEffSub").textContent =
-    `${fmtNum(lp.effective_tpm_1m)} TPM · 5m均 ${fmtNum(lp.effective_tpm_5m)} TPM`;
+    `有效 ${fmtNum(lp.effective_tpm_1m)} TPM · 5m均 ${fmtNum(lp.effective_tpm_5m)} TPM`;
 
-  const out1m = Number(lp.output_tok_per_sec_1m || 0);
-  const out5m = Number(lp.output_tok_per_sec_5m || 0);
-  const showOut = out1m > 0 ? out1m : out5m;
-  document.getElementById("pulseOutTps").textContent = `${fmtRate(showOut)} tok/s`;
-  document.getElementById("pulseOutSub").textContent =
-    `${fmtNum(out1m > 0 ? lp.output_tpm_1m : lp.output_tpm_5m)} TPM · 5m均 ${fmtRate(out5m)} tok/s`;
+  const liveTtft = Number(lp.live_ttft_sec || 0);
+  const avgTtft = Number(ov.avg_ttft_sec || 0);
+  document.getElementById("pulseTtft").textContent = avgTtft > 0 ? `${avgTtft.toFixed(1)}s` : (liveTtft > 0 ? `${liveTtft.toFixed(1)}s` : "-");
+  document.getElementById("pulseTtftSub").textContent =
+    `${liveTtft > 0 ? "近期 " + liveTtft.toFixed(1) + "s · " : ""}已测 ${fmtExact(ov.timed_reqs || 0)} reqs`;
 
   document.getElementById("pulseActive").textContent = `${lp.active_sessions_count || 0} 个`;
   document.getElementById("pulseRpmSub").textContent =
@@ -1391,9 +1398,10 @@ function renderAll() {
   const totAll = Math.max(ov.total, 1);
   renderBarList("channelBars", (d.by_source || []).map(({ name, stats: s }) => {
     const m = SOURCE_META[name] || { name, color: "#2563eb" };
+    const sp = s.avg_output_tok_per_sec > 0 ? ` · ${Math.round(s.avg_output_tok_per_sec)} tok/s` : "";
     return {
       name: m.name, val: s.total, color: m.color,
-      label: `${fmtNum(s.total)} (${((s.total / totAll) * 100).toFixed(1)}%) · ${fmtUsd(s.est_cost_usd)}`,
+      label: `${fmtNum(s.total)} (${((s.total / totAll) * 100).toFixed(1)}%)${sp} · ${fmtUsd(s.est_cost_usd)}`,
     };
   }));
 
@@ -1407,10 +1415,14 @@ function renderAll() {
     label: `${fmtNum(s.total)} · ${s.reqs} reqs · ${fmtUsd(s.est_cost_usd)}`,
   })));
 
-  renderBarList("topModels", (d.by_model || []).slice(0, 6).map(({ name, stats: s }) => ({
-    name, val: s.total, color: "#0ea5e9",
-    label: `${fmtNum(s.total)} · 命中 ${s.cache_hit_pct.toFixed(1)}% · ${fmtUsd(s.est_cost_usd)}`,
-  })));
+  renderBarList("topModels", (d.by_model || []).slice(0, 6).map(({ name, stats: s }) => {
+    const sp = s.avg_output_tok_per_sec > 0 ? ` · ${Math.round(s.avg_output_tok_per_sec)} tok/s` : "";
+    const tt = s.avg_ttft_sec > 0 ? ` · TTFT ${s.avg_ttft_sec.toFixed(1)}s` : "";
+    return {
+      name, val: s.total, color: "#0ea5e9",
+      label: `${fmtNum(s.total)}${sp}${tt} · ${fmtUsd(s.est_cost_usd)}`,
+    };
+  }));
 
   renderChart();
   renderTables();

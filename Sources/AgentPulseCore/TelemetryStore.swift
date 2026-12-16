@@ -25,8 +25,11 @@ public struct TelemetryPaths {
         let fm = FileManager.default
         let candidates: [URL] = [
             agyAppRoot.appendingPathComponent("brain"),
+            agyAppRoot.appendingPathComponent("conversations"),
             agyCliRoot.appendingPathComponent("brain"),
+            agyCliRoot.appendingPathComponent("conversations"),
             agyIdeRoot.appendingPathComponent("brain"),
+            agyIdeRoot.appendingPathComponent("conversations"),
             orcaSessionsRoot,
             claudeProjectsRoot,
             codexSessionsRoot,
@@ -46,6 +49,10 @@ public final class TelemetryStore {
     private var fileCursors: [String: FileCursor] = [:]
     private var dbMeta: [String: (title: String, project: String)] = [:]
     private var dbMtimes: [String: TimeInterval] = [:]
+    // Per-conversation SQLite timing cache (Antigravity + Orca steps.metadata)
+    private var stepTimings: [String: StepTiming] = [:]
+    private var convDbMtimes: [String: TimeInterval] = [:]
+    private var convDbMaxIdx: [String: Int] = [:]
     private var orcaSessionDirCount: Int = 0
     private var lastScanDurationMs: Int = 0
 
@@ -74,7 +81,7 @@ public final class TelemetryStore {
     @discardableResult
     public func refreshIncremental(minMtime: TimeInterval? = nil) -> Int {
         let t0 = Date()
-        var newlyDiscoveredFiles: [(path: String, source: AgentSource, cid: String)] = []
+        var newlyDiscoveredFiles: [(path: String, source: AgentSource, cid: String, convDbPath: String?)] = []
         var dbsToCheck: [URL] = []
         var orcaDirs = 0
 
@@ -89,11 +96,15 @@ public final class TelemetryStore {
             let db = root.appendingPathComponent("conversation_summaries.db")
             if fm.fileExists(atPath: db.path) { dbsToCheck.append(db) }
             let brain = root.appendingPathComponent("brain")
+            let convsDir = root.appendingPathComponent("conversations")
             if let children = try? fm.contentsOfDirectory(at: brain, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
                 for convDir in children {
+                    let cid = convDir.lastPathComponent
                     let tpath = convDir.appendingPathComponent(".system_generated/logs/transcript.jsonl").path
                     if fm.fileExists(atPath: tpath) {
-                        newlyDiscoveredFiles.append((tpath, source, convDir.lastPathComponent))
+                        let cdb = convsDir.appendingPathComponent("\(cid).db").path
+                        let convDb = fm.fileExists(atPath: cdb) ? cdb : nil
+                        newlyDiscoveredFiles.append((tpath, source, cid, convDb))
                     }
                 }
             }
@@ -108,11 +119,15 @@ public final class TelemetryStore {
                 let db = sess.appendingPathComponent("conversation_summaries.db")
                 if fm.fileExists(atPath: db.path) { dbsToCheck.append(db) }
                 let brain = sess.appendingPathComponent("brain")
+                let convsDir = sess.appendingPathComponent("conversations")
                 if let children = try? fm.contentsOfDirectory(at: brain, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                     for convDir in children {
+                        let cid = convDir.lastPathComponent
                         let tpath = convDir.appendingPathComponent(".system_generated/logs/transcript.jsonl").path
                         if fm.fileExists(atPath: tpath) {
-                            newlyDiscoveredFiles.append((tpath, .agyOrca, convDir.lastPathComponent))
+                            let cdb = convsDir.appendingPathComponent("\(cid).db").path
+                            let convDb = fm.fileExists(atPath: cdb) ? cdb : nil
+                            newlyDiscoveredFiles.append((tpath, .agyOrca, cid, convDb))
                         }
                     }
                 }
@@ -125,7 +140,7 @@ public final class TelemetryStore {
             for case let fileURL as URL in enumerator {
                 if fileURL.pathExtension == "jsonl" {
                     let cid = fileURL.deletingPathExtension().lastPathComponent
-                    newlyDiscoveredFiles.append((fileURL.path, .claudeCode, cid))
+                    newlyDiscoveredFiles.append((fileURL.path, .claudeCode, cid, nil))
                 }
             }
         }
@@ -136,7 +151,7 @@ public final class TelemetryStore {
             for case let fileURL as URL in enumerator {
                 if fileURL.pathExtension == "jsonl" {
                     let cid = fileURL.deletingPathExtension().lastPathComponent
-                    newlyDiscoveredFiles.append((fileURL.path, .codex, cid))
+                    newlyDiscoveredFiles.append((fileURL.path, .codex, cid, nil))
                 }
             }
         }
@@ -194,12 +209,29 @@ public final class TelemetryStore {
                 case .codex:
                     parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
                 }
-                for rec in parsed {
+                for var rec in parsed {
+                    if rec.durationSec == nil, let t = stepTimings[rec.dedupKey] {
+                        rec.durationSec = t.durationSec
+                        rec.ttftSec = t.ttftSec
+                        rec.decodeSec = t.decodeSec
+                    }
                     turnsByKey[rec.dedupKey] = rec
                     updatedTurns += 1
                 }
             }
             fileCursors[item.path] = cursor
+
+            // Incrementally enrich Antigravity / Orca turns with nanosecond timing from conversations/<cid>.db
+            if let convDb = item.convDbPath {
+                let dbMtime = (try? fm.attributesOfItem(atPath: convDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let walMtime = (try? fm.attributesOfItem(atPath: convDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let effectiveMtime = max(dbMtime, walMtime)
+                if convDbMtimes[convDb] != effectiveMtime {
+                    let enriched = loadConversationTimingsLocked(dbPath: convDb, cid: item.cid)
+                    convDbMtimes[convDb] = effectiveMtime
+                    updatedTurns += enriched
+                }
+            }
         }
 
         // Backfill project/title into already-parsed AGY turns when SQLite metadata updates
@@ -264,6 +296,68 @@ public final class TelemetryStore {
                 dbMeta[cid] = (title.isEmpty ? String(cid.prefix(8)) : title, proj)
             }
         }
+    }
+
+    /// Reads newly appended `steps.metadata` protobuf blobs from `<root>/conversations/<cid>.db` strictly read-only.
+    /// Prefers `?mode=ro` (reads live WAL rows up to the latest second), falling back to `?mode=ro&immutable=1`.
+    private func loadConversationTimingsLocked(dbPath: String, cid: String) -> Int {
+        guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return 0
+        }
+        let lastIdx = convDbMaxIdx[dbPath] ?? -1
+        let uris = [
+            "file:\(encoded)?mode=ro",
+            "file:\(encoded)?mode=ro&immutable=1",
+        ]
+
+        for uri in uris {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+                  let handle = db else {
+                if let handle = db { sqlite3_close(handle) }
+                continue
+            }
+            defer { sqlite3_close(handle) }
+            sqlite3_busy_timeout(handle, 120)
+
+            let sql = "SELECT idx, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let query = stmt else {
+                continue
+            }
+            defer { sqlite3_finalize(query) }
+            sqlite3_bind_int64(query, 1, Int64(lastIdx))
+
+            var maxIdx = lastIdx
+            var enriched = 0
+            var stepRc: Int32 = SQLITE_ROW
+            while true {
+                stepRc = sqlite3_step(query)
+                if stepRc != SQLITE_ROW { break }
+                let idx = Int(sqlite3_column_int64(query, 0))
+                if idx > maxIdx { maxIdx = idx }
+                guard let ptr = sqlite3_column_blob(query, 1) else { continue }
+                let len = Int(sqlite3_column_bytes(query, 1))
+                guard len > 0 else { continue }
+                let data = Data(bytes: ptr, count: len)
+                guard let timing = LogParsers.parseAntigravityStepMetadataTiming(data) else { continue }
+
+                let dedupKey = "agy:\(cid):\(idx)"
+                stepTimings[dedupKey] = timing
+                if var rec = turnsByKey[dedupKey], rec.durationSec == nil {
+                    rec.durationSec = timing.durationSec
+                    rec.ttftSec = timing.ttftSec
+                    rec.decodeSec = timing.decodeSec
+                    turnsByKey[dedupKey] = rec
+                    enriched += 1
+                }
+            }
+            if stepRc == SQLITE_DONE {
+                convDbMaxIdx[dbPath] = maxIdx
+                return enriched
+            }
+        }
+        return 0
     }
 
     // MARK: - Live FSEvents Watching
@@ -622,7 +716,10 @@ public final class TelemetryStore {
                 cacheHitPct: (hit * 10.0).rounded() / 10.0,
                 estCostUsd: (c.costUsd * 10000.0).rounded() / 10000.0,
                 toolCalls: t.toolNames,
-                cacheCliff: isCliff
+                cacheCliff: isCliff,
+                outputTokPerSec: t.outputTokPerSec.map { ($0 * 10.0).rounded() / 10.0 },
+                ttftSec: t.ttftSec.map { ($0 * 100.0).rounded() / 100.0 },
+                durationSec: t.durationSec.map { ($0 * 100.0).rounded() / 100.0 }
             ))
         }
 
@@ -706,6 +803,11 @@ public final class TelemetryStore {
         var reqs5m = 0
         var buckets15 = [Int64](repeating: 0, count: 15)
 
+        // Real weighted output generation speed & TTFT over nested recent windows (2m -> 5m -> 15m)
+        var timedOut2m: Int64 = 0, timedDur2m: Double = 0, ttftSum2m: Double = 0, ttftCnt2m = 0
+        var timedOut5m: Int64 = 0, timedDur5m: Double = 0, ttftSum5m: Double = 0, ttftCnt5m = 0
+        var timedOut15m: Int64 = 0, timedDur15m: Double = 0, ttftSum15m: Double = 0, ttftCnt15m = 0
+
         var activeMap: [String: (latest: TurnRecord, cost: Double)] = [:]
 
         for rec in allTurns {
@@ -714,6 +816,28 @@ public final class TelemetryStore {
                 let ageSec = max(0.0, nowTs - rec.timestamp)
                 let minAgo = min(14, Int(ageSec / 60.0))
                 buckets15[14 - minAgo] += rec.totalTokens
+
+                if let dur = rec.durationSec, dur >= 0.05, dur <= 600.0, rec.outputTokens > 0 {
+                    timedOut15m += rec.outputTokens
+                    timedDur15m += dur
+                    if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+                        ttftSum15m += ttft; ttftCnt15m += 1
+                    }
+                    if rec.timestamp >= win5m {
+                        timedOut5m += rec.outputTokens
+                        timedDur5m += dur
+                        if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+                            ttftSum5m += ttft; ttftCnt5m += 1
+                        }
+                    }
+                    if rec.timestamp >= activeCutoff {
+                        timedOut2m += rec.outputTokens
+                        timedDur2m += dur
+                        if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+                            ttftSum2m += ttft; ttftCnt2m += 1
+                        }
+                    }
+                }
             }
             if rec.timestamp >= win5m {
                 tok5m += rec.totalTokens
@@ -765,7 +889,31 @@ public final class TelemetryStore {
                 )
             }
 
+        let liveSpeed: Double
+        let liveWindow: String
+        let liveTtft: Double
+        if timedDur2m > 0 {
+            liveSpeed = ((Double(timedOut2m) / timedDur2m) * 10.0).rounded() / 10.0
+            liveWindow = "2m"
+            liveTtft = ttftCnt2m > 0 ? ((ttftSum2m / Double(ttftCnt2m)) * 100.0).rounded() / 100.0 : 0
+        } else if timedDur5m > 0 {
+            liveSpeed = ((Double(timedOut5m) / timedDur5m) * 10.0).rounded() / 10.0
+            liveWindow = "5m"
+            liveTtft = ttftCnt5m > 0 ? ((ttftSum5m / Double(ttftCnt5m)) * 100.0).rounded() / 100.0 : 0
+        } else if timedDur15m > 0 {
+            liveSpeed = ((Double(timedOut15m) / timedDur15m) * 10.0).rounded() / 10.0
+            liveWindow = "15m"
+            liveTtft = ttftCnt15m > 0 ? ((ttftSum15m / Double(ttftCnt15m)) * 100.0).rounded() / 100.0 : 0
+        } else {
+            liveSpeed = 0
+            liveWindow = "idle"
+            liveTtft = 0
+        }
+
         return LivePulseSnapshot(
+            liveSpeedTokPerSec: liveSpeed,
+            liveSpeedWindow: liveWindow,
+            liveTtftSec: liveTtft,
             totalTokPerSec1m: ((Double(tok1m) / 60.0) * 10.0).rounded() / 10.0,
             totalTokPerSec5m: ((Double(tok5m) / 300.0) * 10.0).rounded() / 10.0,
             totalTpm1m: tok1m,
@@ -956,6 +1104,11 @@ private struct BucketAcc {
     var sources: Set<String> = []
     var costUsd: Double = 0
     var cacheSavedUsd: Double = 0
+    var timedReqs: Int = 0
+    var timedOutputTokens: Int64 = 0
+    var timedDurationSec: Double = 0
+    var ttftCount: Int = 0
+    var ttftSumSec: Double = 0
 
     mutating func add(_ rec: TurnRecord, cost: CostResult) {
         reqs += 1
@@ -969,6 +1122,15 @@ private struct BucketAcc {
         sources.insert(rec.source.rawValue)
         costUsd += cost.costUsd
         cacheSavedUsd += cost.cacheSavedUsd
+        if let dur = rec.durationSec, dur >= 0.05, dur <= 600.0, rec.outputTokens > 0 {
+            timedReqs += 1
+            timedOutputTokens += rec.outputTokens
+            timedDurationSec += dur
+        }
+        if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+            ttftCount += 1
+            ttftSumSec += ttft
+        }
     }
 
     func finalize() -> BucketStats {
@@ -976,6 +1138,8 @@ private struct BucketAcc {
         let total = totalIn + output
         let hitDenom = input + cacheRead
         let hit = hitDenom > 0 ? (Double(cacheRead) / Double(hitDenom)) * 100.0 : 0.0
+        let avgSpeed = timedDurationSec > 0 ? ((Double(timedOutputTokens) / timedDurationSec) * 10.0).rounded() / 10.0 : 0.0
+        let avgTtft = ttftCount > 0 ? ((ttftSumSec / Double(ttftCount)) * 100.0).rounded() / 100.0 : 0.0
         return BucketStats(
             reqs: reqs,
             input: input,
@@ -991,7 +1155,10 @@ private struct BucketAcc {
             avgContext: reqs > 0 ? totalIn / Int64(reqs) : 0,
             avgOutput: reqs > 0 ? output / Int64(reqs) : 0,
             estCostUsd: (costUsd * 1000.0).rounded() / 1000.0,
-            estCacheSavedUsd: (cacheSavedUsd * 1000.0).rounded() / 1000.0
+            estCacheSavedUsd: (cacheSavedUsd * 1000.0).rounded() / 1000.0,
+            avgOutputTokPerSec: avgSpeed,
+            avgTtftSec: avgTtft,
+            timedReqs: timedReqs
         )
     }
 }

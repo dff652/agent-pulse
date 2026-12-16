@@ -124,10 +124,11 @@ if subcommand == "live" {
     while true {
         _ = store.refreshIncremental(minMtime: Date().timeIntervalSince1970 - 960)
         let lp = store.livePulse(sourceFilter: sourceFilter)
+        let spdStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (\(lp.liveSpeedWindow))" : "-"
+        let ttftStr = lp.liveTtftSec > 0 ? String(format: "TTFT %.1fs", lp.liveTtftSec) : "TTFT -"
         print(
-            "[\(lp.updatedAt)] 实时: \(formatRatePerSec(lp.totalTokPerSec1m)) tok/s (\(formatCompact(lp.totalTpm1m)) TPM · \(lp.rpm1m) RPM) | " +
-            "有效: \(formatRatePerSec(lp.effectiveTokPerSec1m)) tok/s (\(formatCompact(lp.effectiveTpm1m)) TPM) | " +
-            "输出: \(formatRatePerSec(lp.outputTokPerSec1m)) tok/s (\(formatCompact(lp.outputTpm1m)) TPM) | Active: \(lp.activeSessionsCount)"
+            "[\(lp.updatedAt)] 生成速率: \(spdStr) | \(ttftStr) | " +
+            "负载: \(formatCompact(lp.totalTpm1m)) TPM (有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM) | Active: \(lp.activeSessionsCount)"
         )
         for s in lp.activeSessions.prefix(3) {
             print("   • [\(s.source)] \(s.displayLabel) | ctx=\(formatCompact(s.activeContextTokens))/\(formatCompact(s.contextWindow)) | hit=\(String(format: "%.1f%%", s.cacheHitPct)) | \(s.lastActiveSecondsAgo)s ago")
@@ -194,22 +195,30 @@ print(String(
     formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
 ))
 print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))")
-print("实时  : \(formatRatePerSec(lp.totalTokPerSec1m)) tok/s（\(formatCompact(lp.totalTpm1m)) TPM · 有效 \(formatRatePerSec(lp.effectiveTokPerSec1m)) tok/s / \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 输出 \(formatRatePerSec(lp.outputTokPerSec1m > 0 ? lp.outputTokPerSec1m : lp.outputTokPerSec5m)) tok/s | 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
+let avgSpeedStr = ov.avgOutputTokPerSec > 0 ? "\(formatRatePerSec(ov.avgOutputTokPerSec)) tok/s" : "-"
+let avgTtftStr = ov.avgTtftSec > 0 ? String(format: "%.1fs", ov.avgTtftSec) : "-"
+let liveSpeedStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (\(lp.liveSpeedWindow))" : avgSpeedStr
+print("速率  : 生成均速 \(avgSpeedStr) | 首字延迟 TTFT \(avgTtftStr)（已测 \(ov.timedReqs) reqs）| 实时 \(liveSpeedStr)")
+print("负载  : \(formatCompact(lp.totalTpm1m)) TPM（有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
 
 if !snap.bySource.isEmpty {
     print("\n[按 Agent / 渠道分布]")
     for item in snap.bySource {
         let s = item.stats
-        print(String(format: "  %-12@ %6d reqs | %3d 会话 | 总 %-8@ | 输出 %-7@ | 命中 %5.1f%% | $%.2f",
-                     item.name, s.reqs, s.sessions, formatCompact(s.total), formatCompact(s.output), s.cacheHitPct, s.estCostUsd))
+        let sp = s.avgOutputTokPerSec > 0 ? String(format: "%4.0f t/s", s.avgOutputTokPerSec) : "     -"
+        let tt = s.avgTtftSec > 0 ? String(format: "%4.1fs", s.avgTtftSec) : "    -"
+        print(String(format: "  %-12@ %6d reqs | %3d 会话 | 总 %-8@ | %@ | TTFT %@ | 命中 %5.1f%% | $%.2f",
+                     item.name, s.reqs, s.sessions, formatCompact(s.total), sp, tt, s.cacheHitPct, s.estCostUsd))
     }
 }
 if !snap.byModel.isEmpty {
     print("\n[按模型消耗 Top 8]")
     for item in snap.byModel.prefix(8) {
         let s = item.stats
-        print(String(format: "  %-30@ %6d reqs | 总 %-8@ | 输出 %-7@ | 命中 %5.1f%% | $%.2f",
-                     String(item.name.prefix(30)), s.reqs, formatCompact(s.total), formatCompact(s.output), s.cacheHitPct, s.estCostUsd))
+        let sp = s.avgOutputTokPerSec > 0 ? String(format: "%4.0f t/s", s.avgOutputTokPerSec) : "     -"
+        let tt = s.avgTtftSec > 0 ? String(format: "%4.1fs", s.avgTtftSec) : "    -"
+        print(String(format: "  %-26@ %6d reqs | 总 %-8@ | %@ | TTFT %@ | 命中 %5.1f%% | $%.2f",
+                     String(item.name.prefix(26)), s.reqs, formatCompact(s.total), sp, tt, s.cacheHitPct, s.estCostUsd))
     }
 }
 if !snap.byProject.isEmpty {

@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.3.0"
+    public static let version = "0.3.1"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
@@ -58,6 +58,15 @@ public struct TurnRecord: Codable, Equatable {
     public var outputTokens: Int64
     public var toolNames: [String]
     public var contextWindow: Int64?
+    /// Real per-request latency metrics (from Antigravity/Orca conversations/*.db or Codex/Claude logs)
+    public var durationSec: Double?
+    public var ttftSec: Double?
+    public var decodeSec: Double?
+
+    public var outputTokPerSec: Double? {
+        guard let d = durationSec, d >= 0.05, outputTokens > 0 else { return nil }
+        return Double(outputTokens) / d
+    }
 
     public var totalInputTokens: Int64 {
         inputTokens + cacheReadTokens + cacheWriteTokens
@@ -98,7 +107,10 @@ public struct TurnRecord: Codable, Equatable {
         cacheWriteTokens: Int64 = 0,
         outputTokens: Int64,
         toolNames: [String] = [],
-        contextWindow: Int64? = nil
+        contextWindow: Int64? = nil,
+        durationSec: Double? = nil,
+        ttftSec: Double? = nil,
+        decodeSec: Double? = nil
     ) {
         self.dedupKey = dedupKey
         self.conversationId = conversationId
@@ -114,6 +126,9 @@ public struct TurnRecord: Codable, Equatable {
         self.outputTokens = outputTokens
         self.toolNames = toolNames
         self.contextWindow = contextWindow
+        self.durationSec = durationSec
+        self.ttftSec = ttftSec
+        self.decodeSec = decodeSec
     }
 }
 
@@ -133,6 +148,12 @@ public struct BucketStats: Codable, Equatable {
     public var avgOutput: Int64 = 0
     public var estCostUsd: Double = 0
     public var estCacheSavedUsd: Double = 0
+    /// Real weighted output generation speed: Σ outputTokens / Σ durationSec (tok/s)
+    public var avgOutputTokPerSec: Double = 0
+    /// Real mean time-to-first-token (seconds)
+    public var avgTtftSec: Double = 0
+    /// Number of requests in this bucket that carried real duration timing metadata
+    public var timedReqs: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case reqs, input, output, total, sessions, projects, sources
@@ -144,11 +165,20 @@ public struct BucketStats: Codable, Equatable {
         case avgOutput = "avg_output"
         case estCostUsd = "est_cost_usd"
         case estCacheSavedUsd = "est_cache_saved_usd"
+        case avgOutputTokPerSec = "avg_output_tok_per_sec"
+        case avgTtftSec = "avg_ttft_sec"
+        case timedReqs = "timed_reqs"
     }
 }
 
 public struct LivePulseSnapshot: Codable, Equatable {
-    /// Total throughput rate (including prompt cache reads): tok/s + TPM
+    /// True recent model output generation speed (Σ output / Σ request duration, tok/s)
+    public var liveSpeedTokPerSec: Double
+    /// Which recent timed window produced liveSpeedTokPerSec: "2m" | "5m" | "15m" | "idle"
+    public var liveSpeedWindow: String
+    /// True recent average TTFT (seconds) over the same timed window
+    public var liveTtftSec: Double
+    /// Total throughput load (including prompt cache reads): tok/s + TPM
     public var totalTokPerSec1m: Double
     public var totalTokPerSec5m: Double
     public var totalTpm1m: Int64
@@ -158,7 +188,7 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var effectiveTokPerSec5m: Double
     public var effectiveTpm1m: Int64
     public var effectiveTpm5m: Int64
-    /// Output rate: window-averaged output tokens/sec & tokens/min
+    /// Aggregate multi-session output rate (window-averaged output tokens/sec & tokens/min)
     public var outputTokPerSec1m: Double
     public var outputTokPerSec5m: Double
     public var outputTpm1m: Int64
@@ -173,6 +203,9 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
+        case liveSpeedTokPerSec = "live_speed_tok_per_sec"
+        case liveSpeedWindow = "live_speed_window"
+        case liveTtftSec = "live_ttft_sec"
         case totalTokPerSec1m = "total_tok_per_sec_1m"
         case totalTokPerSec5m = "total_tok_per_sec_5m"
         case totalTpm1m = "total_tpm_1m"
@@ -295,6 +328,9 @@ public struct TurnDetailRow: Codable, Equatable {
     public var estCostUsd: Double
     public var toolCalls: [String]
     public var cacheCliff: Bool
+    public var outputTokPerSec: Double?
+    public var ttftSec: Double?
+    public var durationSec: Double?
 
     enum CodingKeys: String, CodingKey {
         case model, input, output, timestamp
@@ -307,6 +343,9 @@ public struct TurnDetailRow: Codable, Equatable {
         case estCostUsd = "est_cost_usd"
         case toolCalls = "tool_calls"
         case cacheCliff = "cache_cliff"
+        case outputTokPerSec = "output_tok_per_sec"
+        case ttftSec = "ttft_sec"
+        case durationSec = "duration_sec"
     }
 }
 

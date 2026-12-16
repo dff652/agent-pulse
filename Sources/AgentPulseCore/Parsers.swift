@@ -51,6 +51,18 @@ public func extractProjectName(from rawPathOrUri: String?) -> String {
     return name.isEmpty || name == "/" ? "(无工作区)" : name
 }
 
+public struct StepTiming: Equatable {
+    public var durationSec: Double
+    public var ttftSec: Double?
+    public var decodeSec: Double?
+
+    public init(durationSec: Double, ttftSec: Double? = nil, decodeSec: Double? = nil) {
+        self.durationSec = durationSec
+        self.ttftSec = ttftSec
+        self.decodeSec = decodeSec
+    }
+}
+
 public struct CodexTotals: Equatable {
     public var input: Int64 = -1
     public var cached: Int64 = -1
@@ -81,6 +93,9 @@ public struct FileCursor {
     public var codexLastTotal: CodexTotals = CodexTotals()
     public var codexPendingTools: [String] = []
     public var codexStepCounter: Int = 0
+    // Per-turn timing trackers (Codex & Claude)
+    public var lastRequestStartTs: TimeInterval? = nil
+    public var firstItemStartTs: TimeInterval? = nil
 
     public init(path: String, source: AgentSource, conversationId: String, project: String, title: String) {
         self.path = path
@@ -98,6 +113,8 @@ public struct FileCursor {
         codexLastTotal = CodexTotals()
         codexPendingTools.removeAll()
         codexStepCounter = 0
+        lastRequestStartTs = nil
+        firstItemStartTs = nil
     }
 }
 
@@ -220,18 +237,23 @@ public enum LogParsers {
                 cursor.project = extractProjectName(from: cwd)
             }
             let lineType = obj["type"] as? String ?? ""
-            if lineType == "user" && (cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8))) {
-                if let msg = obj["message"] as? [String: Any] {
-                    if let contentStr = msg["content"] as? String {
-                        let clean = cleanTitle(contentStr)
-                        if !clean.isEmpty { cursor.title = clean }
-                    } else if let blocks = msg["content"] as? [[String: Any]] {
-                        for b in blocks {
-                            if (b["type"] as? String) == "text", let text = b["text"] as? String {
-                                let clean = cleanTitle(text)
-                                if !clean.isEmpty {
-                                    cursor.title = clean
-                                    break
+            if lineType == "user" {
+                if let userTs = TimestampParser.parse(obj["timestamp"] as? String) {
+                    cursor.lastRequestStartTs = userTs
+                }
+                if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
+                    if let msg = obj["message"] as? [String: Any] {
+                        if let contentStr = msg["content"] as? String {
+                            let clean = cleanTitle(contentStr)
+                            if !clean.isEmpty { cursor.title = clean }
+                        } else if let blocks = msg["content"] as? [[String: Any]] {
+                            for b in blocks {
+                                if (b["type"] as? String) == "text", let text = b["text"] as? String {
+                                    let clean = cleanTitle(text)
+                                    if !clean.isEmpty {
+                                        cursor.title = clean
+                                        break
+                                    }
                                 }
                             }
                         }
@@ -263,6 +285,12 @@ public enum LogParsers {
                 }
             }
 
+            let inferredDur: Double? = {
+                guard let reqStart = cursor.lastRequestStartTs else { return nil }
+                let d = ts - reqStart
+                return (d >= 0.1 && d <= 300.0) ? d : nil
+            }()
+
             if var existing = cursor.claudeMessages[msgId] {
                 existing.inputTokens = max(existing.inputTokens, inTok)
                 existing.cacheReadTokens = max(existing.cacheReadTokens, cacheRead)
@@ -271,6 +299,9 @@ public enum LogParsers {
                 existing.timestamp = max(existing.timestamp, ts)
                 existing.project = cursor.project
                 existing.title = cursor.title
+                if let d = inferredDur {
+                    existing.durationSec = max(existing.durationSec ?? 0, d)
+                }
                 if !newTools.isEmpty {
                     existing.toolNames.append(contentsOf: newTools)
                 }
@@ -291,7 +322,8 @@ public enum LogParsers {
                     cacheWriteTokens: cacheWrite,
                     outputTokens: outTok,
                     toolNames: newTools,
-                    contextWindow: nil
+                    contextWindow: nil,
+                    durationSec: inferredDur
                 )
                 cursor.claudeMessages[msgId] = rec
             }
@@ -337,6 +369,27 @@ public enum LogParsers {
             }
 
             let pType = payload["type"] as? String ?? ""
+
+            // Capture request-start boundary timestamps for Codex timing/TTFT calculation
+            if (topType == "event_msg" && (pType == "task_started" || pType == "user_message"))
+                || (topType == "response_item" && (pType == "custom_tool_call_output" || pType == "function_call_output")) {
+                if let boundaryTs = TimestampParser.parse(obj["timestamp"] as? String) {
+                    cursor.lastRequestStartTs = boundaryTs
+                    cursor.firstItemStartTs = nil
+                }
+            }
+
+            if topType == "event_msg" && pType == "item_completed" {
+                if cursor.firstItemStartTs == nil,
+                   let reqStart = cursor.lastRequestStartTs,
+                   let startedMs = (payload["started_at_ms"] as? NSNumber)?.doubleValue {
+                    let sSec = startedMs / 1000.0
+                    if sSec >= reqStart - 0.1 {
+                        cursor.firstItemStartTs = max(reqStart, sSec)
+                    }
+                }
+                continue
+            }
 
             // Capture first user message as session title
             if (topType == "response_item" && pType == "message" && (payload["role"] as? String) == "user")
@@ -396,6 +449,25 @@ public enum LogParsers {
                 if ctxWin > 0 { cursor.currentContextWindow = ctxWin }
 
                 guard let ts = TimestampParser.parse(obj["timestamp"] as? String) else { continue }
+                var turnDur: Double? = nil
+                var turnTtft: Double? = nil
+                var turnDecode: Double? = nil
+                if let reqStart = cursor.lastRequestStartTs {
+                    let d = ts - reqStart
+                    if d >= 0.1 && d <= 300.0 {
+                        turnDur = d
+                        if let firstStart = cursor.firstItemStartTs {
+                            let ttft = firstStart - reqStart
+                            if ttft >= 0.02 && ttft <= min(d, 120.0) {
+                                turnTtft = ttft
+                                turnDecode = max(0.05, d - ttft)
+                            }
+                        }
+                    }
+                }
+                cursor.lastRequestStartTs = ts
+                cursor.firstItemStartTs = nil
+
                 cursor.codexStepCounter += 1
                 let tools = cursor.codexPendingTools
                 cursor.codexPendingTools.removeAll(keepingCapacity: true)
@@ -414,12 +486,115 @@ public enum LogParsers {
                     cacheWriteTokens: cacheWrite,
                     outputTokens: outTok,
                     toolNames: tools,
-                    contextWindow: cursor.currentContextWindow
+                    contextWindow: cursor.currentContextWindow,
+                    durationSec: turnDur,
+                    ttftSec: turnTtft,
+                    decodeSec: turnDecode
                 )
                 out.append(rec)
             }
         }
         return out
+    }
+
+    /// Zero-dependency read-only protobuf wire parser for Antigravity/Orca `steps.metadata`.
+    /// Extracts nanosecond timestamps: field 1 (created/request start), field 6 (first token), field 7 (completed).
+    public static func parseAntigravityStepMetadataTiming(_ data: Data) -> StepTiming? {
+        return data.withUnsafeBytes { raw -> StepTiming? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let n = bytes.count
+            var i = 0
+            var tStart: Double = 0
+            var tFirst: Double = 0
+            var tDone: Double = 0
+
+            while i < n {
+                guard let tag = readVarint(bytes, n, &i) else { break }
+                let fn = tag >> 3
+                let wt = tag & 7
+                switch wt {
+                case 0:
+                    guard readVarint(bytes, n, &i) != nil else { i = n; break }
+                case 1:
+                    if i + 8 > n { i = n; break }
+                    i += 8
+                case 2:
+                    guard let len64 = readVarint(bytes, n, &i) else { i = n; break }
+                    let len = Int(len64)
+                    if len < 0 || i + len > n { i = n; break }
+                    if fn == 1 || fn == 6 || fn == 7 {
+                        let ts = parseProtoTimestamp(bytes, start: i, end: i + len)
+                        if fn == 1 { tStart = ts }
+                        else if fn == 6 { tFirst = ts }
+                        else if fn == 7 { tDone = ts }
+                    }
+                    i += len
+                case 5:
+                    if i + 4 > n { i = n; break }
+                    i += 4
+                default:
+                    i = n
+                }
+            }
+
+            guard tStart > 1_600_000_000.0, tDone > tStart else { return nil }
+            let duration = tDone - tStart
+            guard duration >= 0.05 && duration <= 600.0 else { return nil }
+
+            var ttft: Double? = nil
+            var decode: Double? = nil
+            if tFirst > tStart && tFirst <= tDone + 0.05 {
+                let candidateTtft = tFirst - tStart
+                if candidateTtft >= 0.01 && candidateTtft <= 300.0 {
+                    ttft = candidateTtft
+                }
+                if tDone > tFirst {
+                    decode = tDone - tFirst
+                }
+            }
+            return StepTiming(durationSec: duration, ttftSec: ttft, decodeSec: decode)
+        }
+    }
+
+    private static func readVarint(_ bytes: UnsafeBufferPointer<UInt8>, _ n: Int, _ i: inout Int) -> UInt64? {
+        var val: UInt64 = 0
+        var shift: UInt64 = 0
+        while i < n && shift < 64 {
+            let b = bytes[i]
+            i += 1
+            val |= UInt64(b & 0x7F) << shift
+            if (b & 0x80) == 0 { return val }
+            shift += 7
+        }
+        return nil
+    }
+
+    private static func parseProtoTimestamp(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Double {
+        var i = start
+        var sec: UInt64 = 0
+        var nanos: UInt64 = 0
+        while i < end {
+            guard let tag = readVarint(bytes, end, &i) else { break }
+            let fn = tag >> 3
+            let wt = tag & 7
+            switch wt {
+            case 0:
+                guard let v = readVarint(bytes, end, &i) else { return 0 }
+                if fn == 1 { sec = v }
+                else if fn == 2 { nanos = v }
+            case 1:
+                i = min(end, i + 8)
+            case 2:
+                guard let ln = readVarint(bytes, end, &i) else { return 0 }
+                i = min(end, i + Int(ln))
+            case 5:
+                i = min(end, i + 4)
+            default:
+                return 0
+            }
+        }
+        guard sec > 0 else { return 0 }
+        return Double(sec) + Double(nanos) / 1_000_000_000.0
     }
 
     private static func int64Val(_ any: Any?) -> Int64 {
