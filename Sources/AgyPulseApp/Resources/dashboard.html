@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AGY Pulse · 全渠道 AI 吞吐监控台</title>
+<style>
+:root {
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-soft: #f8fafc;
+  --border: #e5eaf2;
+  --text: #0f172a;
+  --muted: #64748b;
+  --accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --green: #10b981;
+  --green-soft: #ecfdf5;
+  --purple: #7c3aed;
+  --amber: #d97706;
+  --amber-soft: #fffbeb;
+  --rose: #e11d48;
+  --rose-soft: #fff1f2;
+  --chart-bg: #121826;
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.03);
+}
+[data-theme="dark"] {
+  --bg: #0b101b;
+  --surface: #131a2a;
+  --surface-soft: #1a2338;
+  --border: #24304a;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --green: #34d399;
+  --green-soft: rgba(16, 185, 129, 0.15);
+  --purple: #c4b5fd;
+  --amber: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, 0.15);
+  --rose: #fb7185;
+  --rose-soft: rgba(244, 63, 94, 0.16);
+  --chart-bg: #0d1322;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+td, .mono, code { user-select: text; }
+.wrap { max-width: 1360px; margin: 0 auto; padding: 16px 22px 36px; }
+
+/* Header */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 34px; height: 34px; border-radius: 10px;
+  background: linear-gradient(135deg, #0f172a 0%, #2563eb 55%, #7c3aed 100%);
+  color: #fff; display: grid; place-items: center;
+  font-weight: 800; font-size: 14px; letter-spacing: -0.5px;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+}
+.brand-title { font-weight: 700; font-size: 16.5px; letter-spacing: -0.2px; }
+.brand-sub { font-size: 12px; color: var(--muted); }
+.top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pill-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.dot.pulse { animation: pulse 1.6s infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.25); }
+}
+.btn {
+  height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); cursor: pointer; font-size: 12px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn:hover { background: var(--surface-soft); border-color: var(--accent); }
+
+/* Toolbar */
+.toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 13px; padding: 7px 11px;
+  box-shadow: var(--shadow); margin-bottom: 14px;
+}
+.tabs, .controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.tab-btn {
+  border: none; background: transparent; color: var(--muted);
+  padding: 6px 11px; border-radius: 8px; cursor: pointer;
+  font-size: 12.5px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.tab-btn:hover { color: var(--text); background: var(--surface-soft); }
+.tab-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.badge {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-soft); color: var(--muted); font-weight: 600;
+}
+.tab-btn.active .badge { background: rgba(37, 99, 235, 0.16); color: var(--accent); }
+.badge-warn { background: var(--rose-soft) !important; color: var(--rose) !important; }
+
+.seg {
+  display: inline-flex; align-items: center;
+  background: var(--surface-soft); border: 1px solid var(--border);
+  border-radius: 8px; padding: 2px; gap: 2px;
+}
+.seg button {
+  border: none; background: transparent; color: var(--muted);
+  padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  font-size: 12px; font-weight: 500;
+}
+.seg button.active {
+  background: var(--surface); color: var(--accent); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.date-input {
+  height: 28px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text);
+  padding: 0 7px; font-size: 12px; font-family: inherit;
+}
+
+/* Live Pulse Banner */
+.pulse-banner {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.09), rgba(37, 99, 235, 0.07));
+  border: 1px solid var(--border); border-radius: 13px;
+  padding: 11px 16px; margin-bottom: 14px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+}
+.pulse-metrics { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.pm-item { display: flex; flex-direction: column; }
+.pm-label { font-size: 11px; color: var(--muted); }
+.pm-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pulse-active-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.active-chip {
+  font-size: 11.5px; padding: 4px 9px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--border);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.active-chip:hover { border-color: var(--accent); }
+
+/* KPI Grid */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px; margin-bottom: 14px;
+}
+@media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 13px; padding: 14px 16px; box-shadow: var(--shadow);
+}
+.kpi-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; color: var(--muted); margin-bottom: 8px;
+}
+.kpi-val {
+  font-size: 24px; font-weight: 700; letter-spacing: -0.5px; line-height: 1.15;
+  display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums;
+}
+.kpi-unit { font-size: 12px; font-weight: 500; color: var(--muted); }
+.kpi-foot {
+  margin-top: 8px; display: flex; justify-content: space-between; gap: 6px;
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.chip-ok {
+  font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 999px;
+  background: var(--green-soft); color: var(--green);
+}
+
+/* Main Grid */
+.main-grid {
+  display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; margin-bottom: 14px;
+}
+@media (max-width: 960px) { .main-grid { grid-template-columns: 1fr; } }
+
+.chart-card {
+  background: var(--chart-bg); color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 13px; padding: 14px 16px;
+  position: relative; min-height: 270px; display: flex; flex-direction: column;
+}
+.chart-top {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 8px; flex-wrap: wrap;
+}
+.series-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+.series-pill {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.55); color: #cbd5e1;
+  padding: 3px 9px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.series-pill.active {
+  background: rgba(59, 130, 246, 0.25); border-color: rgba(96, 165, 250, 0.7); color: #fff;
+}
+.series-dot { width: 7px; height: 7px; border-radius: 50%; }
+.chart-body { flex: 1; position: relative; min-height: 205px; }
+.chart-tooltip {
+  position: absolute; pointer-events: none;
+  background: rgba(15, 23, 42, 0.96); border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #f8fafc; padding: 8px 10px; border-radius: 8px; font-size: 11.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38); opacity: 0;
+  transition: opacity 0.1s; z-index: 20; white-space: nowrap;
+}
+
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;
+}
+.panel-title { font-weight: 600; font-size: 13.5px; }
+.panel-sub { font-size: 11.5px; color: var(--muted); }
+.bar-list { display: flex; flex-direction: column; gap: 9px; }
+.bar-row { display: flex; flex-direction: column; gap: 3px; }
+.bar-meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; gap: 8px; }
+.bar-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-val { color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.track { height: 6.5px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; }
+.fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+
+.bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 900px) { .bottom-grid { grid-template-columns: 1fr; } }
+
+/* Tables */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td {
+  padding: 9px 9px; border-bottom: 1px solid var(--border);
+  text-align: left; font-variant-numeric: tabular-nums;
+}
+th { color: var(--muted); font-weight: 600; font-size: 11.5px; white-space: nowrap; }
+td.num, th.num { text-align: right; }
+tr:last-child td { border-bottom: none; }
+tbody tr.clickable { cursor: pointer; }
+tbody tr:hover { background: var(--surface-soft); }
+
+.tag {
+  display: inline-block; font-size: 10.5px; font-weight: 600;
+  padding: 2px 6px; border-radius: 5px; white-space: nowrap;
+}
+.tag-agy-orca { background: rgba(124, 58, 237, 0.14); color: #7c3aed; }
+[data-theme="dark"] .tag-agy-orca { color: #c4b5fd; }
+.tag-agy-app { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
+[data-theme="dark"] .tag-agy-app { color: #93c5fd; }
+.tag-agy-cli, .tag-agy-ide { background: rgba(14, 165, 233, 0.15); color: #0284c7; }
+[data-theme="dark"] .tag-agy-cli, [data-theme="dark"] .tag-agy-ide { color: #7dd3fc; }
+.tag-claude-code { background: rgba(217, 119, 6, 0.15); color: #b45309; }
+[data-theme="dark"] .tag-claude-code { color: #fcd34d; }
+.tag-codex { background: rgba(16, 185, 129, 0.15); color: #059669; }
+[data-theme="dark"] .tag-codex { color: #6ee7b7; }
+.tag-live { background: var(--green-soft); color: var(--green); }
+.tag-crit { background: var(--rose-soft); color: var(--rose); }
+.tag-warn { background: var(--amber-soft); color: var(--amber); }
+
+/* Alert cards */
+.alert-list { display: flex; flex-direction: column; gap: 10px; }
+.alert-card {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--surface-soft);
+  cursor: pointer; transition: border-color 0.15s;
+}
+.alert-card:hover { border-color: var(--accent); }
+.alert-card.critical { border-left: 4px solid var(--rose); }
+.alert-card.warning { border-left: 4px solid var(--amber); }
+
+/* Drilldown Drawer */
+.drawer-mask {
+  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.48);
+  z-index: 50; display: flex; justify-content: flex-end;
+}
+.drawer {
+  width: min(860px, 94vw); height: 100%; background: var(--bg);
+  border-left: 1px solid var(--border); overflow-y: auto;
+  padding: 18px 20px 32px; box-shadow: -8px 0 32px rgba(0, 0, 0, 0.25);
+}
+.drawer-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 12px; margin-bottom: 14px;
+}
+
+.search-box {
+  height: 30px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-soft); color: var(--text);
+  padding: 0 10px; font-size: 12px; min-width: 220px;
+}
+.muted { color: var(--muted); }
+.empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.hidden { display: none !important; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+.footer-note {
+  margin-top: 16px; font-size: 11.5px; color: var(--muted);
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">⚡</div>
+      <div>
+        <div class="brand-title">AGY Pulse · 全渠道 AI 吞吐监控台</div>
+        <div class="brand-sub">Antigravity (App / Orca / CLI / IDE) · Claude Code · Codex 实时只读汇总</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="pill-status"><span class="dot pulse" id="liveDot"></span><span id="scanMeta">初始化中…</span></span>
+      <button class="btn" id="btnRefresh">↻ 刷新</button>
+      <button class="btn" id="btnExportCSV">⤓ CSV</button>
+      <button class="btn" id="btnExportJSON">⤓ JSON</button>
+      <button class="btn" id="btnPricing" title="自定义 ~/.config/agy-pulse/pricing.json">＄ 单价</button>
+      <button class="btn" id="btnTheme">☾ 主题</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="tabs" id="navTabs">
+      <button class="tab-btn active" data-tab="overview">全局大盘</button>
+      <button class="tab-btn" data-tab="alerts">预警中心 <span class="badge" id="cntAlerts">0</span></button>
+      <button class="tab-btn" data-tab="projects">项目详情 <span class="badge" id="cntProjects">0</span></button>
+      <button class="tab-btn" data-tab="models">模型详情 <span class="badge" id="cntModels">0</span></button>
+      <button class="tab-btn" data-tab="sessions">会话流水 <span class="badge" id="cntSessions">0</span></button>
+    </div>
+    <div class="controls">
+      <div class="seg" id="sourceSeg">
+        <button class="active" data-source="all">全渠道</button>
+        <button data-source="agy">AGY全系</button>
+        <button data-source="orca">Orca</button>
+        <button data-source="app">原生App</button>
+        <button data-source="claude">Claude</button>
+        <button data-source="codex">Codex</button>
+      </div>
+      <div class="seg" id="rangeSeg">
+        <button class="active" data-range="today">今天</button>
+        <button data-range="7d">近 7 天</button>
+        <button data-range="30d">近 30 天</button>
+        <button data-range="all">全部</button>
+      </div>
+      <input type="date" class="date-input" id="datePicker" title="按指定日期查看" />
+    </div>
+  </div>
+
+  <!-- Real-time Pulse Strip -->
+  <div class="pulse-banner">
+    <div class="pulse-metrics">
+      <div class="pm-item">
+        <span class="pm-label">实时吞吐 (近 1 分钟)</span>
+        <span class="pm-val" id="pulse1m">-</span>
+      </div>
+      <div class="pm-item">
+        <span class="pm-label">平滑速率 (近 5 分钟均)</span>
+        <span class="pm-val" id="pulse5m">-</span>
+      </div>
+      <div class="pm-item">
+        <span class="pm-label">实时输出速率 (5m)</span>
+        <span class="pm-val" id="pulseOut5m">-</span>
+      </div>
+      <div class="pm-item">
+        <span class="pm-label">活跃会话 (近 2m)</span>
+        <span class="pm-val" id="pulseActive">0</span>
+      </div>
+    </div>
+    <div class="pulse-active-chips" id="activeChips"></div>
+  </div>
+
+  <!-- TAB 1: Overview -->
+  <section id="tab-overview">
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-head"><span>全渠道总吞吐</span><span id="kpiWindow" class="muted">-</span></div>
+        <div class="kpi-val"><span id="kpiTotal">-</span><span class="kpi-unit" id="kpiReqs">0 reqs</span></div>
+        <div class="kpi-foot"><span>新输入 <b id="kpiInput">-</b></span><span>输出 <b id="kpiOutput">-</b></span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>全局缓存命中率</span><span class="chip-ok" id="kpiCacheTag">Prompt Cache</span></div>
+        <div class="kpi-val"><span id="kpiHit">-</span></div>
+        <div class="kpi-foot"><span>缓存读 <b id="kpiCacheRead">-</b></span><span>缓存写 <b id="kpiCacheWrite">-</b></span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>等效 API 费用</span><span class="muted">按参考单价</span></div>
+        <div class="kpi-val"><span id="kpiCost">-</span></div>
+        <div class="kpi-foot"><span>缓存省 <b id="kpiSaved" style="color:var(--green)">-</b></span><span>点右上角可改价</span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>单次平均上下文</span><span class="muted">Context</span></div>
+        <div class="kpi-val"><span id="kpiAvgCtx">-</span><span class="kpi-unit">tok/req</span></div>
+        <div class="kpi-foot"><span>均输出 <b id="kpiAvgOut">-</b></span><span id="kpiOrcaDirs">-</span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>交互深度 · 工具调用</span><span class="muted">Tools</span></div>
+        <div class="kpi-val"><span id="kpiTools">-</span><span class="kpi-unit">calls</span></div>
+        <div class="kpi-foot"><span id="kpiSessProj">0 会话 · 0 工程</span><span id="kpiTracked">0 文件</span></div>
+      </div>
+    </div>
+
+    <div class="main-grid">
+      <div class="chart-card">
+        <div class="chart-top">
+          <div class="series-pills" id="seriesPills">
+            <button class="series-pill active" data-metric="total"><span class="series-dot" style="background:#38bdf8"></span>总吞吐</button>
+            <button class="series-pill" data-metric="input"><span class="series-dot" style="background:#f43f5e"></span>新输入</button>
+            <button class="series-pill" data-metric="cache_read"><span class="series-dot" style="background:#10b981"></span>缓存复用</button>
+            <button class="series-pill" data-metric="output"><span class="series-dot" style="background:#a78bfa"></span>输出</button>
+            <button class="series-pill" data-metric="est_cost_usd"><span class="series-dot" style="background:#fbbf24"></span>等效费用</button>
+            <button class="series-pill" data-metric="reqs"><span class="series-dot" style="background:#fb923c"></span>请求数</button>
+          </div>
+          <span style="font-size:11.5px;color:#94a3b8" id="chartCaption">24 小时分时</span>
+        </div>
+        <div class="chart-body" id="chartBox">
+          <div class="chart-tooltip" id="chartTooltip"></div>
+        </div>
+      </div>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+        <div>
+          <div class="panel-head">
+            <span class="panel-title">Agent / 渠道分布</span>
+            <span class="panel-sub">AGY · Orca · Claude · Codex</span>
+          </div>
+          <div class="bar-list" id="channelBars"></div>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:12px;">
+          <div class="panel-head">
+            <span class="panel-title">高频工具 Top 6</span>
+            <span class="panel-sub" id="toolsSub">0 calls</span>
+          </div>
+          <div class="bar-list" id="toolBars"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bottom-grid">
+      <div class="card">
+        <div class="panel-head">
+          <span class="panel-title">工程消耗排行</span>
+          <button class="tab-btn" style="padding:2px 7px;font-size:11.5px" onclick="switchTab('projects')">查看全部 ›</button>
+        </div>
+        <div class="bar-list" id="topProjects"></div>
+      </div>
+      <div class="card">
+        <div class="panel-head">
+          <span class="panel-title">模型消耗排行</span>
+          <button class="tab-btn" style="padding:2px 7px;font-size:11.5px" onclick="switchTab('models')">查看全部 ›</button>
+        </div>
+        <div class="bar-list" id="topModels"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: Alerts -->
+  <section id="tab-alerts" class="hidden">
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title">上下文水位 & 缓存命中率断崖预警</span>
+        <span class="panel-sub">点击任意预警可展开该会话逐轮曲线排查</span>
+      </div>
+      <div class="alert-list" id="alertList"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Projects -->
+  <section id="tab-projects" class="hidden">
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title">项目 / 工程吞吐明细</span>
+        <input class="search-box" id="projSearch" placeholder="按工程名筛选…" />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>工程</th><th>渠道</th><th class="num">会话</th><th class="num">请求</th>
+              <th class="num">总吞吐</th><th class="num">新输入</th><th class="num">缓存复用</th>
+              <th class="num">输出</th><th class="num">命中率</th><th class="num">等效费用</th>
+            </tr>
+          </thead>
+          <tbody id="projTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: Models -->
+  <section id="tab-models" class="hidden">
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title">模型消耗明细</span>
+        <span class="panel-sub">按总吞吐降序</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>模型</th><th class="num">会话</th><th class="num">请求</th>
+              <th class="num">总吞吐</th><th class="num">新输入</th><th class="num">缓存复用</th>
+              <th class="num">输出</th><th class="num">均上下文</th><th class="num">命中率</th><th class="num">等效费用</th>
+            </tr>
+          </thead>
+          <tbody id="modelTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: Sessions -->
+  <section id="tab-sessions" class="hidden">
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title">最近活跃会话流水（点击任意行查看逐轮曲线下钻）</span>
+        <input class="search-box" id="sessSearch" placeholder="按标题 / 工程 / 模型 / ID 筛选…" />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>最后活跃</th><th>渠道</th><th>工程</th><th>会话标题 / ID</th><th>主模型</th>
+              <th class="num">请求</th><th class="num">当前水位</th><th class="num">总吞吐</th>
+              <th class="num">命中率</th><th class="num">等效费用</th>
+            </tr>
+          </thead>
+          <tbody id="sessTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="footer-note">
+    <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）</span>
+    <span>FSEvents 增量尾追 · 1–2s 实时刷新 · 纯只读不改写任何数据库</span>
+  </div>
+</div>
+
+<!-- Session Drilldown Drawer -->
+<div class="drawer-mask hidden" id="drawerMask">
+  <div class="drawer" id="drawerPanel">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="drSource"></span>
+          <h3 id="drTitle" style="margin:0;font-size:16px">会话下钻</h3>
+        </div>
+        <div class="muted mono" id="drSub" style="margin-top:4px">-</div>
+      </div>
+      <button class="btn" id="btnCloseDrawer">✕ 关闭</button>
+    </div>
+
+    <div id="drAlerts" style="margin-bottom:12px"></div>
+
+    <div class="chart-card" style="min-height:230px;margin-bottom:12px">
+      <div class="chart-top">
+        <span style="font-size:12.5px;font-weight:600">逐轮上下文增长曲线（蓝） & 缓存命中率（绿 · 红点为缓存掉崖）</span>
+        <span style="font-size:11px;color:#94a3b8" id="drChartLegend">虚线: 150K / 250K 警戒线</span>
+      </div>
+      <div class="chart-body" id="drChartBox" style="min-height:175px"></div>
+    </div>
+
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title">逐轮明细</span>
+        <span class="panel-sub" id="drSummary">-</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>时间</th><th class="num">上下文水位</th><th class="num">新输入</th>
+              <th class="num">缓存复用</th><th class="num">输出</th><th class="num">命中率</th>
+              <th class="num">费用</th><th>调用工具</th>
+            </tr>
+          </thead>
+          <tbody id="drTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  tab: "overview",
+  range: "today",
+  date: "",
+  source: "all",
+  metric: "total",
+  data: null,
+};
+
+const SOURCE_META = {
+  "agy-orca": { name: "AGY Orca", color: "#7c3aed" },
+  "agy-app": { name: "AGY App", color: "#2563eb" },
+  "agy-cli": { name: "AGY CLI", color: "#0284c7" },
+  "agy-ide": { name: "AGY IDE", color: "#0ea5e9" },
+  "claude-code": { name: "Claude Code", color: "#d97706" },
+  "codex": { name: "Codex", color: "#10b981" },
+};
+
+const METRIC_META = {
+  total: { label: "总吞吐", color: "#38bdf8", kind: "tok" },
+  input: { label: "新输入", color: "#f43f5e", kind: "tok" },
+  cache_read: { label: "缓存复用", color: "#10b981", kind: "tok" },
+  output: { label: "输出", color: "#a78bfa", kind: "tok" },
+  est_cost_usd: { label: "等效费用", color: "#fbbf24", kind: "usd" },
+  reqs: { label: "请求数", color: "#fb923c", kind: "num" },
+};
+
+function fmtNum(n) {
+  n = Number(n || 0);
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+  return String(Math.round(n));
+}
+function fmtExact(n) { return Number(n || 0).toLocaleString("en-US"); }
+function fmtUsd(n) {
+  n = Number(n || 0);
+  if (n >= 100) return "$" + n.toFixed(1);
+  if (n >= 1) return "$" + n.toFixed(2);
+  return "$" + n.toFixed(3);
+}
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function sourceBadge(src) {
+  const m = SOURCE_META[src] || { name: src };
+  return `<span class="tag tag-${esc(src)}">${esc(m.name)}</span>`;
+}
+function postNative(payload) {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPulse) {
+    window.webkit.messageHandlers.agyPulse.postMessage(payload);
+  }
+}
+
+function requestStats(force = false) {
+  postNative({
+    action: "getStats",
+    range: state.range,
+    date: state.date,
+    source: state.source,
+    force,
+  });
+}
+
+function openDrilldown(cid) {
+  if (!cid) return;
+  document.getElementById("drawerMask").classList.remove("hidden");
+  document.getElementById("drTitle").textContent = "加载会话明细…";
+  postNative({ action: "getDrilldown", conversationId: cid });
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
+  });
+  ["overview", "alerts", "projects", "models", "sessions"].forEach((t) => {
+    document.getElementById("tab-" + t).classList.toggle("hidden", t !== tab);
+  });
+  if (tab === "overview" && state.data) renderChart();
+}
+window.switchTab = switchTab;
+
+window.__agyReceiveStats = function (payload) {
+  state.data = payload;
+  renderAll();
+};
+
+window.__agyReceiveDrilldown = function (detail) {
+  renderDrilldown(detail);
+};
+
+function renderBarList(elId, rows, defaultColor) {
+  const el = document.getElementById(elId);
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty" style="padding:14px 0">当前范围暂无数据</div>';
+    return;
+  }
+  const maxVal = Math.max(...rows.map((r) => r.val), 1);
+  el.innerHTML = rows.map((r) => {
+    const pct = Math.max(2, Math.round((r.val / maxVal) * 100));
+    return `
+      <div class="bar-row">
+        <div class="bar-meta">
+          <span class="bar-name" title="${esc(r.name)}">${esc(r.name)}</span>
+          <span class="bar-val">${esc(r.label)}</span>
+        </div>
+        <div class="track"><div class="fill" style="width:${pct}%;background:${r.color || defaultColor || '#2563eb'}"></div></div>
+      </div>`;
+  }).join("");
+}
+
+function renderChart() {
+  const d = state.data;
+  if (!d) return;
+  const box = document.getElementById("chartBox");
+  const tooltip = document.getElementById("chartTooltip");
+  const meta = METRIC_META[state.metric] || METRIC_META.total;
+  const isSingle = Boolean(d.is_single_day);
+  document.getElementById("chartCaption").textContent = isSingle
+    ? `${d.window} · 24 小时分时`
+    : `${d.window} · 按日趋势`;
+
+  const rawList = isSingle ? (d.by_hour || []) : (d.by_day || []);
+  const entries = rawList.map((item) => ({
+    key: isSingle ? (item.name + ":00") : item.name.slice(5),
+    fullKey: isSingle ? (item.name + ":00 ~ " + item.name + ":59") : item.name,
+    raw: item.stats || {},
+  }));
+
+  const W = Math.max(460, box.clientWidth || 640);
+  const H = 215;
+  const pad = { l: 50, r: 14, t: 14, b: 26 };
+  const innerW = W - pad.l - pad.r;
+  const innerH = H - pad.t - pad.b;
+
+  const vals = entries.map((e) => Number(e.raw[state.metric] || 0));
+  const maxV = Math.max(...vals, meta.kind === "usd" ? 0.01 : 1);
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+    const y = pad.t + innerH * (1 - frac);
+    const v = maxV * frac;
+    const label = meta.kind === "tok" ? fmtNum(Math.round(v)) : meta.kind === "usd" ? fmtUsd(v) : String(Math.round(v));
+    return `
+      <line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)" stroke-dasharray="3,3"/>
+      <text x="${pad.l - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="10.5">${label}</text>`;
+  }).join("");
+
+  const n = Math.max(entries.length, 1);
+  const step = innerW / n;
+  const barW = Math.max(4, Math.min(26, step * 0.62));
+  const labelEvery = n > 16 ? Math.ceil(n / 8) : n > 10 ? 2 : 1;
+
+  const bars = entries.map((e, i) => {
+    const v = vals[i];
+    const bh = v > 0 ? Math.max(2, (v / maxV) * innerH) : 0;
+    const x = pad.l + i * step + (step - barW) / 2;
+    const y = pad.t + innerH - bh;
+    const showLabel = i % labelEvery === 0 || i === n - 1;
+    const lx = pad.l + i * step + step / 2;
+    return `
+      <g class="chart-bar" data-idx="${i}">
+        <rect x="${(pad.l + i * step).toFixed(1)}" y="${pad.t}" width="${step.toFixed(1)}" height="${innerH}" fill="transparent"/>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${meta.color}" opacity="${v > 0 ? 0.92 : 0.14}"/>
+        ${showLabel ? `<text x="${lx.toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="#94a3b8" font-size="10.5">${esc(e.key)}</text>` : ""}
+      </g>`;
+  }).join("");
+
+  box.querySelectorAll("svg").forEach((el) => el.remove());
+  box.insertAdjacentHTML("afterbegin", `<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${bars}</svg>`);
+
+  function posTip(ev) {
+    const rect = box.getBoundingClientRect();
+    let left = ev.clientX - rect.left + 12;
+    let top = ev.clientY - rect.top - 16;
+    if (left + 235 > rect.width) left = Math.max(8, left - 250);
+    if (top < 6) top = 6;
+    tooltip.style.left = left + "px";
+    tooltip.style.top = top + "px";
+  }
+
+  box.querySelectorAll(".chart-bar").forEach((g) => {
+    g.addEventListener("mouseenter", (ev) => {
+      const item = entries[Number(g.dataset.idx)];
+      const r = item.raw || {};
+      tooltip.innerHTML = `
+        <div style="font-weight:600;margin-bottom:4px">${esc(item.fullKey)}</div>
+        <div>总吞吐: <b>${fmtNum(r.total)}</b> (${r.reqs || 0} reqs)</div>
+        <div>新输入: ${fmtNum(r.input)} · 缓存复用: ${fmtNum(r.cache_read)}</div>
+        <div>输出: ${fmtNum(r.output)} · 命中率: ${(r.cache_hit_pct || 0).toFixed(1)}%</div>
+        <div>等效 API: <b>${fmtUsd(r.est_cost_usd)}</b></div>`;
+      tooltip.style.opacity = "1";
+      posTip(ev);
+    });
+    g.addEventListener("mousemove", posTip);
+    g.addEventListener("mouseleave", () => { tooltip.style.opacity = "0"; });
+  });
+}
+
+function renderTables() {
+  const d = state.data;
+  if (!d) return;
+
+  // Alerts
+  const alerts = d.alerts || [];
+  const alEl = document.getElementById("alertList");
+  if (!alerts.length) {
+    alEl.innerHTML = '<div class="empty">当前时间窗口无高上下文水位（≥150K）或缓存掉崖预警 ✓</div>';
+  } else {
+    alEl.innerHTML = alerts.map((a) => `
+      <div class="alert-card ${esc(a.severity)}" onclick="openDrilldown('${esc(a.conversation_id)}')">
+        <div>
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+            <span class="tag ${a.severity === 'critical' ? 'tag-crit' : 'tag-warn'}">${a.severity === 'critical' ? '高危' : '预警'}</span>
+            ${sourceBadge(a.source)}
+            <b>${esc(a.project)}</b> · <span>${esc(a.title)}</span>
+          </div>
+          <div style="font-weight:600;font-size:13px">${esc(a.message)}</div>
+          <div class="muted" style="font-size:12px;margin-top:2px">${esc(a.detail)}</div>
+        </div>
+        <div class="muted mono" style="white-space:nowrap;text-align:right">
+          <div>${esc(a.timestamp.slice(5))}</div>
+          <div style="color:var(--accent);margin-top:4px">查看曲线 ›</div>
+        </div>
+      </div>`).join("");
+  }
+
+  // Projects
+  const pq = (document.getElementById("projSearch").value || "").trim().toLowerCase();
+  const projs = (d.by_project || []).filter((it) => !pq || it.name.toLowerCase().includes(pq));
+  document.getElementById("projTableBody").innerHTML = !projs.length
+    ? '<tr><td colspan="10" class="empty">无匹配工程数据</td></tr>'
+    : projs.map(({ name, stats: s }) => `
+      <tr>
+        <td><b>${esc(name)}</b></td>
+        <td>${(s.sources || []).map(sourceBadge).join(" ")}</td>
+        <td class="num">${s.sessions}</td>
+        <td class="num">${fmtExact(s.reqs)}</td>
+        <td class="num"><b>${fmtNum(s.total)}</b></td>
+        <td class="num">${fmtNum(s.input)}</td>
+        <td class="num">${fmtNum(s.cache_read)}</td>
+        <td class="num">${fmtNum(s.output)}</td>
+        <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
+        <td class="num"><b>${fmtUsd(s.est_cost_usd)}</b></td>
+      </tr>`).join("");
+
+  // Models
+  const models = d.by_model || [];
+  document.getElementById("modelTableBody").innerHTML = !models.length
+    ? '<tr><td colspan="10" class="empty">当前范围暂无模型数据</td></tr>'
+    : models.map(({ name, stats: s }) => `
+      <tr>
+        <td class="mono"><b>${esc(name)}</b></td>
+        <td class="num">${s.sessions}</td>
+        <td class="num">${fmtExact(s.reqs)}</td>
+        <td class="num"><b>${fmtNum(s.total)}</b></td>
+        <td class="num">${fmtNum(s.input)}</td>
+        <td class="num">${fmtNum(s.cache_read)}</td>
+        <td class="num">${fmtNum(s.output)}</td>
+        <td class="num">${fmtNum(s.avg_context)}</td>
+        <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
+        <td class="num"><b>${fmtUsd(s.est_cost_usd)}</b></td>
+      </tr>`).join("");
+
+  // Sessions
+  const sq = (document.getElementById("sessSearch").value || "").trim().toLowerCase();
+  const sess = (d.sessions_list || []).filter((s) => {
+    if (!sq) return true;
+    return (s.title || "").toLowerCase().includes(sq)
+      || (s.project || "").toLowerCase().includes(sq)
+      || (s.model || "").toLowerCase().includes(sq)
+      || (s.conversation_id || "").toLowerCase().includes(sq);
+  });
+  document.getElementById("sessTableBody").innerHTML = !sess.length
+    ? '<tr><td colspan="10" class="empty">无匹配会话记录</td></tr>'
+    : sess.map((s) => {
+        const ctxColor = s.active_context_tokens >= 250000 ? "var(--rose)"
+          : s.active_context_tokens >= 150000 ? "var(--amber)" : "inherit";
+        return `
+          <tr class="clickable" onclick="openDrilldown('${esc(s.conversation_id)}')">
+            <td class="mono muted" style="white-space:nowrap">
+              ${s.is_live ? '<span class="tag tag-live">LIVE</span> ' : ""}${esc(s.last_active.slice(5))}
+            </td>
+            <td>${sourceBadge(s.source)}</td>
+            <td>${esc(s.project)}</td>
+            <td>
+              <div><b>${esc(s.title)}</b> ${s.alert_count > 0 ? `<span class="tag tag-warn">⚠ ${s.alert_count}</span>` : ""}</div>
+              <div class="mono muted" style="font-size:10.5px">${esc(s.conversation_id.slice(0, 14))}…</div>
+            </td>
+            <td class="mono">${esc(s.model)}</td>
+            <td class="num">${fmtExact(s.reqs)}</td>
+            <td class="num" style="color:${ctxColor};font-weight:600">${fmtNum(s.active_context_tokens)}</td>
+            <td class="num"><b>${fmtNum(s.total)}</b></td>
+            <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
+            <td class="num">${fmtUsd(s.est_cost_usd)}</td>
+          </tr>`;
+      }).join("");
+}
+
+function renderDrilldown(detail) {
+  document.getElementById("drSource").innerHTML = sourceBadge(detail.source);
+  document.getElementById("drTitle").textContent = detail.title;
+  document.getElementById("drSub").textContent =
+    `${detail.project} · ${detail.model} · ${detail.conversation_id}`;
+
+  const ov = detail.overall;
+  document.getElementById("drSummary").textContent =
+    `${detail.turns.length} 轮 · 总吞吐 ${fmtNum(ov.total)} · 命中率 ${ov.cache_hit_pct.toFixed(1)}% · 等效 ${fmtUsd(ov.est_cost_usd)}`;
+
+  const al = detail.alerts || [];
+  document.getElementById("drAlerts").innerHTML = al.map((a) => `
+    <div class="alert-card ${esc(a.severity)}" style="cursor:default;margin-bottom:6px">
+      <div><b>${esc(a.message)}</b><div class="muted" style="font-size:11.5px">${esc(a.detail)}</div></div>
+    </div>`).join("");
+
+  // Draw dual curve SVG: context growth (blue) + cache hit % (green) + red cliff dots
+  const box = document.getElementById("drChartBox");
+  const turns = detail.turns || [];
+  if (!turns.length) {
+    box.innerHTML = '<div class="empty">暂无轮次数据</div>';
+  } else {
+    const W = Math.max(520, box.clientWidth || 760);
+    const H = 185;
+    const pad = { l: 48, r: 40, t: 14, b: 24 };
+    const iw = W - pad.l - pad.r;
+    const ih = H - pad.t - pad.b;
+    const maxCtx = Math.max(260000, ...turns.map((t) => t.context_tokens));
+    const xAt = (i) => turns.length === 1 ? pad.l + iw / 2 : pad.l + (i / (turns.length - 1)) * iw;
+    const yCtx = (v) => pad.t + ih * (1 - Math.min(1, v / maxCtx));
+    const yPct = (p) => pad.t + ih * (1 - Math.min(1, p / 100));
+
+    const ctxPts = turns.map((t, i) => `${xAt(i).toFixed(1)},${yCtx(t.context_tokens).toFixed(1)}`).join(" ");
+    const hitPts = turns.map((t, i) => `${xAt(i).toFixed(1)},${yPct(t.cache_hit_pct).toFixed(1)}`).join(" ");
+
+    const y150 = yCtx(150000);
+    const y250 = yCtx(250000);
+    const cliffDots = turns
+      .map((t, i) => t.cache_cliff ? `<circle cx="${xAt(i).toFixed(1)}" cy="${yPct(t.cache_hit_pct).toFixed(1)}" r="4.5" fill="#f43f5e" stroke="#fff" stroke-width="1.2"/>` : "")
+      .join("");
+
+    box.innerHTML = `
+      <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <line x1="${pad.l}" y1="${y150.toFixed(1)}" x2="${W - pad.r}" y2="${y150.toFixed(1)}" stroke="rgba(251,191,36,0.45)" stroke-dasharray="4,4"/>
+        <text x="${pad.l - 6}" y="${(y150 + 3).toFixed(1)}" text-anchor="end" fill="#fbbf24" font-size="10">150K</text>
+        <line x1="${pad.l}" y1="${y250.toFixed(1)}" x2="${W - pad.r}" y2="${y250.toFixed(1)}" stroke="rgba(244,63,94,0.55)" stroke-dasharray="4,4"/>
+        <text x="${pad.l - 6}" y="${(y250 + 3).toFixed(1)}" text-anchor="end" fill="#fb7185" font-size="10">250K</text>
+        <text x="${W - pad.r + 5}" y="${pad.t + 6}" fill="#34d399" font-size="10">100%</text>
+        <text x="${W - pad.r + 5}" y="${pad.t + ih}" fill="#64748b" font-size="10">0%</text>
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ctxPts}"/>
+        <polyline fill="none" stroke="#34d399" stroke-width="1.8" opacity="0.85" points="${hitPts}"/>
+        ${cliffDots}
+        <text x="${pad.l}" y="${H - 6}" fill="#94a3b8" font-size="10">Turn 1</text>
+        <text x="${W - pad.r}" y="${H - 6}" text-anchor="end" fill="#94a3b8" font-size="10">Turn ${turns.length}</text>
+      </svg>`;
+  }
+
+  document.getElementById("drTableBody").innerHTML = [...turns].reverse().map((t) => `
+    <tr>
+      <td class="mono muted">#${t.turn_number}</td>
+      <td class="mono muted">${esc(t.timestamp.slice(11))}</td>
+      <td class="num" style="font-weight:600;color:${t.context_tokens >= 250000 ? 'var(--rose)' : t.context_tokens >= 150000 ? 'var(--amber)' : 'inherit'}">${fmtNum(t.context_tokens)}</td>
+      <td class="num">${fmtNum(t.input)}</td>
+      <td class="num">${fmtNum(t.cache_read)}</td>
+      <td class="num">${fmtNum(t.output)}</td>
+      <td class="num">${t.cache_hit_pct.toFixed(1)}% ${t.cache_cliff ? '<span class="tag tag-crit">断崖</span>' : ""}</td>
+      <td class="num">${fmtUsd(t.est_cost_usd)}</td>
+      <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc((t.tool_calls || []).join(', '))}">${esc((t.tool_calls || []).slice(0, 4).join(", "))}</td>
+    </tr>`).join("");
+}
+
+function renderAll() {
+  const d = state.data;
+  if (!d) return;
+  const ov = d.overall;
+  const lp = d.live_pulse || {};
+
+  document.getElementById("scanMeta").textContent =
+    `实时监控 · ${d.generated_at.slice(11)} · 增量 ${d.scan_ms}ms`;
+
+  // Live pulse banner
+  document.getElementById("pulse1m").textContent =
+    `${fmtNum(lp.tokens_per_min_1m)}/m (${Math.round(lp.tokens_per_sec_1m || 0)} tok/s · ${lp.reqs_1m || 0} reqs)`;
+  document.getElementById("pulse5m").textContent =
+    `${fmtNum(lp.tokens_per_min_5m)}/m (${lp.reqs_5m || 0} reqs)`;
+  document.getElementById("pulseOut5m").textContent = `${fmtNum(lp.output_per_min_5m)}/m`;
+  document.getElementById("pulseActive").textContent = `${lp.active_sessions_count || 0} 个`;
+
+  const chips = (lp.active_sessions || []).slice(0, 4);
+  document.getElementById("activeChips").innerHTML = chips.length
+    ? chips.map((s) => `
+        <span class="active-chip" onclick="openDrilldown('${esc(s.conversation_id)}')">
+          <span class="dot pulse"></span>
+          ${sourceBadge(s.source)}
+          <b>${esc(s.project)}</b>
+          <span class="mono" style="color:${s.active_context_tokens >= 250000 ? 'var(--rose)' : s.active_context_tokens >= 150000 ? 'var(--amber)' : 'var(--muted)'}">${fmtNum(s.active_context_tokens)}</span>
+        </span>`).join("")
+    : '<span class="muted" style="font-size:12px">当前空闲 · 有 Agent 写入日志时 1–2s 自动跳动</span>';
+
+  // Badges
+  const alertCnt = (d.alerts || []).length;
+  const alertBadge = document.getElementById("cntAlerts");
+  alertBadge.textContent = alertCnt;
+  alertBadge.classList.toggle("badge-warn", alertCnt > 0);
+  document.getElementById("cntProjects").textContent = (d.by_project || []).length;
+  document.getElementById("cntModels").textContent = (d.by_model || []).length;
+  document.getElementById("cntSessions").textContent = ov.sessions;
+
+  // KPIs
+  document.getElementById("kpiWindow").textContent = d.window;
+  document.getElementById("kpiTotal").textContent = fmtNum(ov.total);
+  document.getElementById("kpiReqs").textContent = `${fmtExact(ov.reqs)} reqs`;
+  document.getElementById("kpiInput").textContent = fmtNum(ov.input);
+  document.getElementById("kpiOutput").textContent = fmtNum(ov.output);
+
+  document.getElementById("kpiHit").textContent = ov.cache_hit_pct.toFixed(1) + "%";
+  document.getElementById("kpiCacheRead").textContent = fmtNum(ov.cache_read);
+  document.getElementById("kpiCacheWrite").textContent = fmtNum(ov.cache_write);
+  document.getElementById("kpiCacheTag").textContent =
+    ov.cache_hit_pct >= 85 ? "高效缓存" : ov.cache_hit_pct >= 50 ? "正常" : "冷启动偏多";
+
+  document.getElementById("kpiCost").textContent = fmtUsd(ov.est_cost_usd);
+  document.getElementById("kpiSaved").textContent = fmtUsd(ov.est_cache_saved_usd);
+
+  document.getElementById("kpiAvgCtx").textContent = fmtNum(ov.avg_context);
+  document.getElementById("kpiAvgOut").textContent = fmtNum(ov.avg_output);
+  document.getElementById("kpiOrcaDirs").textContent = `Orca 目录 ${d.orca_session_dirs}`;
+
+  document.getElementById("kpiTools").textContent = fmtExact(ov.tool_calls);
+  document.getElementById("kpiSessProj").textContent = `${ov.sessions} 会话 · ${ov.projects} 工程`;
+  document.getElementById("kpiTracked").textContent = `${d.tracked_files} 文件`;
+
+  // Bars
+  const totAll = Math.max(ov.total, 1);
+  renderBarList("channelBars", (d.by_source || []).map(({ name, stats: s }) => {
+    const m = SOURCE_META[name] || { name, color: "#2563eb" };
+    return {
+      name: m.name,
+      val: s.total,
+      color: m.color,
+      label: `${fmtNum(s.total)} (${((s.total / totAll) * 100).toFixed(1)}%) · ${fmtUsd(s.est_cost_usd)}`,
+    };
+  }));
+
+  document.getElementById("toolsSub").textContent = `${fmtExact(ov.tool_calls)} calls`;
+  renderBarList("toolBars", (d.top_tools || []).slice(0, 6).map((t) => ({
+    name: t.name, val: t.count, color: "#3b82f6", label: `${fmtExact(t.count)} 次`,
+  })));
+
+  renderBarList("topProjects", (d.by_project || []).slice(0, 6).map(({ name, stats: s }) => ({
+    name, val: s.total, color: "#6366f1",
+    label: `${fmtNum(s.total)} · ${s.reqs} reqs · ${fmtUsd(s.est_cost_usd)}`,
+  })));
+
+  renderBarList("topModels", (d.by_model || []).slice(0, 6).map(({ name, stats: s }) => ({
+    name, val: s.total, color: "#0ea5e9",
+    label: `${fmtNum(s.total)} · 命中 ${s.cache_hit_pct.toFixed(1)}% · ${fmtUsd(s.est_cost_usd)}`,
+  })));
+
+  renderChart();
+  renderTables();
+}
+
+// Event wiring
+document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
+  b.addEventListener("click", () => switchTab(b.dataset.tab));
+});
+document.querySelectorAll("#sourceSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.source = b.dataset.source;
+    document.querySelectorAll("#sourceSeg button").forEach((x) => x.classList.toggle("active", x === b));
+    requestStats();
+  });
+});
+document.querySelectorAll("#rangeSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.range = b.dataset.range;
+    state.date = "";
+    document.getElementById("datePicker").value = "";
+    document.querySelectorAll("#rangeSeg button").forEach((x) => x.classList.toggle("active", x === b));
+    requestStats();
+  });
+});
+document.getElementById("datePicker").addEventListener("change", (ev) => {
+  state.date = ev.target.value || "";
+  if (state.date) document.querySelectorAll("#rangeSeg button").forEach((x) => x.classList.remove("active"));
+  requestStats();
+});
+document.querySelectorAll("#seriesPills .series-pill").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.metric = b.dataset.metric;
+    document.querySelectorAll("#seriesPills .series-pill").forEach((x) => x.classList.toggle("active", x === b));
+    renderChart();
+  });
+});
+document.getElementById("btnRefresh").addEventListener("click", () => requestStats(true));
+document.getElementById("btnExportCSV").addEventListener("click", () => {
+  postNative({ action: "exportCSV", range: state.range, date: state.date, source: state.source });
+});
+document.getElementById("btnExportJSON").addEventListener("click", () => {
+  postNative({ action: "exportJSON", range: state.range, date: state.date, source: state.source });
+});
+document.getElementById("btnPricing").addEventListener("click", () => {
+  postNative({ action: "openPricingConfig" });
+});
+document.getElementById("projSearch").addEventListener("input", renderTables);
+document.getElementById("sessSearch").addEventListener("input", renderTables);
+document.getElementById("btnCloseDrawer").addEventListener("click", () => {
+  document.getElementById("drawerMask").classList.add("hidden");
+});
+document.getElementById("drawerMask").addEventListener("click", (ev) => {
+  if (ev.target.id === "drawerMask") document.getElementById("drawerMask").classList.add("hidden");
+});
+
+const savedTheme = localStorage.getItem("agy-pulse-theme") || "light";
+if (savedTheme === "dark") document.documentElement.setAttribute("data-theme", "dark");
+document.getElementById("btnTheme").addEventListener("click", () => {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  const next = isDark ? "light" : "dark";
+  if (next === "dark") document.documentElement.setAttribute("data-theme", "dark");
+  else document.documentElement.removeAttribute("data-theme");
+  localStorage.setItem("agy-pulse-theme", next);
+});
+
+window.addEventListener("resize", () => {
+  if (state.data && state.tab === "overview") renderChart();
+});
+
+requestStats();
+</script>
+</body>
+</html>

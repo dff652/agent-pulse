@@ -1,0 +1,208 @@
+import AgyPulseCore
+import Foundation
+
+func printUsage() {
+    print("""
+    agy-pulse — Unified multi-agent AI coding telemetry CLI (Antigravity + Orca + Claude Code + Codex)
+
+    Usage:
+      agy-pulse [options]                     Show throughput summary
+      agy-pulse live [--source all]           Watch live 1m/5m throughput in terminal (2s refresh)
+      agy-pulse drilldown <conversation_id>   Show per-turn context & cache curve for one session
+      agy-pulse export-csv <path> [options]   Export session metrics to UTF-8 CSV
+      agy-pulse open                          Launch AGY Pulse.app desktop menu bar app
+
+    Options:
+      -r, --range <today|7d|30d|all>          Time window (default: today)
+      -d, --date <YYYY-MM-DD>                 Specific local date
+      -s, --source <all|agy|orca|app|claude|codex>  Source filter (default: all)
+      --json                                  Output structured JSON
+      -h, --help                              Show help
+    """)
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+if args.contains("-h") || args.contains("--help") {
+    printUsage()
+    exit(0)
+}
+
+if args.first == "open" {
+    let appPath = "/Applications/AGY Pulse.app"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = FileManager.default.fileExists(atPath: appPath) ? [appPath] : ["-a", "AGY Pulse"]
+    try? p.run()
+    p.waitUntilExit()
+    exit(p.terminationStatus)
+}
+
+var range: TimeRange = .today
+var dateStr: String? = nil
+var sourceFilter = "all"
+var asJSON = false
+var subcommand: String? = nil
+var subArg: String? = nil
+
+var i = 0
+while i < args.count {
+    let a = args[i]
+    switch a {
+    case "live", "drilldown", "export-csv":
+        subcommand = a
+        if (a == "drilldown" || a == "export-csv"), i + 1 < args.count, !args[i + 1].hasPrefix("-") {
+            i += 1
+            subArg = args[i]
+        }
+    case "-r", "--range":
+        if i + 1 < args.count {
+            i += 1
+            range = TimeRange(rawValue: args[i]) ?? .today
+        }
+    case "-d", "--date":
+        if i + 1 < args.count {
+            i += 1
+            dateStr = args[i]
+        }
+    case "-s", "--source":
+        if i + 1 < args.count {
+            i += 1
+            sourceFilter = args[i]
+        }
+    case "--json":
+        asJSON = true
+    default:
+        break
+    }
+    i += 1
+}
+
+let store = TelemetryStore()
+let cliMinMtime: TimeInterval? = {
+    if subcommand == "drilldown" { return nil }
+    if subcommand == "live" { return Date().timeIntervalSince1970 - 600 }
+    if let ds = dateStr {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        if let d = df.date(from: ds) { return d.timeIntervalSince1970 - 3600 }
+        return nil
+    }
+    let cal = Calendar.current
+    let today = cal.startOfDay(for: Date())
+    switch range {
+    case .today: return today.timeIntervalSince1970 - 3600
+    case .sevenDays: return cal.date(byAdding: .day, value: -7, to: today)!.timeIntervalSince1970
+    case .thirtyDays: return cal.date(byAdding: .day, value: -31, to: today)!.timeIntervalSince1970
+    case .all: return nil
+    }
+}()
+_ = store.refreshIncremental(minMtime: cliMinMtime)
+
+let enc = JSONEncoder()
+enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+
+if subcommand == "live" {
+    print("Watching live multi-agent throughput (Ctrl+C to stop)...")
+    while true {
+        _ = store.refreshIncremental()
+        let pulse = store.livePulse(sourceFilter: sourceFilter)
+        print(
+            "[\(pulse.updatedAt)] 1m: \(formatCompact(pulse.tokensPerMin1m))/m (\(String(format: "%.0f", pulse.tokensPerSec1m)) tok/s, \(pulse.reqs1m) reqs) | " +
+            "5m: \(formatCompact(pulse.tokensPerMin5m))/m (\(pulse.reqs5m) reqs) | Active: \(pulse.activeSessionsCount)"
+        )
+        for s in pulse.activeSessions.prefix(3) {
+            print("   • [\(s.source)] \(s.project) | ctx=\(formatCompact(s.activeContextTokens))/\(formatCompact(s.contextWindow)) | hit=\(String(format: "%.1f%%", s.cacheHitPct)) | \(s.lastActiveSecondsAgo)s ago")
+        }
+        fflush(stdout)
+        Thread.sleep(forTimeInterval: 2.0)
+    }
+}
+
+if subcommand == "drilldown" {
+    guard let cid = subArg else {
+        fputs("Error: drilldown requires <conversation_id>\n", stderr)
+        exit(2)
+    }
+    guard let detail = store.sessionDrilldown(conversationId: cid) else {
+        fputs("Session not found: \(cid)\n", stderr)
+        exit(1)
+    }
+    if asJSON {
+        if let data = try? enc.encode(detail), let s = String(data: data, encoding: .utf8) { print(s) }
+    } else {
+        print("=== Session: \(detail.title) (\(detail.source) / \(detail.project)) ===")
+        print("Model: \(detail.model) | Turns: \(detail.turns.count) | Total: \(formatCompact(detail.overall.total)) | Hit: \(String(format: "%.1f%%", detail.overall.cacheHitPct)) | Est Cost: $\(String(format: "%.2f", detail.overall.estCostUsd))")
+        for t in detail.turns.suffix(20) {
+            let cliff = t.cacheCliff ? " [CACHE CLIFF!]" : ""
+            print(String(format: "  #%02d step=%-4d %@ | ctx=%-7@ in=%-7@ out=%-6@ hit=%5.1f%%%@",
+                         t.turnNumber, t.stepIndex, String(t.timestamp.suffix(8)),
+                         formatCompact(t.contextTokens), formatCompact(t.input), formatCompact(t.output),
+                         t.cacheHitPct, cliff))
+        }
+    }
+    exit(0)
+}
+
+if subcommand == "export-csv" {
+    guard let outPath = subArg else {
+        fputs("Error: export-csv requires <path>\n", stderr)
+        exit(2)
+    }
+    let csv = store.exportSessionsCSV(range: range, dateString: dateStr, sourceFilter: sourceFilter)
+    do {
+        try csv.write(toFile: outPath, atomically: true, encoding: .utf8)
+        print("Exported CSV to \(outPath)")
+        exit(0)
+    } catch {
+        fputs("Failed to write CSV: \(error)\n", stderr)
+        exit(1)
+    }
+}
+
+let snap = store.snapshot(range: range, dateString: dateStr, sourceFilter: sourceFilter)
+if asJSON {
+    if let data = try? enc.encode(snap), let s = String(data: data, encoding: .utf8) {
+        print(s)
+    }
+    exit(0)
+}
+
+let ov = snap.overall
+print("=== AGY Pulse 全家桶吞吐报告 | \(snap.window) (渠道: \(snap.sourceFilter)) ===")
+print(String(
+    format: "总吞吐: %@  |  请求: %d reqs  |  缓存命中: %.1f%%  |  等效 API: $%.2f (省 $%.2f)",
+    formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
+))
+print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))")
+print("实时  : 近 1m \(formatCompact(snap.livePulse.tokensPerMin1m))/m (\(snap.livePulse.reqs1m) reqs) | 近 5m \(formatCompact(snap.livePulse.tokensPerMin5m))/m | 活跃会话 \(snap.livePulse.activeSessionsCount) | 预警 \(snap.alerts.count) | 扫描 \(snap.scanMs)ms")
+
+if !snap.bySource.isEmpty {
+    print("\n[按 Agent / 渠道分布]")
+    for item in snap.bySource {
+        let s = item.stats
+        print(String(format: "  %-12@ %6d reqs | %3d 会话 | 总 %-8@ | 输出 %-7@ | 命中 %5.1f%% | $%.2f",
+                     item.name, s.reqs, s.sessions, formatCompact(s.total), formatCompact(s.output), s.cacheHitPct, s.estCostUsd))
+    }
+}
+if !snap.byModel.isEmpty {
+    print("\n[按模型消耗 Top 8]")
+    for item in snap.byModel.prefix(8) {
+        let s = item.stats
+        print(String(format: "  %-30@ %6d reqs | 总 %-8@ | 输出 %-7@ | 命中 %5.1f%% | $%.2f",
+                     String(item.name.prefix(30)), s.reqs, formatCompact(s.total), formatCompact(s.output), s.cacheHitPct, s.estCostUsd))
+    }
+}
+if !snap.byProject.isEmpty {
+    print("\n[按工程消耗 Top 8]")
+    for item in snap.byProject.prefix(8) {
+        let s = item.stats
+        print(String(format: "  %-28@ %6d reqs | %3d 会话 | 总 %-8@ | 输出 %-7@ | $%.2f",
+                     String(item.name.prefix(28)), s.reqs, s.sessions, formatCompact(s.total), formatCompact(s.output), s.estCostUsd))
+    }
+}
+if !snap.alerts.isEmpty {
+    print("\n[上下文 / 缓存预警 (\(snap.alerts.count))]")
+    for a in snap.alerts.prefix(5) {
+        print("  [\(a.severity.uppercased())] [\(a.source)] \(a.project) · \(a.title) — \(a.message)")
+    }
+}

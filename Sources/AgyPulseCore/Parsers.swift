@@ -1,0 +1,444 @@
+import Foundation
+
+/// Fast, reusable ISO-8601 date parser supporting fractional seconds and Z / +/-HH:MM offsets.
+public enum TimestampParser {
+    private static let lock = NSLock()
+    private static let withFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let noFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    public static func parse(_ str: String?) -> TimeInterval? {
+        guard let raw = str, !raw.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if raw.contains(".") {
+            if let d = withFrac.date(from: raw) { return d.timeIntervalSince1970 }
+        }
+        if let d = noFrac.date(from: raw) { return d.timeIntervalSince1970 }
+        return withFrac.date(from: raw)?.timeIntervalSince1970
+    }
+}
+
+public func extractProjectName(from rawPathOrUri: String?) -> String {
+    guard let raw = rawPathOrUri?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return "(无工作区)"
+    }
+    var first = raw
+    if first.hasPrefix("[") {
+        if let data = first.data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
+           let s = arr.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) {
+            first = s
+        } else {
+            return "(无工作区)"
+        }
+    }
+    if first.hasPrefix("file://") {
+        let dropped = String(first.dropFirst("file://".count))
+        first = dropped.removingPercentEncoding ?? dropped
+    }
+    while first.hasSuffix("/") && first.count > 1 {
+        first.removeLast()
+    }
+    let name = URL(fileURLWithPath: first).lastPathComponent
+    return name.isEmpty || name == "/" ? "(无工作区)" : name
+}
+
+public struct CodexTotals: Equatable {
+    public var input: Int64 = -1
+    public var cached: Int64 = -1
+    public var output: Int64 = -1
+}
+
+/// Tracks incremental read state for a single JSONL log file so updates only parse appended bytes.
+public struct FileCursor {
+    public var path: String
+    public var source: AgentSource
+    public var inode: UInt64 = 0
+    public var offset: UInt64 = 0
+    public var mtime: TimeInterval = 0
+    public var trailingFragment: Data = Data()
+
+    // Per-file rolling context
+    public var conversationId: String
+    public var project: String
+    public var title: String
+    public var currentModel: String = "unknown"
+    public var currentContextWindow: Int64? = nil
+
+    // Claude multi-block deduplication: msgId -> TurnRecord
+    public var claudeMessages: [String: TurnRecord] = [:]
+    public var claudeStepCounter: Int = 0
+
+    // Codex rolling state
+    public var codexLastTotal: CodexTotals = CodexTotals()
+    public var codexPendingTools: [String] = []
+    public var codexStepCounter: Int = 0
+
+    public init(path: String, source: AgentSource, conversationId: String, project: String, title: String) {
+        self.path = path
+        self.source = source
+        self.conversationId = conversationId
+        self.project = project
+        self.title = title
+    }
+
+    public mutating func resetForTruncation() {
+        offset = 0
+        trailingFragment = Data()
+        claudeMessages.removeAll()
+        claudeStepCounter = 0
+        codexLastTotal = CodexTotals()
+        codexPendingTools.removeAll()
+        codexStepCounter = 0
+    }
+}
+
+public enum LogParsers {
+    /// Reads only newly appended complete UTF-8 lines from `cursor.path`, updating `cursor.offset`.
+    public static func readAppendedLines(cursor: inout FileCursor) -> [Data] {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: cursor.path) else { return [] }
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+
+        if cursor.inode != 0 && (inode != cursor.inode || fileSize < cursor.offset) {
+            cursor.resetForTruncation()
+        }
+        cursor.inode = inode
+        cursor.mtime = mtime
+
+        guard fileSize > cursor.offset else { return [] }
+        guard let handle = FileHandle(forReadingAtPath: cursor.path) else { return [] }
+        defer { try? handle.close() }
+
+        do {
+            try handle.seek(toOffset: cursor.offset)
+            let chunk = try handle.readToEnd() ?? Data()
+            cursor.offset += UInt64(chunk.count)
+            guard !chunk.isEmpty else { return [] }
+
+            var buffer = Data()
+            if !cursor.trailingFragment.isEmpty {
+                buffer.append(cursor.trailingFragment)
+                cursor.trailingFragment.removeAll(keepingCapacity: true)
+            }
+            buffer.append(chunk)
+
+            var lines: [Data] = []
+            let newline: UInt8 = 0x0A
+            var start = buffer.startIndex
+            while let nlIdx = buffer[start...].firstIndex(of: newline) {
+                if nlIdx > start {
+                    lines.append(buffer.subdata(in: start..<nlIdx))
+                }
+                start = buffer.index(after: nlIdx)
+            }
+            if start < buffer.endIndex {
+                cursor.trailingFragment = buffer.subdata(in: start..<buffer.endIndex)
+            }
+            return lines
+        } catch {
+            return []
+        }
+    }
+
+    /// Parses newly appended lines for Antigravity / Orca `transcript.jsonl`.
+    public static func parseAntigravityLines(_ lines: [Data], cursor: inout FileCursor) -> [TurnRecord] {
+        var out: [TurnRecord] = []
+        let keyIn = Data("\"input_tokens\"".utf8)
+        let keyOut = Data("\"output_tokens\"".utf8)
+
+        for lineData in lines {
+            if lineData.range(of: keyIn) == nil && lineData.range(of: keyOut) == nil {
+                continue
+            }
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            let inTok = int64Val(obj["input_tokens"])
+            let cacheTok = int64Val(obj["cache_read_tokens"])
+            let cacheWrite = int64Val(obj["cache_write_tokens"])
+            let outTok = int64Val(obj["output_tokens"])
+            if inTok == 0 && cacheTok == 0 && outTok == 0 { continue }
+
+            guard let ts = TimestampParser.parse(obj["created_at"] as? String) else { continue }
+            let stepIdx = (obj["step_index"] as? NSNumber)?.intValue ?? 0
+            let model = PricingCatalog.normalizeModelName((obj["model"] as? String) ?? "unknown")
+            var tools: [String] = []
+            if let arr = obj["tool_calls"] as? [[String: Any]] {
+                tools.reserveCapacity(arr.count)
+                for tc in arr {
+                    if let name = tc["name"] as? String, !name.isEmpty {
+                        tools.append(name)
+                    }
+                }
+            }
+            let dedupKey = "agy:\(cursor.conversationId):\(stepIdx)"
+            out.append(TurnRecord(
+                dedupKey: dedupKey,
+                conversationId: cursor.conversationId,
+                stepIndex: stepIdx,
+                timestamp: ts,
+                source: cursor.source,
+                model: model,
+                project: cursor.project,
+                title: cursor.title,
+                inputTokens: inTok,
+                cacheReadTokens: cacheTok,
+                cacheWriteTokens: cacheWrite,
+                outputTokens: outTok,
+                toolNames: tools,
+                contextWindow: nil
+            ))
+        }
+        return out
+    }
+
+    /// Parses newly appended lines for Claude Code `~/.claude/projects/**/*.jsonl`.
+    /// Deduplicates multi-block assistant lines sharing the same `message.id` while merging tool_use calls.
+    public static func parseClaudeLines(_ lines: [Data], cursor: inout FileCursor) -> [TurnRecord] {
+        var touchedIds: [String] = []
+        var touchedSet: Set<String> = []
+
+        for lineData in lines {
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            if let sid = obj["sessionId"] as? String, !sid.isEmpty {
+                cursor.conversationId = sid
+            }
+            if let cwd = obj["cwd"] as? String, !cwd.isEmpty {
+                cursor.project = extractProjectName(from: cwd)
+            }
+            let lineType = obj["type"] as? String ?? ""
+            if lineType == "user" && (cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8))) {
+                if let msg = obj["message"] as? [String: Any] {
+                    if let contentStr = msg["content"] as? String {
+                        let clean = cleanTitle(contentStr)
+                        if !clean.isEmpty { cursor.title = clean }
+                    } else if let blocks = msg["content"] as? [[String: Any]] {
+                        for b in blocks {
+                            if (b["type"] as? String) == "text", let text = b["text"] as? String {
+                                let clean = cleanTitle(text)
+                                if !clean.isEmpty {
+                                    cursor.title = clean
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard let msg = obj["message"] as? [String: Any] else { continue }
+            guard let usage = (msg["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) else {
+                continue
+            }
+            let inTok = int64Val(usage["input_tokens"])
+            let cacheWrite = int64Val(usage["cache_creation_input_tokens"])
+            let cacheRead = int64Val(usage["cache_read_input_tokens"])
+            let outTok = int64Val(usage["output_tokens"])
+            if inTok == 0 && cacheRead == 0 && cacheWrite == 0 && outTok == 0 { continue }
+
+            guard let ts = TimestampParser.parse(obj["timestamp"] as? String) else { continue }
+            let model = PricingCatalog.normalizeModelName((msg["model"] as? String) ?? (obj["requestedModel"] as? String) ?? "claude-unknown")
+            let msgId = (msg["id"] as? String) ?? (obj["uuid"] as? String) ?? "\(ts)-\(cursor.claudeStepCounter)"
+
+            var newTools: [String] = []
+            if let blocks = msg["content"] as? [[String: Any]] {
+                for b in blocks {
+                    if (b["type"] as? String) == "tool_use", let name = b["name"] as? String, !name.isEmpty {
+                        newTools.append(name)
+                    }
+                }
+            }
+
+            if var existing = cursor.claudeMessages[msgId] {
+                existing.inputTokens = max(existing.inputTokens, inTok)
+                existing.cacheReadTokens = max(existing.cacheReadTokens, cacheRead)
+                existing.cacheWriteTokens = max(existing.cacheWriteTokens, cacheWrite)
+                existing.outputTokens = max(existing.outputTokens, outTok)
+                existing.timestamp = max(existing.timestamp, ts)
+                existing.project = cursor.project
+                existing.title = cursor.title
+                if !newTools.isEmpty {
+                    existing.toolNames.append(contentsOf: newTools)
+                }
+                cursor.claudeMessages[msgId] = existing
+            } else {
+                cursor.claudeStepCounter += 1
+                let rec = TurnRecord(
+                    dedupKey: "claude:\(cursor.conversationId):\(msgId)",
+                    conversationId: cursor.conversationId,
+                    stepIndex: cursor.claudeStepCounter,
+                    timestamp: ts,
+                    source: .claudeCode,
+                    model: model,
+                    project: cursor.project,
+                    title: cursor.title,
+                    inputTokens: inTok,
+                    cacheReadTokens: cacheRead,
+                    cacheWriteTokens: cacheWrite,
+                    outputTokens: outTok,
+                    toolNames: newTools,
+                    contextWindow: nil
+                )
+                cursor.claudeMessages[msgId] = rec
+            }
+            if touchedSet.insert(msgId).inserted {
+                touchedIds.append(msgId)
+            }
+        }
+
+        return touchedIds.compactMap { cursor.claudeMessages[$0] }
+    }
+
+    /// Parses newly appended lines for Codex `~/.codex/sessions/**/*.jsonl`.
+    /// Note: OpenAI/Codex `input_tokens` already includes `cached_input_tokens`, so uncached = max(0, input - cached).
+    /// Also deduplicates consecutive identical `total_token_usage` snapshots.
+    public static func parseCodexLines(_ lines: [Data], cursor: inout FileCursor) -> [TurnRecord] {
+        var out: [TurnRecord] = []
+
+        for lineData in lines {
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            let topType = obj["type"] as? String ?? ""
+            let payload = obj["payload"] as? [String: Any] ?? [:]
+
+            if topType == "session_meta" {
+                if let sid = payload["id"] as? String, !sid.isEmpty {
+                    cursor.conversationId = sid
+                }
+                if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+                    cursor.project = extractProjectName(from: cwd)
+                }
+                continue
+            }
+
+            if topType == "turn_context" {
+                if let model = payload["model"] as? String, !model.isEmpty {
+                    cursor.currentModel = PricingCatalog.normalizeModelName(model)
+                }
+                if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+                    cursor.project = extractProjectName(from: cwd)
+                }
+                continue
+            }
+
+            let pType = payload["type"] as? String ?? ""
+
+            // Capture first user message as session title
+            if (topType == "response_item" && pType == "message" && (payload["role"] as? String) == "user")
+                || (topType == "event_msg" && pType == "user_message") {
+                if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
+                    if let msgStr = payload["message"] as? String {
+                        let clean = cleanTitle(msgStr)
+                        if !clean.isEmpty { cursor.title = clean }
+                    } else if let content = payload["content"] as? [[String: Any]] {
+                        for b in content {
+                            if let txt = (b["text"] as? String) ?? (b["input_text"] as? String) {
+                                let clean = cleanTitle(txt)
+                                if !clean.isEmpty {
+                                    cursor.title = clean
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+
+            if topType == "response_item" && (pType == "function_call" || pType == "custom_tool_call") {
+                if let name = payload["name"] as? String, !name.isEmpty {
+                    cursor.codexPendingTools.append(name)
+                }
+                continue
+            }
+
+            if topType == "event_msg" && pType == "token_count" {
+                guard let info = payload["info"] as? [String: Any],
+                      let lastUsage = info["last_token_usage"] as? [String: Any] else {
+                    continue
+                }
+                let totalUsage = info["total_token_usage"] as? [String: Any]
+                if let tot = totalUsage {
+                    let curTotals = CodexTotals(
+                        input: int64Val(tot["input_tokens"]),
+                        cached: int64Val(tot["cached_input_tokens"]),
+                        output: int64Val(tot["output_tokens"])
+                    )
+                    if curTotals == cursor.codexLastTotal {
+                        continue // duplicate snapshot
+                    }
+                    cursor.codexLastTotal = curTotals
+                }
+
+                let rawIn = int64Val(lastUsage["input_tokens"])
+                let cachedIn = int64Val(lastUsage["cached_input_tokens"])
+                let cacheWrite = int64Val(lastUsage["cache_write_input_tokens"])
+                let outTok = int64Val(lastUsage["output_tokens"])
+                if rawIn == 0 && cachedIn == 0 && outTok == 0 { continue }
+
+                let uncachedIn = max(0, rawIn - cachedIn)
+                let ctxWin = int64Val(info["model_context_window"])
+                if ctxWin > 0 { cursor.currentContextWindow = ctxWin }
+
+                guard let ts = TimestampParser.parse(obj["timestamp"] as? String) else { continue }
+                cursor.codexStepCounter += 1
+                let tools = cursor.codexPendingTools
+                cursor.codexPendingTools.removeAll(keepingCapacity: true)
+
+                let rec = TurnRecord(
+                    dedupKey: "codex:\(cursor.conversationId):\(cursor.codexStepCounter)",
+                    conversationId: cursor.conversationId,
+                    stepIndex: cursor.codexStepCounter,
+                    timestamp: ts,
+                    source: .codex,
+                    model: cursor.currentModel == "unknown" ? "codex" : cursor.currentModel,
+                    project: cursor.project,
+                    title: cursor.title.isEmpty ? String(cursor.conversationId.prefix(8)) : cursor.title,
+                    inputTokens: uncachedIn,
+                    cacheReadTokens: cachedIn,
+                    cacheWriteTokens: cacheWrite,
+                    outputTokens: outTok,
+                    toolNames: tools,
+                    contextWindow: cursor.currentContextWindow
+                )
+                out.append(rec)
+            }
+        }
+        return out
+    }
+
+    private static func int64Val(_ any: Any?) -> Int64 {
+        if let n = any as? NSNumber { return n.int64Value }
+        if let i = any as? Int64 { return i }
+        if let i = any as? Int { return Int64(i) }
+        if let s = any as? String, let i = Int64(s) { return i }
+        return 0
+    }
+
+    private static func cleanTitle(_ raw: String) -> String {
+        let trimmed = raw
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("<") else { return "" }
+        if trimmed.count > 64 {
+            return String(trimmed.prefix(64)) + "…"
+        }
+        return trimmed
+    }
+}

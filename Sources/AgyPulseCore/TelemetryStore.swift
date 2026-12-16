@@ -1,0 +1,876 @@
+import CoreServices
+import Foundation
+import SQLite3
+
+public struct TelemetryPaths {
+    public var agyAppRoot: URL
+    public var agyCliRoot: URL
+    public var agyIdeRoot: URL
+    public var orcaSessionsRoot: URL
+    public var claudeProjectsRoot: URL
+    public var codexSessionsRoot: URL
+
+    public static func defaultHome(_ home: URL = FileManager.default.homeDirectoryForCurrentUser) -> TelemetryPaths {
+        TelemetryPaths(
+            agyAppRoot: home.appendingPathComponent(".gemini/antigravity"),
+            agyCliRoot: home.appendingPathComponent(".gemini/antigravity-cli"),
+            agyIdeRoot: home.appendingPathComponent(".gemini/antigravity-ide"),
+            orcaSessionsRoot: home.appendingPathComponent("Library/Application Support/orca/agy-sessions"),
+            claudeProjectsRoot: home.appendingPathComponent(".claude/projects"),
+            codexSessionsRoot: home.appendingPathComponent(".codex/sessions")
+        )
+    }
+
+    public func existingWatchDirectories() -> [String] {
+        let fm = FileManager.default
+        let candidates: [URL] = [
+            agyAppRoot.appendingPathComponent("brain"),
+            agyCliRoot.appendingPathComponent("brain"),
+            agyIdeRoot.appendingPathComponent("brain"),
+            orcaSessionsRoot,
+            claudeProjectsRoot,
+            codexSessionsRoot,
+        ]
+        return candidates.filter { fm.fileExists(atPath: $0.path) }.map { $0.path }
+    }
+}
+
+/// Thread-safe incremental multi-agent telemetry store with macOS FSEvents live watching.
+public final class TelemetryStore {
+    public let paths: TelemetryPaths
+    public let pricing: PricingCatalog
+
+    private let lock = NSLock()
+    private var turnsByKey: [String: TurnRecord] = [:]
+    private var fileCursors: [String: FileCursor] = [:]
+    private var dbMeta: [String: (title: String, project: String)] = [:]
+    private var dbMtimes: [String: TimeInterval] = [:]
+    private var orcaSessionDirCount: Int = 0
+    private var lastScanDurationMs: Int = 0
+
+    // Live watching
+    private var fsStream: FSEventStreamRef?
+    private let watchQueue = DispatchQueue(label: "io.agy-pulse.fsevents", qos: .utility)
+    private var onChangeCallback: (() -> Void)?
+    private var sweepTimer: DispatchSourceTimer?
+
+    public init(paths: TelemetryPaths = .defaultHome(), pricing: PricingCatalog = PricingCatalog()) {
+        self.paths = paths
+        self.pricing = pricing
+    }
+
+    deinit {
+        stopWatching()
+    }
+
+    // MARK: - Incremental Scan
+
+    @discardableResult
+    public func refreshIncremental(minMtime: TimeInterval? = nil) -> Int {
+        let t0 = Date()
+        var newlyDiscoveredFiles: [(path: String, source: AgentSource, cid: String)] = []
+        var dbsToCheck: [URL] = []
+        var orcaDirs = 0
+
+        let fm = FileManager.default
+
+        // 1. Discover Antigravity standard roots
+        for (source, root) in [
+            (AgentSource.agyApp, paths.agyAppRoot),
+            (AgentSource.agyCli, paths.agyCliRoot),
+            (AgentSource.agyIde, paths.agyIdeRoot),
+        ] {
+            let db = root.appendingPathComponent("conversation_summaries.db")
+            if fm.fileExists(atPath: db.path) { dbsToCheck.append(db) }
+            let brain = root.appendingPathComponent("brain")
+            if let children = try? fm.contentsOfDirectory(at: brain, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for convDir in children {
+                    let tpath = convDir.appendingPathComponent(".system_generated/logs/transcript.jsonl").path
+                    if fm.fileExists(atPath: tpath) {
+                        newlyDiscoveredFiles.append((tpath, source, convDir.lastPathComponent))
+                    }
+                }
+            }
+        }
+
+        // 2. Discover Orca isolated agy-sessions
+        if let sessions = try? fm.contentsOfDirectory(at: paths.orcaSessionsRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for sess in sessions {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: sess.path, isDirectory: &isDir), isDir.boolValue else { continue }
+                orcaDirs += 1
+                let db = sess.appendingPathComponent("conversation_summaries.db")
+                if fm.fileExists(atPath: db.path) { dbsToCheck.append(db) }
+                let brain = sess.appendingPathComponent("brain")
+                if let children = try? fm.contentsOfDirectory(at: brain, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                    for convDir in children {
+                        let tpath = convDir.appendingPathComponent(".system_generated/logs/transcript.jsonl").path
+                        if fm.fileExists(atPath: tpath) {
+                            newlyDiscoveredFiles.append((tpath, .agyOrca, convDir.lastPathComponent))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Discover Claude Code JSONL files
+        if fm.fileExists(atPath: paths.claudeProjectsRoot.path),
+           let enumerator = fm.enumerator(at: paths.claudeProjectsRoot, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumerator {
+                if fileURL.pathExtension == "jsonl" {
+                    let cid = fileURL.deletingPathExtension().lastPathComponent
+                    newlyDiscoveredFiles.append((fileURL.path, .claudeCode, cid))
+                }
+            }
+        }
+
+        // 4. Discover Codex JSONL files
+        if fm.fileExists(atPath: paths.codexSessionsRoot.path),
+           let enumerator = fm.enumerator(at: paths.codexSessionsRoot, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumerator {
+                if fileURL.pathExtension == "jsonl" {
+                    let cid = fileURL.deletingPathExtension().lastPathComponent
+                    newlyDiscoveredFiles.append((fileURL.path, .codex, cid))
+                }
+            }
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        self.orcaSessionDirCount = orcaDirs
+
+        // Load SQLite metadata only when DB mtime changed
+        var metaUpdated = false
+        for dbURL in dbsToCheck {
+            let mtime = (try? fm.attributesOfItem(atPath: dbURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if dbMtimes[dbURL.path] != mtime {
+                dbMtimes[dbURL.path] = mtime
+                loadSQLiteMetadataLocked(dbURL: dbURL)
+                metaUpdated = true
+            }
+        }
+
+        var updatedTurns = 0
+        for item in newlyDiscoveredFiles {
+            if let cutoff = minMtime, fileCursors[item.path] == nil {
+                let mtime = (try? fm.attributesOfItem(atPath: item.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                if mtime < cutoff { continue }
+            }
+            var cursor: FileCursor
+            if let existing = fileCursors[item.path] {
+                cursor = existing
+                // Refresh title/project from updated DB metadata for Antigravity conversations
+                if item.source.family == "antigravity", let m = dbMeta[item.cid] {
+                    cursor.title = m.title
+                    cursor.project = m.project
+                }
+            } else {
+                let m = dbMeta[item.cid]
+                let defaultProj = item.source == .claudeCode ? inferClaudeProjectFromPath(item.path) : "(无工作区)"
+                cursor = FileCursor(
+                    path: item.path,
+                    source: item.source,
+                    conversationId: item.cid,
+                    project: m?.project ?? defaultProj,
+                    title: m?.title ?? String(item.cid.prefix(8))
+                )
+            }
+
+            let lines = LogParsers.readAppendedLines(cursor: &cursor)
+            if !lines.isEmpty {
+                let parsed: [TurnRecord]
+                switch item.source {
+                case .agyApp, .agyOrca, .agyCli, .agyIde:
+                    parsed = LogParsers.parseAntigravityLines(lines, cursor: &cursor)
+                case .claudeCode:
+                    parsed = LogParsers.parseClaudeLines(lines, cursor: &cursor)
+                case .codex:
+                    parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
+                }
+                for rec in parsed {
+                    turnsByKey[rec.dedupKey] = rec
+                    updatedTurns += 1
+                }
+            }
+            fileCursors[item.path] = cursor
+        }
+
+        // Backfill project/title into already-parsed AGY turns when SQLite metadata updates
+        if metaUpdated {
+            for (k, var rec) in turnsByKey where rec.source.family == "antigravity" {
+                if let m = dbMeta[rec.conversationId] {
+                    if rec.title != m.title || rec.project != m.project {
+                        rec.title = m.title
+                        rec.project = m.project
+                        turnsByKey[k] = rec
+                    }
+                }
+            }
+        }
+
+        self.lastScanDurationMs = max(1, Int((Date().timeIntervalSince(t0) * 1000.0).rounded()))
+        return updatedTurns
+    }
+
+    private func inferClaudeProjectFromPath(_ path: String) -> String {
+        let dirName = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+        let parts = dirName.split(separator: "-")
+        if let last = parts.last, !last.isEmpty {
+            return String(last)
+        }
+        return "(无工作区)"
+    }
+
+    private func loadSQLiteMetadataLocked(dbURL: URL) {
+        guard let encoded = dbURL.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return
+        }
+        let uri = "file:\(encoded)?mode=ro&immutable=1"
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+              let handle = db else {
+            if let handle = db { sqlite3_close(handle) }
+            return
+        }
+        defer { sqlite3_close(handle) }
+
+        let sql = "SELECT conversation_id, COALESCE(title, ''), COALESCE(workspace_uris, '') FROM conversation_summaries"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let query = stmt else {
+            return
+        }
+        defer { sqlite3_finalize(query) }
+
+        while sqlite3_step(query) == SQLITE_ROW {
+            guard let cidPtr = sqlite3_column_text(query, 0) else { continue }
+            let cid = String(cString: cidPtr)
+            guard !cid.isEmpty else { continue }
+            let title = sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""
+            let ws = sqlite3_column_text(query, 2).map { String(cString: $0) } ?? ""
+            let proj = extractProjectName(from: ws)
+
+            if let prev = dbMeta[cid] {
+                let bestTitle = (!title.isEmpty) ? title : prev.title
+                let bestProj = (prev.project == "(无工作区)" && proj != "(无工作区)") ? proj : prev.project
+                dbMeta[cid] = (bestTitle, bestProj)
+            } else {
+                dbMeta[cid] = (title.isEmpty ? String(cid.prefix(8)) : title, proj)
+            }
+        }
+    }
+
+    // MARK: - Live FSEvents Watching
+
+    public func startWatching(onChange: @escaping () -> Void) {
+        stopWatching()
+        self.onChangeCallback = onChange
+        let dirs = paths.existingWatchDirectories()
+        guard !dirs.isEmpty else { return }
+
+        var ctx = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let cfPaths = dirs as CFArray
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
+        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+            guard let info = info else { return }
+            let store = Unmanaged<TelemetryStore>.fromOpaque(info).takeUnretainedValue()
+            let updated = store.refreshIncremental()
+            if updated > 0 {
+                store.onChangeCallback?()
+            }
+        }
+
+        if let stream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            callback,
+            &ctx,
+            cfPaths,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.8,
+            flags
+        ) {
+            FSEventStreamSetDispatchQueue(stream, watchQueue)
+            FSEventStreamStart(stream)
+            self.fsStream = stream
+        }
+
+        // Light 2-second heartbeat so sliding 1m/5m live pulse decays smoothly even when idle
+        let timer = DispatchSource.makeTimerSource(queue: watchQueue)
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            _ = self.refreshIncremental()
+            self.onChangeCallback?()
+        }
+        timer.resume()
+        self.sweepTimer = timer
+    }
+
+    public func stopWatching() {
+        sweepTimer?.cancel()
+        sweepTimer = nil
+        if let stream = fsStream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            fsStream = nil
+        }
+        onChangeCallback = nil
+    }
+
+    // MARK: - Query & Aggregation
+
+    public func snapshot(
+        range: TimeRange = .today,
+        dateString: String? = nil,
+        sourceFilter: String = "all",
+        now: Date = Date()
+    ) -> DashboardPayload {
+        lock.lock()
+        let allTurns = Array(turnsByKey.values)
+        let tracked = fileCursors.count
+        let orcaDirs = orcaSessionDirCount
+        let scanMs = lastScanDurationMs
+        lock.unlock()
+
+        let cal = Calendar.current
+        let (startTs, endTs, windowLabel, isSingleDay) = resolveWindow(range: range, dateString: dateString, now: now, cal: cal)
+
+        let filtered = allTurns.filter { rec in
+            if !matchesSourceFilter(rec.source, filter: sourceFilter) { return false }
+            if let s = startTs, rec.timestamp < s { return false }
+            if let e = endTs, rec.timestamp >= e { return false }
+            return true
+        }
+
+        var overallAcc = BucketAcc()
+        var bySourceAcc: [String: BucketAcc] = [:]
+        var byModelAcc: [String: BucketAcc] = [:]
+        var byProjectAcc: [String: BucketAcc] = [:]
+        var byDayAcc: [String: BucketAcc] = [:]
+        var byHourAcc: [String: BucketAcc] = [:]
+        for h in 0..<24 {
+            byHourAcc[String(format: "%02d", h)] = BucketAcc()
+        }
+        var toolCounts: [String: Int] = [:]
+        var turnsBySession: [String: [TurnRecord]] = [:]
+
+        let dayFmt = DateFormatter()
+        dayFmt.dateFormat = "yyyy-MM-dd"
+        dayFmt.timeZone = cal.timeZone
+        let hourFmt = DateFormatter()
+        hourFmt.dateFormat = "HH"
+        hourFmt.timeZone = cal.timeZone
+        let fullFmt = DateFormatter()
+        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        fullFmt.timeZone = cal.timeZone
+
+        for rec in filtered {
+            let cost = pricing.estimate(
+                model: rec.model,
+                input: rec.inputTokens,
+                cacheRead: rec.cacheReadTokens,
+                cacheWrite: rec.cacheWriteTokens,
+                output: rec.outputTokens
+            )
+            let d = Date(timeIntervalSince1970: rec.timestamp)
+            let dayKey = dayFmt.string(from: d)
+            let hourKey = hourFmt.string(from: d)
+
+            overallAcc.add(rec, cost: cost)
+            bySourceAcc[rec.source.rawValue, default: BucketAcc()].add(rec, cost: cost)
+            byModelAcc[rec.model, default: BucketAcc()].add(rec, cost: cost)
+            byProjectAcc[rec.project, default: BucketAcc()].add(rec, cost: cost)
+            byDayAcc[dayKey, default: BucketAcc()].add(rec, cost: cost)
+            byHourAcc[hourKey, default: BucketAcc()].add(rec, cost: cost)
+
+            for tn in rec.toolNames {
+                toolCounts[tn, default: 0] += 1
+            }
+            turnsBySession[rec.conversationId, default: []].append(rec)
+        }
+
+        // Compute alerts + session summary rows
+        var allAlerts: [AlertItem] = []
+        var sessionRows: [SessionSummaryRow] = []
+        let nowTs = now.timeIntervalSince1970
+
+        for (cid, rawTurns) in turnsBySession {
+            let sorted = rawTurns.sorted {
+                if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
+                return $0.stepIndex < $1.stepIndex
+            }
+            guard let latest = sorted.last else { continue }
+            let sessAlerts = detectAlertsForSession(turns: sorted, formatter: fullFmt)
+            allAlerts.append(contentsOf: sessAlerts)
+
+            var acc = BucketAcc()
+            var modelCounts: [String: Int] = [:]
+            for t in sorted {
+                let c = pricing.estimate(
+                    model: t.model,
+                    input: t.inputTokens,
+                    cacheRead: t.cacheReadTokens,
+                    cacheWrite: t.cacheWriteTokens,
+                    output: t.outputTokens
+                )
+                acc.add(t, cost: c)
+                modelCounts[t.model, default: 0] += 1
+            }
+            let finalized = acc.finalize()
+            let primaryModel = modelCounts.max(by: { $0.value < $1.value })?.key ?? latest.model
+            let ctxWindow = latest.contextWindow ?? pricing.price(for: primaryModel).contextWindow
+            let isLive = (nowTs - latest.timestamp) <= 120.0
+
+            sessionRows.append(SessionSummaryRow(
+                conversationId: cid,
+                title: latest.title,
+                project: latest.project,
+                source: latest.source.rawValue,
+                model: primaryModel,
+                lastActive: fullFmt.string(from: Date(timeIntervalSince1970: latest.timestamp)),
+                isLive: isLive,
+                reqs: finalized.reqs,
+                input: finalized.input,
+                cacheRead: finalized.cacheRead,
+                cacheWrite: finalized.cacheWrite,
+                output: finalized.output,
+                total: finalized.total,
+                activeContextTokens: latest.totalInputTokens,
+                contextWindow: ctxWindow,
+                cacheHitPct: finalized.cacheHitPct,
+                toolCalls: finalized.toolCalls,
+                estCostUsd: finalized.estCostUsd,
+                alertCount: sessAlerts.count
+            ))
+        }
+
+        sessionRows.sort { $0.lastActive > $1.lastActive }
+        allAlerts.sort {
+            if $0.severity != $1.severity { return $0.severity == "critical" }
+            return $0.timestamp > $1.timestamp
+        }
+
+        // Fill continuous day range for 7d/30d
+        var dayItems: [NamedBucketItem] = []
+        if !isSingleDay, let sTs = startTs {
+            var cur = cal.startOfDay(for: Date(timeIntervalSince1970: sTs))
+            let endDay = cal.startOfDay(for: now)
+            while cur <= endDay {
+                let dk = dayFmt.string(from: cur)
+                dayItems.append(NamedBucketItem(name: dk, stats: (byDayAcc[dk] ?? BucketAcc()).finalize()))
+                guard let next = cal.date(byAdding: .day, value: 1, to: cur) else { break }
+                cur = next
+            }
+        } else {
+            dayItems = byDayAcc.keys.sorted().map { NamedBucketItem(name: $0, stats: byDayAcc[$0]!.finalize()) }
+        }
+
+        let hourItems = (0..<24).map { h -> NamedBucketItem in
+            let k = String(format: "%02d", h)
+            return NamedBucketItem(name: k, stats: (byHourAcc[k] ?? BucketAcc()).finalize())
+        }
+
+        let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
+
+        return DashboardPayload(
+            window: windowLabel,
+            range: range.rawValue,
+            date: dateString,
+            isSingleDay: isSingleDay,
+            sourceFilter: sourceFilter,
+            generatedAt: fullFmt.string(from: now),
+            scanMs: scanMs,
+            trackedFiles: tracked,
+            orcaSessionDirs: orcaDirs,
+            overall: overallAcc.finalize(),
+            livePulse: livePulse,
+            alerts: Array(allAlerts.prefix(30)),
+            bySource: sortNamedBuckets(bySourceAcc),
+            byModel: sortNamedBuckets(byModelAcc),
+            byProject: sortNamedBuckets(byProjectAcc),
+            byDay: dayItems,
+            byHour: hourItems,
+            sessionsList: Array(sessionRows.prefix(150)),
+            topTools: toolCounts.sorted { $0.value > $1.value }.prefix(20).map { ToolCountItem(name: $0.key, count: $0.value) }
+        )
+    }
+
+    public func livePulse(sourceFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
+        lock.lock()
+        let allTurns = Array(turnsByKey.values)
+        lock.unlock()
+        let fullFmt = DateFormatter()
+        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
+    }
+
+    public func sessionDrilldown(conversationId: String) -> SessionDrilldownPayload? {
+        lock.lock()
+        let turns = turnsByKey.values.filter { $0.conversationId == conversationId }
+        lock.unlock()
+
+        let sorted = turns.sorted {
+            if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
+            return $0.stepIndex < $1.stepIndex
+        }
+        guard let latest = sorted.last else { return nil }
+
+        let fullFmt = DateFormatter()
+        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+
+        var acc = BucketAcc()
+        var detailRows: [TurnDetailRow] = []
+        var prevHit: Double? = nil
+
+        for (idx, t) in sorted.enumerated() {
+            let c = pricing.estimate(
+                model: t.model,
+                input: t.inputTokens,
+                cacheRead: t.cacheReadTokens,
+                cacheWrite: t.cacheWriteTokens,
+                output: t.outputTokens
+            )
+            acc.add(t, cost: c)
+
+            let hit = t.cacheHitPct
+            let isCliff: Bool
+            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= 35.0 {
+                isCliff = true
+            } else {
+                isCliff = false
+            }
+            if t.totalInputTokens >= 10_000 {
+                prevHit = hit
+            }
+
+            detailRows.append(TurnDetailRow(
+                turnNumber: idx + 1,
+                stepIndex: t.stepIndex,
+                timestamp: fullFmt.string(from: Date(timeIntervalSince1970: t.timestamp)),
+                model: t.model,
+                input: t.inputTokens,
+                cacheRead: t.cacheReadTokens,
+                cacheWrite: t.cacheWriteTokens,
+                output: t.outputTokens,
+                contextTokens: t.totalInputTokens,
+                cacheHitPct: (hit * 10.0).rounded() / 10.0,
+                estCostUsd: (c.costUsd * 10000.0).rounded() / 10000.0,
+                toolCalls: t.toolNames,
+                cacheCliff: isCliff
+            ))
+        }
+
+        let alerts = detectAlertsForSession(turns: sorted, formatter: fullFmt)
+        let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
+        return SessionDrilldownPayload(
+            conversationId: conversationId,
+            title: latest.title,
+            project: latest.project,
+            source: latest.source.rawValue,
+            model: latest.model,
+            contextWindow: ctxWin,
+            overall: acc.finalize(),
+            alerts: alerts,
+            turns: detailRows
+        )
+    }
+
+    public func exportSessionsCSV(range: TimeRange, dateString: String?, sourceFilter: String) -> String {
+        let snap = snapshot(range: range, dateString: dateString, sourceFilter: sourceFilter)
+        var lines: [String] = []
+        lines.append("last_active,source,project,title,conversation_id,model,reqs,total_tokens,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,active_context_tokens,cache_hit_pct,tool_calls,est_cost_usd,alerts")
+        for s in snap.sessionsList {
+            let row: [String] = [
+                csvEscape(s.lastActive),
+                csvEscape(s.source),
+                csvEscape(s.project),
+                csvEscape(s.title),
+                csvEscape(s.conversationId),
+                csvEscape(s.model),
+                "\(s.reqs)",
+                "\(s.total)",
+                "\(s.input)",
+                "\(s.cacheRead)",
+                "\(s.cacheWrite)",
+                "\(s.output)",
+                "\(s.activeContextTokens)",
+                String(format: "%.1f", s.cacheHitPct),
+                "\(s.toolCalls)",
+                String(format: "%.4f", s.estCostUsd),
+                "\(s.alertCount)",
+            ]
+            lines.append(row.joined(separator: ","))
+        }
+        return "\u{FEFF}" + lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: - Helpers
+
+    private func computeLivePulse(
+        allTurns: [TurnRecord],
+        sourceFilter: String,
+        now: Date,
+        formatter: DateFormatter
+    ) -> LivePulseSnapshot {
+        let nowTs = now.timeIntervalSince1970
+        let win1m = nowTs - 60.0
+        let win5m = nowTs - 300.0
+        let activeCutoff = nowTs - 120.0
+
+        var tok1m: Int64 = 0
+        var reqs1m = 0
+        var tok5m: Int64 = 0
+        var out5m: Int64 = 0
+        var reqs5m = 0
+
+        var activeMap: [String: (latest: TurnRecord, cost: Double)] = [:]
+
+        for rec in allTurns {
+            if !matchesSourceFilter(rec.source, filter: sourceFilter) { continue }
+            if rec.timestamp >= win5m {
+                tok5m += rec.totalTokens
+                out5m += rec.outputTokens
+                reqs5m += 1
+                if rec.timestamp >= win1m {
+                    tok1m += rec.totalTokens
+                    reqs1m += 1
+                }
+            }
+            if rec.timestamp >= activeCutoff {
+                let c = pricing.estimate(
+                    model: rec.model,
+                    input: rec.inputTokens,
+                    cacheRead: rec.cacheReadTokens,
+                    cacheWrite: rec.cacheWriteTokens,
+                    output: rec.outputTokens
+                ).costUsd
+                if let prev = activeMap[rec.conversationId] {
+                    let newer = rec.timestamp >= prev.latest.timestamp ? rec : prev.latest
+                    activeMap[rec.conversationId] = (newer, prev.cost + c)
+                } else {
+                    activeMap[rec.conversationId] = (rec, c)
+                }
+            }
+        }
+
+        let activeList = activeMap.values
+            .sorted { $0.latest.timestamp > $1.latest.timestamp }
+            .prefix(8)
+            .map { entry -> ActiveSessionPulse in
+                let r = entry.latest
+                let ctxWin = r.contextWindow ?? pricing.price(for: r.model).contextWindow
+                return ActiveSessionPulse(
+                    conversationId: r.conversationId,
+                    title: r.title,
+                    project: r.project,
+                    source: r.source.rawValue,
+                    model: r.model,
+                    activeContextTokens: r.totalInputTokens,
+                    contextWindow: ctxWin,
+                    cacheHitPct: (r.cacheHitPct * 10.0).rounded() / 10.0,
+                    lastActiveSecondsAgo: max(0, Int((nowTs - r.timestamp).rounded())),
+                    estCostUsd: (entry.cost * 1000.0).rounded() / 1000.0
+                )
+            }
+
+        return LivePulseSnapshot(
+            tokensPerMin1m: tok1m,
+            tokensPerSec1m: ((Double(tok1m) / 60.0) * 10.0).rounded() / 10.0,
+            tokensPerMin5m: tok5m / 5,
+            tokensPerSec5m: ((Double(tok5m) / 300.0) * 10.0).rounded() / 10.0,
+            outputPerMin5m: out5m / 5,
+            reqs1m: reqs1m,
+            reqs5m: reqs5m,
+            activeSessionsCount: activeMap.count,
+            activeSessions: activeList,
+            updatedAt: formatter.string(from: now)
+        )
+    }
+
+    private func detectAlertsForSession(turns: [TurnRecord], formatter: DateFormatter) -> [AlertItem] {
+        guard let latest = turns.last else { return [] }
+        var alerts: [AlertItem] = []
+
+        // 1. Context Watermark Alert
+        let ctx = latest.totalInputTokens
+        let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
+        let ratio = ctxWin > 0 ? Double(ctx) / Double(ctxWin) : 0.0
+        if ctx >= 250_000 || ratio >= 0.75 {
+            alerts.append(AlertItem(
+                id: "ctx:\(latest.conversationId)",
+                severity: "critical",
+                kind: "context_watermark",
+                conversationId: latest.conversationId,
+                title: latest.title,
+                project: latest.project,
+                source: latest.source.rawValue,
+                message: "高上下文水位 \(formatCompact(ctx))（建议 /compact 或开新会话）",
+                detail: "当前输入上下文占窗口 \(Int((ratio * 100).rounded()))%（模型窗口 \(formatCompact(ctxWin))），易触发延迟飙升或自动压缩。",
+                timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
+            ))
+        } else if ctx >= 150_000 || ratio >= 0.60 {
+            alerts.append(AlertItem(
+                id: "ctx:\(latest.conversationId)",
+                severity: "warning",
+                kind: "context_watermark",
+                conversationId: latest.conversationId,
+                title: latest.title,
+                project: latest.project,
+                source: latest.source.rawValue,
+                message: "上下文水位偏高 \(formatCompact(ctx))",
+                detail: "超过 150K 警戒线（窗口占比 \(Int((ratio * 100).rounded()))%），注意控制大图读取或适时压缩。",
+                timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
+            ))
+        }
+
+        // 2. Cache-Hit Cliff Alert (check last 12 turns for sudden cache invalidation)
+        var prevHit: Double? = nil
+        let recentSlice = turns.suffix(12)
+        for t in recentSlice {
+            let hit = t.cacheHitPct
+            if let ph = prevHit, ph >= 70.0, t.totalInputTokens >= 20_000, (ph - hit) >= 35.0 {
+                alerts.append(AlertItem(
+                    id: "cliff:\(t.conversationId):\(t.stepIndex)",
+                    severity: "warning",
+                    kind: "cache_cliff",
+                    conversationId: t.conversationId,
+                    title: t.title,
+                    project: t.project,
+                    source: t.source.rawValue,
+                    message: "缓存命中率断崖：\(String(format: "%.0f%% → %.0f%%", ph, hit))",
+                    detail: "Step #\(t.stepIndex) 重新输入 \(formatCompact(t.inputTokens))（可能因切换模型、会话超时或读入大图导致 Prompt Cache 失效）。",
+                    timestamp: formatter.string(from: Date(timeIntervalSince1970: t.timestamp))
+                ))
+            }
+            if t.totalInputTokens >= 10_000 {
+                prevHit = hit
+            }
+        }
+
+        return alerts
+    }
+
+    private func matchesSourceFilter(_ src: AgentSource, filter: String) -> Bool {
+        switch filter {
+        case "all", "": return true
+        case "antigravity", "agy": return src.family == "antigravity"
+        case "orca", "agy-orca": return src == .agyOrca
+        case "app", "agy-app": return src == .agyApp
+        case "cli", "agy-cli": return src == .agyCli
+        case "ide", "agy-ide": return src == .agyIde
+        case "claude", "claude-code": return src == .claudeCode
+        case "codex": return src == .codex
+        default: return src.rawValue == filter
+        }
+    }
+
+    private func resolveWindow(
+        range: TimeRange,
+        dateString: String?,
+        now: Date,
+        cal: Calendar
+    ) -> (TimeInterval?, TimeInterval?, String, Bool) {
+        let dayFmt = DateFormatter()
+        dayFmt.dateFormat = "yyyy-MM-dd"
+        dayFmt.timeZone = cal.timeZone
+
+        if let ds = dateString, !ds.isEmpty, let parsedDate = dayFmt.date(from: ds) {
+            let start = cal.startOfDay(for: parsedDate)
+            let end = cal.date(byAdding: .day, value: 1, to: start)!
+            return (start.timeIntervalSince1970, end.timeIntervalSince1970, ds, true)
+        }
+
+        let todayStart = cal.startOfDay(for: now)
+        switch range {
+        case .today:
+            return (todayStart.timeIntervalSince1970, nil, "今天 (\(dayFmt.string(from: todayStart)))", true)
+        case .sevenDays:
+            let start = cal.date(byAdding: .day, value: -6, to: todayStart)!
+            return (start.timeIntervalSince1970, nil, "近 7 天 (\(dayFmt.string(from: start)) ~ \(dayFmt.string(from: todayStart)))", false)
+        case .thirtyDays:
+            let start = cal.date(byAdding: .day, value: -29, to: todayStart)!
+            return (start.timeIntervalSince1970, nil, "近 30 天 (\(dayFmt.string(from: start)) ~ \(dayFmt.string(from: todayStart)))", false)
+        case .all:
+            return (nil, nil, "全部历史", false)
+        }
+    }
+
+    private func sortNamedBuckets(_ map: [String: BucketAcc]) -> [NamedBucketItem] {
+        map.map { NamedBucketItem(name: $0.key, stats: $0.value.finalize()) }
+            .sorted { $0.stats.total > $1.stats.total }
+    }
+
+    private func csvEscape(_ s: String) -> String {
+        if s.contains(",") || s.contains("\"") || s.contains("\n") {
+            return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return s
+    }
+}
+
+private struct BucketAcc {
+    var reqs: Int = 0
+    var input: Int64 = 0
+    var cacheRead: Int64 = 0
+    var cacheWrite: Int64 = 0
+    var output: Int64 = 0
+    var toolCalls: Int = 0
+    var sessions: Set<String> = []
+    var projects: Set<String> = []
+    var sources: Set<String> = []
+    var costUsd: Double = 0
+    var cacheSavedUsd: Double = 0
+
+    mutating func add(_ rec: TurnRecord, cost: CostResult) {
+        reqs += 1
+        input += rec.inputTokens
+        cacheRead += rec.cacheReadTokens
+        cacheWrite += rec.cacheWriteTokens
+        output += rec.outputTokens
+        toolCalls += rec.toolNames.count
+        sessions.insert(rec.conversationId)
+        if rec.project != "(无工作区)" { projects.insert(rec.project) }
+        sources.insert(rec.source.rawValue)
+        costUsd += cost.costUsd
+        cacheSavedUsd += cost.cacheSavedUsd
+    }
+
+    func finalize() -> BucketStats {
+        let totalIn = input + cacheRead + cacheWrite
+        let total = totalIn + output
+        let hitDenom = input + cacheRead
+        let hit = hitDenom > 0 ? (Double(cacheRead) / Double(hitDenom)) * 100.0 : 0.0
+        return BucketStats(
+            reqs: reqs,
+            input: input,
+            cacheRead: cacheRead,
+            cacheWrite: cacheWrite,
+            output: output,
+            total: total,
+            cacheHitPct: (hit * 10.0).rounded() / 10.0,
+            toolCalls: toolCalls,
+            sessions: sessions.count,
+            projects: projects.count,
+            sources: sources.sorted(),
+            avgContext: reqs > 0 ? totalIn / Int64(reqs) : 0,
+            avgOutput: reqs > 0 ? output / Int64(reqs) : 0,
+            estCostUsd: (costUsd * 1000.0).rounded() / 1000.0,
+            estCacheSavedUsd: (cacheSavedUsd * 1000.0).rounded() / 1000.0
+        )
+    }
+}
+
+public func formatCompact(_ n: Int64) -> String {
+    let absN = abs(n)
+    if absN >= 1_000_000_000 { return String(format: "%.2fB", Double(n) / 1e9) }
+    if absN >= 1_000_000 { return String(format: "%.2fM", Double(n) / 1e6) }
+    if absN >= 1_000 { return String(format: "%.1fK", Double(n) / 1e3) }
+    return "\(n)"
+}
