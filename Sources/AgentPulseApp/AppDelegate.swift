@@ -307,15 +307,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         case "output_tps":
             if pulse.outputTokPerSec1m > 0 {
-                btn.title = " \(Int(pulse.outputTokPerSec1m.rounded())) tok/s"
+                btn.title = " \(formatRatePerSec(pulse.outputTokPerSec1m)) out/s"
             } else if pulse.outputTokPerSec5m > 0 {
-                btn.title = " \(Int(pulse.outputTokPerSec5m.rounded())) tok/s"
+                btn.title = " \(formatRatePerSec(pulse.outputTokPerSec5m)) out/s"
             } else {
-                btn.title = " 0 tok/s"
+                btn.title = " 0 out/s"
             }
-        default: // "throughput"
-            if pulse.activeSessionsCount > 0 && pulse.totalTpm1m > 0 {
-                btn.title = " \(formatCompact(pulse.totalTpm1m))/m · \(pulse.activeSessionsCount)"
+        default: // "throughput" — show live tok/s when active, today's total when idle
+            if pulse.activeSessionsCount > 0 && pulse.totalTokPerSec1m > 0 {
+                btn.title = " \(formatRatePerSec(pulse.totalTokPerSec1m)) tok/s · \(pulse.activeSessionsCount)"
+            } else if pulse.activeSessionsCount > 0 && pulse.totalTokPerSec5m > 0 {
+                btn.title = " \(formatRatePerSec(pulse.totalTokPerSec5m)) tok/s · \(pulse.activeSessionsCount)"
             } else {
                 btn.title = " \(formatCompact(snap.overall.total))"
             }

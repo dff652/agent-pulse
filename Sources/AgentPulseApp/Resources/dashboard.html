@@ -183,9 +183,11 @@ td, .mono, code, input { user-select: text; }
   gap: 14px; flex-wrap: wrap;
 }
 .pulse-metrics { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
-.pm-item { display: flex; flex-direction: column; }
+.pm-item { display: flex; flex-direction: column; gap: 1px; }
 .pm-label { font-size: 11px; color: var(--muted); }
-.pm-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pm-val { font-size: 16.5px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.pm-val.live-accent { color: var(--green); }
+.pm-sub { font-size: 10.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 .pulse-active-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .active-chip {
   font-size: 11.5px; padding: 4px 9px; border-radius: 8px;
@@ -454,24 +456,28 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </div>
 
-  <!-- Real-time Pulse Strip (Industry-standard TPM / Effective TPM / Output tok/s / RPM) -->
+  <!-- Real-time Pulse Strip (Prominent tok/s primary + small K/M TPM & RPM reference) -->
   <div class="pulse-banner">
     <div class="pulse-metrics">
-      <div class="pm-item" title="近 1 分钟总吞吐速率（含缓存读）与每分钟请求数">
-        <span class="pm-label">总吞吐负载 (1m)</span>
-        <span class="pm-val" id="pulseTpm">-</span>
+      <div class="pm-item" title="近 1 分钟总吞吐速率（含缓存读），下方保留标准 TPM 与 RPM">
+        <span class="pm-label">实时总吞吐 (1m)</span>
+        <span class="pm-val" id="pulseTps">-</span>
+        <span class="pm-sub" id="pulseTpmSub">-</span>
       </div>
       <div class="pm-item" title="不含 Prompt Cache 复用读，反映真正消耗额度的新增输入 + 输出速率">
-        <span class="pm-label">有效消耗速率 (不含缓存)</span>
-        <span class="pm-val" id="pulseEff">-</span>
+        <span class="pm-label">有效速率 (不含缓存)</span>
+        <span class="pm-val" id="pulseEffTps">-</span>
+        <span class="pm-sub" id="pulseEffSub">-</span>
       </div>
       <div class="pm-item" title="滑动窗口平均输出速率（所有并行会话合计，非单次流式峰值解码速度）">
         <span class="pm-label">实时输出速率 (窗口均)</span>
-        <span class="pm-val" id="pulseOut">-</span>
+        <span class="pm-val" id="pulseOutTps">-</span>
+        <span class="pm-sub" id="pulseOutSub">-</span>
       </div>
       <div class="pm-item">
         <span class="pm-label">活跃会话 (近 2m)</span>
         <span class="pm-val" id="pulseActive">0</span>
+        <span class="pm-sub" id="pulseRpmSub">-</span>
       </div>
     </div>
     <div class="pulse-active-chips" id="activeChips"></div>
@@ -681,10 +687,10 @@ tbody tr:hover { background: var(--surface-soft); }
             <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
           </div>
           <select class="form-select" id="setMenuBarMode">
-            <option value="throughput">智能吞吐（活跃显 TPM，空闲显今日总量）</option>
-            <option value="cost">今日等效费用 ($)</option>
+            <option value="throughput">智能吞吐（活跃显 tok/s，空闲显今日总量）</option>
+            <option value="output_tps">实时输出速率 (out/s)</option>
             <option value="live_tpm">实时 TPM 速率</option>
-            <option value="output_tps">实时输出速率 (tok/s)</option>
+            <option value="cost">今日等效费用 ($)</option>
             <option value="icon_only">仅显示图标</option>
           </select>
         </div>
@@ -1299,15 +1305,44 @@ function renderAll() {
   document.getElementById("scanMeta").textContent =
     `实时监控 · ${d.generated_at.slice(11)} · 增量 ${d.scan_ms}ms`;
 
-  // Live pulse banner (TPM / Effective TPM / Output tok/s / RPM)
-  document.getElementById("pulseTpm").textContent =
-    `${fmtNum(lp.total_tpm_1m)} TPM (${lp.rpm_1m || 0} RPM)`;
-  document.getElementById("pulseEff").textContent =
-    `${fmtNum(lp.effective_tpm_1m)} TPM (5m均 ${fmtNum(lp.effective_tpm_5m)})`;
-  const outTps = (lp.output_tok_per_sec_1m > 0) ? lp.output_tok_per_sec_1m : (lp.output_tok_per_sec_5m || 0);
-  document.getElementById("pulseOut").textContent =
-    `${Math.round(outTps)} out tok/s (${fmtNum(lp.output_tpm_5m)}/m)`;
+  // Live pulse banner (Prominent tok/s + small K/M TPM & RPM subtext)
+  const fmtRate = (v) => {
+    const n = Number(v || 0);
+    const a = Math.abs(n);
+    if (a >= 1e6) return (n / 1e6).toFixed(2) + "M";
+    if (a >= 1e5) return Math.round(n / 1e3) + "K";
+    if (a >= 1e3) return (n / 1e3).toFixed(1) + "K";
+    if (a >= 10) return String(Math.round(n));
+    if (a > 0) return n.toFixed(1);
+    return "0";
+  };
+
+  const tps1m = Number(lp.total_tok_per_sec_1m || 0);
+  const tps5m = Number(lp.total_tok_per_sec_5m || 0);
+  const showTps = tps1m > 0 ? tps1m : tps5m;
+  const tpsEl = document.getElementById("pulseTps");
+  tpsEl.textContent = `${fmtRate(showTps)} tok/s${tps1m <= 0 && tps5m > 0 ? " (5m)" : ""}`;
+  tpsEl.classList.toggle("live-accent", showTps > 0);
+  document.getElementById("pulseTpmSub").textContent =
+    `${fmtNum(tps1m > 0 ? lp.total_tpm_1m : lp.total_tpm_5m)} TPM · ${lp.rpm_1m || 0} RPM`;
+
+  const eff1m = Number(lp.effective_tok_per_sec_1m || 0);
+  const eff5m = Number(lp.effective_tok_per_sec_5m || 0);
+  const showEff = eff1m > 0 ? eff1m : eff5m;
+  document.getElementById("pulseEffTps").textContent = `${fmtRate(showEff)} tok/s`;
+  document.getElementById("pulseEffSub").textContent =
+    `${fmtNum(lp.effective_tpm_1m)} TPM · 5m均 ${fmtNum(lp.effective_tpm_5m)} TPM`;
+
+  const out1m = Number(lp.output_tok_per_sec_1m || 0);
+  const out5m = Number(lp.output_tok_per_sec_5m || 0);
+  const showOut = out1m > 0 ? out1m : out5m;
+  document.getElementById("pulseOutTps").textContent = `${fmtRate(showOut)} tok/s`;
+  document.getElementById("pulseOutSub").textContent =
+    `${fmtNum(out1m > 0 ? lp.output_tpm_1m : lp.output_tpm_5m)} TPM · 5m均 ${fmtRate(out5m)} tok/s`;
+
   document.getElementById("pulseActive").textContent = `${lp.active_sessions_count || 0} 个`;
+  document.getElementById("pulseRpmSub").textContent =
+    `${lp.rpm_1m || 0} RPM · 5m ${lp.reqs_5m || 0} reqs`;
 
   const chips = (lp.active_sessions || []).slice(0, 4);
   document.getElementById("activeChips").innerHTML = chips.length

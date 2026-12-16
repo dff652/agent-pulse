@@ -766,8 +766,12 @@ public final class TelemetryStore {
             }
 
         return LivePulseSnapshot(
+            totalTokPerSec1m: ((Double(tok1m) / 60.0) * 10.0).rounded() / 10.0,
+            totalTokPerSec5m: ((Double(tok5m) / 300.0) * 10.0).rounded() / 10.0,
             totalTpm1m: tok1m,
             totalTpm5m: tok5m / 5,
+            effectiveTokPerSec1m: ((Double(eff1m) / 60.0) * 10.0).rounded() / 10.0,
+            effectiveTokPerSec5m: ((Double(eff5m) / 300.0) * 10.0).rounded() / 10.0,
             effectiveTpm1m: eff1m,
             effectiveTpm5m: eff5m / 5,
             outputTokPerSec1m: ((Double(out1m) / 60.0) * 10.0).rounded() / 10.0,
@@ -998,4 +1002,14 @@ public func formatCompact(_ n: Int64) -> String {
     if absN >= 1_000_000 { return String(format: "%.2fM", Double(n) / 1e6) }
     if absN >= 1_000 { return String(format: "%.1fK", Double(n) / 1e3) }
     return "\(n)"
+}
+
+public func formatRatePerSec(_ v: Double) -> String {
+    let a = abs(v)
+    if a >= 1_000_000 { return String(format: "%.2fM", v / 1e6) }
+    if a >= 100_000 { return String(format: "%.0fK", v / 1e3) }
+    if a >= 1_000 { return String(format: "%.1fK", v / 1e3) }
+    if a >= 10 { return String(format: "%.0f", v) }
+    if a > 0 { return String(format: "%.1f", v) }
+    return "0"
 }

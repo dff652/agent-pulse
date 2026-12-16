@@ -148,13 +148,17 @@ public struct BucketStats: Codable, Equatable {
 }
 
 public struct LivePulseSnapshot: Codable, Equatable {
-    /// Total tokens/min (including prompt cache reads) — standard TPM load metric
+    /// Total throughput rate (including prompt cache reads): tok/s + TPM
+    public var totalTokPerSec1m: Double
+    public var totalTokPerSec5m: Double
     public var totalTpm1m: Int64
     public var totalTpm5m: Int64
-    /// Effective tokens/min (new input + cache write + output, excluding cache reads) — true burn rate
+    /// Effective burn rate (new input + cache write + output, excluding cache reads): tok/s + TPM
+    public var effectiveTokPerSec1m: Double
+    public var effectiveTokPerSec5m: Double
     public var effectiveTpm1m: Int64
     public var effectiveTpm5m: Int64
-    /// Output rate: intuitive output tokens/sec & tokens/min (window average)
+    /// Output rate: window-averaged output tokens/sec & tokens/min
     public var outputTokPerSec1m: Double
     public var outputTokPerSec5m: Double
     public var outputTpm1m: Int64
@@ -169,8 +173,12 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
+        case totalTokPerSec1m = "total_tok_per_sec_1m"
+        case totalTokPerSec5m = "total_tok_per_sec_5m"
         case totalTpm1m = "total_tpm_1m"
         case totalTpm5m = "total_tpm_5m"
+        case effectiveTokPerSec1m = "effective_tok_per_sec_1m"
+        case effectiveTokPerSec5m = "effective_tok_per_sec_5m"
         case effectiveTpm1m = "effective_tpm_1m"
         case effectiveTpm5m = "effective_tpm_5m"
         case outputTokPerSec1m = "output_tok_per_sec_1m"

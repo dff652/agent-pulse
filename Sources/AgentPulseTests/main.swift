@@ -172,10 +172,13 @@ do {
     expect(snap.bySource.count == 2, "2 sources (agy-app + agy-orca)")
     expect(snap.livePulse.rpm1m == 3, "Live pulse 1m RPM == 3 (excludes 2h-old turn)")
     expect(snap.livePulse.totalTpm1m == 433_000, "Total 1m TPM == 433,000, got \(snap.livePulse.totalTpm1m)")
+    expect(abs(snap.livePulse.totalTokPerSec1m - 7216.7) < 0.2, "Total 1m tok/s == 7216.7, got \(snap.livePulse.totalTokPerSec1m)")
     expect(snap.livePulse.effectiveTpm1m == 270_000, "Effective 1m TPM == 270,000 (excl. 163K cache reads), got \(snap.livePulse.effectiveTpm1m)")
+    expect(abs(snap.livePulse.effectiveTokPerSec1m - 4500.0) < 0.1, "Effective 1m tok/s == 4500.0, got \(snap.livePulse.effectiveTokPerSec1m)")
     expect(snap.livePulse.effectiveTpm1m < snap.livePulse.totalTpm1m, "Effective TPM strictly less than total TPM when cache hits > 0")
     expect(snap.livePulse.outputTpm1m == 3_000, "Output 1m TPM == 3,000, got \(snap.livePulse.outputTpm1m)")
     expect(abs(snap.livePulse.outputTokPerSec1m - 50.0) < 0.01, "Output 1m tok/s == 50.0 (3000 / 60), got \(snap.livePulse.outputTokPerSec1m)")
+    expect(formatRatePerSec(17_500) == "17.5K" && formatRatePerSec(873.4) == "873" && formatRatePerSec(3.4) == "3.4", "formatRatePerSec formatting")
     expect(snap.livePulse.activeSessionsCount == 2, "2 active sessions in last 2m")
     expect(snap.overall.estCostUsd > 0 && snap.overall.estCacheSavedUsd > 0, "Cost & cache savings positive")
 

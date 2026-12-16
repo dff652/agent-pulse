@@ -215,35 +215,46 @@ struct PopoverContentView: View {
                 }
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 94, alignment: .topLeading)
             .background(cardBackground)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text("实时速率 (1m)")
+                    Text("实时吞吐 (1m)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
                     Spacer()
                     let outTps = lp.outputTokPerSec1m > 0 ? lp.outputTokPerSec1m : lp.outputTokPerSec5m
-                    Text(outTps > 0 ? "\(Int(outTps.rounded())) out tok/s" : "近15m波形")
+                    Text(outTps > 0 ? "输出 \(formatRatePerSec(outTps))/s" : "近15m波形")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(outTps > 0 ? .green : .secondary)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(formatCompact(lp.totalTpm1m)) TPM")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                let liveTps = lp.totalTokPerSec1m > 0 ? lp.totalTokPerSec1m : lp.totalTokPerSec5m
+                let is1m = lp.totalTokPerSec1m > 0
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(formatRatePerSec(liveTps))
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(lp.totalTpm1m > 0 ? .green : .primary)
-                    Text("· \(lp.rpm1m) RPM")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                        .foregroundColor(liveTps > 0 ? .green : .primary)
+                    Text("tok/s")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(liveTps > 0 ? .green.opacity(0.85) : .secondary)
+                    if !is1m && liveTps > 0 {
+                        Text("(5m)")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(.secondary)
+                    }
                 }
+                Text("\(formatCompact(is1m ? lp.totalTpm1m : lp.totalTpm5m)) TPM · \(lp.rpm1m) RPM")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Sparkline15View(buckets: lp.recentMinutes15)
-                    .frame(height: 22)
+                    .frame(height: 18)
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 94, alignment: .topLeading)
             .background(cardBackground)
         }
     }
@@ -441,6 +452,9 @@ struct PopoverContentView: View {
 
     private var footerBar: some View {
         let activeAlerts = model.snap?.alerts.count ?? 0
+        let hasCrit = model.snap?.alerts.contains { $0.severity == "critical" } ?? false
+        let alertFg: Color = activeAlerts > 0 ? (hasCrit ? .red : Color(red: 0.85, green: 0.38, blue: 0.04)) : .green
+        let alertBg: Color = activeAlerts > 0 ? (hasCrit ? Color.red.opacity(0.14) : Color.orange.opacity(0.18)) : Color.green.opacity(0.12)
         return HStack(spacing: 8) {
             Button(action: onOpenAlerts) {
                 HStack(spacing: 4) {
@@ -449,10 +463,10 @@ struct PopoverContentView: View {
                     Text(activeAlerts > 0 ? "活跃预警 \(activeAlerts)" : "无活跃预警")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundColor(activeAlerts > 0 ? .orange : .green)
+                .foregroundColor(alertFg)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background((activeAlerts > 0 ? Color.orange : Color.green).opacity(0.12))
+                .background(alertBg)
                 .cornerRadius(6)
             }
             .buttonStyle(.plain)

@@ -125,8 +125,9 @@ if subcommand == "live" {
         _ = store.refreshIncremental(minMtime: Date().timeIntervalSince1970 - 960)
         let lp = store.livePulse(sourceFilter: sourceFilter)
         print(
-            "[\(lp.updatedAt)] 1m: \(formatCompact(lp.totalTpm1m)) TPM (有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM) | " +
-            "输出: \(String(format: "%.0f", lp.outputTokPerSec1m)) out tok/s (5m均 \(String(format: "%.0f", lp.outputTokPerSec5m)) tok/s) | Active: \(lp.activeSessionsCount)"
+            "[\(lp.updatedAt)] 实时: \(formatRatePerSec(lp.totalTokPerSec1m)) tok/s (\(formatCompact(lp.totalTpm1m)) TPM · \(lp.rpm1m) RPM) | " +
+            "有效: \(formatRatePerSec(lp.effectiveTokPerSec1m)) tok/s (\(formatCompact(lp.effectiveTpm1m)) TPM) | " +
+            "输出: \(formatRatePerSec(lp.outputTokPerSec1m)) tok/s (\(formatCompact(lp.outputTpm1m)) TPM) | Active: \(lp.activeSessionsCount)"
         )
         for s in lp.activeSessions.prefix(3) {
             print("   • [\(s.source)] \(s.displayLabel) | ctx=\(formatCompact(s.activeContextTokens))/\(formatCompact(s.contextWindow)) | hit=\(String(format: "%.1f%%", s.cacheHitPct)) | \(s.lastActiveSecondsAgo)s ago")
@@ -193,7 +194,7 @@ print(String(
     formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
 ))
 print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))")
-print("实时  : \(formatCompact(lp.totalTpm1m)) TPM（有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 输出 \(Int(lp.outputTokPerSec5m.rounded())) out tok/s | 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
+print("实时  : \(formatRatePerSec(lp.totalTokPerSec1m)) tok/s（\(formatCompact(lp.totalTpm1m)) TPM · 有效 \(formatRatePerSec(lp.effectiveTokPerSec1m)) tok/s / \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 输出 \(formatRatePerSec(lp.outputTokPerSec1m > 0 ? lp.outputTokPerSec1m : lp.outputTokPerSec5m)) tok/s | 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
 
 if !snap.bySource.isEmpty {
     print("\n[按 Agent / 渠道分布]")
