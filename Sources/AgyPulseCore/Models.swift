@@ -138,6 +138,7 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var reqs5m: Int
     public var activeSessionsCount: Int
     public var activeSessions: [ActiveSessionPulse]
+    public var recentMinutes15: [Int64]
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -150,6 +151,7 @@ public struct LivePulseSnapshot: Codable, Equatable {
         case reqs5m = "reqs_5m"
         case activeSessionsCount = "active_sessions_count"
         case activeSessions = "active_sessions"
+        case recentMinutes15 = "recent_minutes_15"
         case updatedAt = "updated_at"
     }
 }

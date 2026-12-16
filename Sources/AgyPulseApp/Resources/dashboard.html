@@ -668,6 +668,7 @@ function openDrilldown(cid) {
   document.getElementById("drTitle").textContent = "加载会话明细…";
   postNative({ action: "getDrilldown", conversationId: cid });
 }
+window.openDrilldown = openDrilldown;
 
 function switchTab(tab) {
   state.tab = tab;

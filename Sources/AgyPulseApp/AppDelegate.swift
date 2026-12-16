@@ -17,7 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var currentRange: TimeRange = .today
     private var currentDate: String? = nil
     private var currentSource: String = "all"
+    private var popoverSource: String = "all"
     private var pendingTabToOpen: String? = nil
+    private var pendingDrilldownCid: String? = nil
 
     private let bgQueue = DispatchQueue(label: "io.agy-pulse.compute", qos: .userInitiated)
     private let encoder: JSONEncoder = {
@@ -77,6 +79,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self?.popover.performClose(nil)
             self?.showMainWindow(selectTab: "alerts")
         }
+        popoverVC.onOpenSession = { [weak self] cid in
+            self?.popover.performClose(nil)
+            self?.showMainWindow(selectTab: "sessions", drilldownCid: cid)
+        }
+        popoverVC.onSelectSource = { [weak self] src in
+            guard let self = self else { return }
+            self.popoverSource = src
+            self.bgQueue.async {
+                self.pushLiveUpdate()
+            }
+        }
         popoverVC.onRefresh = { [weak self] in
             self?.bgQueue.async {
                 _ = self?.store.refreshIncremental()
@@ -89,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         popover.contentViewController = popoverVC
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 340, height: 390)
+        popover.contentSize = NSSize(width: 400, height: 528)
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -156,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
     }
 
-    private func showMainWindow(selectTab: String? = nil) {
+    private func showMainWindow(selectTab: String? = nil, drilldownCid: String? = nil) {
         NSApp.setActivationPolicy(.regular)
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -165,6 +178,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 webView?.evaluateJavaScript("window.switchTab && window.switchTab('\(tab)');")
             } else {
                 pendingTabToOpen = tab
+            }
+        }
+        if let cid = drilldownCid {
+            let escaped = cid.replacingOccurrences(of: "'", with: "\\'")
+            if webLoaded {
+                webView?.evaluateJavaScript("window.openDrilldown && window.openDrilldown('\(escaped)');")
+            } else {
+                pendingDrilldownCid = cid
             }
         }
         bgQueue.async { [weak self] in
@@ -183,6 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             pendingTabToOpen = nil
             webView.evaluateJavaScript("window.switchTab && window.switchTab('\(tab)');")
         }
+        if let cid = pendingDrilldownCid {
+            pendingDrilldownCid = nil
+            let escaped = cid.replacingOccurrences(of: "'", with: "\\'")
+            webView.evaluateJavaScript("window.openDrilldown && window.openDrilldown('\(escaped)');")
+        }
         bgQueue.async { [weak self] in
             self?.pushLiveUpdate()
         }
@@ -191,10 +217,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - Live Push
 
     private func pushLiveUpdate() {
-        let todaySnap = store.snapshot(range: .today, dateString: nil, sourceFilter: "all")
+        let todayAllSnap = store.snapshot(range: .today, dateString: nil, sourceFilter: "all")
+        let popoverSnap: DashboardPayload
+        if popoverSource == "all" {
+            popoverSnap = todayAllSnap
+        } else {
+            popoverSnap = store.snapshot(range: .today, dateString: nil, sourceFilter: popoverSource)
+        }
+
         let viewSnap: DashboardPayload
         if currentRange == .today && currentDate == nil && currentSource == "all" {
-            viewSnap = todaySnap
+            viewSnap = todayAllSnap
         } else {
             viewSnap = store.snapshot(range: currentRange, dateString: currentDate, sourceFilter: currentSource)
         }
@@ -206,10 +239,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             jsonStr = nil
         }
 
+        let selectedPopSrc = popoverSource
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.updateStatusBarTitle(todaySnap)
-            self.popoverVC.update(with: todaySnap)
+            self.updateStatusBarTitle(todayAllSnap)
+            self.popoverVC.update(with: popoverSnap, allSourcesSummary: todayAllSnap.bySource, selectedSource: selectedPopSrc)
             if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
                 self.webView?.evaluateJavaScript("window.__agyReceiveStats && window.__agyReceiveStats(\(jsPayload));")
             }

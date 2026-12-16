@@ -1,277 +1,515 @@
 import AgyPulseCore
 import AppKit
+import SwiftUI
+
+final class PopoverModel: ObservableObject {
+    @Published var snap: DashboardPayload?
+    @Published var allSourcesSummary: [NamedBucketItem] = []
+    @Published var selectedSource: String = "all"
+}
 
 final class PopoverViewController: NSViewController {
     var onOpenDashboard: (() -> Void)?
     var onOpenAlerts: (() -> Void)?
+    var onOpenSession: ((String) -> Void)?
+    var onSelectSource: ((String) -> Void)?
     var onRefresh: (() -> Void)?
     var onQuit: (() -> Void)?
 
-    private let totalLabel = NSTextField(labelWithString: "-")
-    private let subMetricsLabel = NSTextField(labelWithString: "加载中…")
-    private let liveRateLabel = NSTextField(labelWithString: "近 1m: - · 近 5m: -")
-    private let costLabel = NSTextField(labelWithString: "等效 API: -")
-    private let alertButton = NSButton(title: "预警: 0", target: nil, action: nil)
-    private let activeStack = NSStackView()
-    private let updatedLabel = NSTextField(labelWithString: "")
+    private let model = PopoverModel()
+    private var hostingController: NSHostingController<PopoverContentView>?
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 390))
-        root.wantsLayer = true
-        self.view = root
-
-        let outer = NSStackView()
-        outer.orientation = .vertical
-        outer.alignment = .leading
-        outer.spacing = 10
-        outer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(outer)
-
-        NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            outer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            outer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            outer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
-        ])
-
-        // Header row
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.distribution = .fill
-        header.alignment = .centerY
-        header.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleLbl = NSTextField(labelWithString: "AGY Pulse")
-        titleLbl.font = NSFont.systemFont(ofSize: 15, weight: .bold)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let refreshBtn = NSButton(title: "↻", target: self, action: #selector(handleRefresh))
-        refreshBtn.bezelStyle = .rounded
-        refreshBtn.controlSize = .small
-
-        let openBtn = NSButton(title: "主大盘", target: self, action: #selector(handleOpen))
-        openBtn.bezelStyle = .rounded
-        openBtn.controlSize = .small
-        openBtn.keyEquivalent = "\r"
-
-        header.addArrangedSubview(titleLbl)
-        header.addArrangedSubview(spacer)
-        header.addArrangedSubview(refreshBtn)
-        header.addArrangedSubview(openBtn)
-        outer.addArrangedSubview(header)
-        header.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
-
-        // Today KPI Card
-        let kpiBox = makeCardBox()
-        let kpiStack = NSStackView()
-        kpiStack.orientation = .vertical
-        kpiStack.alignment = .leading
-        kpiStack.spacing = 4
-        kpiStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let todayTitle = NSTextField(labelWithString: "今日全渠道吞吐 (AGY + Orca + Claude + Codex)")
-        todayTitle.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        todayTitle.textColor = .secondaryLabelColor
-
-        totalLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .bold)
-        subMetricsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        subMetricsLabel.textColor = .secondaryLabelColor
-
-        costLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        costLabel.textColor = .systemBlue
-
-        kpiStack.addArrangedSubview(todayTitle)
-        kpiStack.addArrangedSubview(totalLabel)
-        kpiStack.addArrangedSubview(subMetricsLabel)
-        kpiStack.addArrangedSubview(costLabel)
-        kpiBox.contentView?.addSubview(kpiStack)
-        if let cv = kpiBox.contentView {
-            NSLayoutConstraint.activate([
-                kpiStack.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
-                kpiStack.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 10),
-                kpiStack.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -10),
-                kpiStack.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
-            ])
-        }
-        outer.addArrangedSubview(kpiBox)
-        kpiBox.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
-
-        // Live pulse + alerts row
-        let liveRow = NSStackView()
-        liveRow.orientation = .horizontal
-        liveRow.alignment = .centerY
-        liveRow.spacing = 8
-
-        liveRateLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-        liveRateLabel.textColor = .systemGreen
-
-        let liveSpacer = NSView()
-        liveSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        alertButton.target = self
-        alertButton.action = #selector(handleAlerts)
-        alertButton.bezelStyle = .rounded
-        alertButton.controlSize = .small
-
-        liveRow.addArrangedSubview(liveRateLabel)
-        liveRow.addArrangedSubview(liveSpacer)
-        liveRow.addArrangedSubview(alertButton)
-        outer.addArrangedSubview(liveRow)
-        liveRow.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
-
-        // Active sessions section
-        let sessHead = NSTextField(labelWithString: "近 2 分钟活跃会话 & 上下文水位")
-        sessHead.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        sessHead.textColor = .secondaryLabelColor
-        outer.addArrangedSubview(sessHead)
-
-        activeStack.orientation = .vertical
-        activeStack.alignment = .leading
-        activeStack.spacing = 6
-        activeStack.translatesAutoresizingMaskIntoConstraints = false
-        outer.addArrangedSubview(activeStack)
-        activeStack.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
-
-        let flexSpacer = NSView()
-        flexSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        outer.addArrangedSubview(flexSpacer)
-
-        // Footer
-        let footer = NSStackView()
-        footer.orientation = .horizontal
-        footer.alignment = .centerY
-
-        updatedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        updatedLabel.textColor = .tertiaryLabelColor
-
-        let footSpacer = NSView()
-        footSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let quitBtn = NSButton(title: "退出", target: self, action: #selector(handleQuit))
-        quitBtn.bezelStyle = .inline
-        quitBtn.isBordered = false
-        quitBtn.font = NSFont.systemFont(ofSize: 11.5)
-        quitBtn.contentTintColor = .secondaryLabelColor
-
-        footer.addArrangedSubview(updatedLabel)
-        footer.addArrangedSubview(footSpacer)
-        footer.addArrangedSubview(quitBtn)
-        outer.addArrangedSubview(footer)
-        footer.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
+        let rootView = PopoverContentView(
+            model: model,
+            onSelectSource: { [weak self] src in
+                self?.model.selectedSource = src
+                self?.onSelectSource?(src)
+            },
+            onOpenDashboard: { [weak self] in self?.onOpenDashboard?() },
+            onOpenAlerts: { [weak self] in self?.onOpenAlerts?() },
+            onOpenSession: { [weak self] cid in self?.onOpenSession?(cid) },
+            onRefresh: { [weak self] in self?.onRefresh?() },
+            onQuit: { [weak self] in self?.onQuit?() }
+        )
+        let host = NSHostingController(rootView: rootView)
+        self.hostingController = host
+        self.addChild(host)
+        host.view.frame = NSRect(x: 0, y: 0, width: 400, height: 528)
+        self.view = host.view
     }
 
-    func update(with snap: DashboardPayload) {
-        let ov = snap.overall
-        let pulse = snap.livePulse
-        totalLabel.stringValue = "\(formatCompact(ov.total))  (\(ov.reqs) reqs)"
-        subMetricsLabel.stringValue = String(
-            format: "缓存命中 %.1f%% · 输出 %@ · 工具 %d 次",
-            ov.cacheHitPct,
-            formatCompact(ov.output),
-            ov.toolCalls
-        )
-        costLabel.stringValue = String(
-            format: "等效 API $%.2f（缓存省 $%.2f）",
-            ov.estCostUsd,
-            ov.estCacheSavedUsd
-        )
-
-        if pulse.reqs5m > 0 {
-            liveRateLabel.stringValue = "⚡ 1m: \(formatCompact(pulse.tokensPerMin1m))/m · 5m: \(formatCompact(pulse.tokensPerMin5m))/m"
-            liveRateLabel.textColor = .systemGreen
-        } else {
-            liveRateLabel.stringValue = "空闲 · 近 5m 无新请求"
-            liveRateLabel.textColor = .secondaryLabelColor
+    func update(with snap: DashboardPayload, allSourcesSummary: [NamedBucketItem], selectedSource: String) {
+        model.snap = snap
+        model.allSourcesSummary = allSourcesSummary
+        if model.selectedSource != selectedSource {
+            model.selectedSource = selectedSource
         }
+    }
+}
 
-        let alertCnt = snap.alerts.count
-        alertButton.title = alertCnt > 0 ? "⚠ 预警 \(alertCnt)" : "✓ 无预警"
-        alertButton.contentTintColor = alertCnt > 0 ? .systemOrange : .secondaryLabelColor
+private struct ChannelOption: Identifiable {
+    let id: String
+    let label: String
+}
 
-        for v in activeStack.arrangedSubviews {
-            activeStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
+private let CHANNEL_OPTIONS: [ChannelOption] = [
+    ChannelOption(id: "all", label: "全渠道"),
+    ChannelOption(id: "agy", label: "AGY"),
+    ChannelOption(id: "orca", label: "Orca"),
+    ChannelOption(id: "app", label: "原生App"),
+    ChannelOption(id: "claude", label: "Claude"),
+    ChannelOption(id: "codex", label: "Codex"),
+]
+
+struct PopoverContentView: View {
+    @ObservedObject var model: PopoverModel
+    let onSelectSource: (String) -> Void
+    let onOpenDashboard: () -> Void
+    let onOpenAlerts: () -> Void
+    let onOpenSession: (String) -> Void
+    let onRefresh: () -> Void
+    let onQuit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerBar
+            channelPicker
+
+            if let snap = model.snap {
+                topDualCards(snap)
+                cacheHealthCard(snap)
+                if model.selectedSource == "all" && !model.allSourcesSummary.isEmpty {
+                    channelShareStrip(items: model.allSourcesSummary, total: snap.overall.total)
+                }
+                sessionsSection(snap)
+            } else {
+                Spacer()
+                HStack {
+                    Spacer()
+                    ProgressView("正在读取本机吞吐…").controlSize(.small)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+            Spacer(minLength: 0)
+            footerBar
         }
+        .padding(14)
+        .frame(width: 400, height: 528)
+    }
 
-        if pulse.activeSessions.isEmpty {
-            let empty = NSTextField(labelWithString: "暂无正在运行的会话（有写入时 1–2 秒内自动显示）")
-            empty.font = NSFont.systemFont(ofSize: 11.5)
-            empty.textColor = .tertiaryLabelColor
-            activeStack.addArrangedSubview(empty)
-        } else {
-            for sess in pulse.activeSessions.prefix(4) {
-                let row = makeActiveSessionRow(sess)
-                activeStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: activeStack.widthAnchor).isActive = true
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(.accentColor)
+            Text("AGY Pulse")
+                .font(.system(size: 15, weight: .bold))
+
+            if let lp = model.snap?.livePulse {
+                let isActive = lp.activeSessionsCount > 0 || lp.reqs1m > 0
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(isActive ? Color.green : Color.secondary.opacity(0.45))
+                        .frame(width: 6, height: 6)
+                    Text(isActive ? "LIVE · \(lp.activeSessionsCount)" : "空闲")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(isActive ? .green : .secondary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background((isActive ? Color.green : Color.secondary).opacity(0.12))
+                .clipShape(Capsule())
+            }
+
+            Spacer()
+
+            Button(action: onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("立即刷新")
+
+            Button("主大盘", action: onOpenDashboard)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+    }
+
+    // MARK: - Channel Segmented Switcher
+
+    private var channelPicker: some View {
+        HStack(spacing: 3) {
+            ForEach(CHANNEL_OPTIONS) { opt in
+                let selected = model.selectedSource == opt.id
+                Button {
+                    onSelectSource(opt.id)
+                } label: {
+                    Text(opt.label)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundColor(selected ? .accentColor : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                        .cornerRadius(6)
+                        .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
+                }
+                .buttonStyle(.plain)
             }
         }
-
-        updatedLabel.stringValue = "更新 \(snap.generatedAt.suffix(8)) · \(snap.trackedFiles) 日志"
+        .padding(3)
+        .background(Color.primary.opacity(0.05))
+        .cornerRadius(8)
     }
 
-    private func makeActiveSessionRow(_ s: ActiveSessionPulse) -> NSView {
-        let container = NSStackView()
-        container.orientation = .vertical
-        container.alignment = .leading
-        container.spacing = 2
+    // MARK: - Dual Top Cards (Throughput + Real-time Pulse Sparkline)
 
-        let top = NSStackView()
-        top.orientation = .horizontal
-        top.alignment = .centerY
+    private func topDualCards(_ snap: DashboardPayload) -> some View {
+        let ov = snap.overall
+        let lp = snap.livePulse
+        return HStack(spacing: 9) {
+            // Left: Today throughput & cost
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("今日吞吐")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(ov.reqs) reqs")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Text(formatCompact(ov.total))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                HStack(spacing: 4) {
+                    Text(String(format: "≈ $%.2f", ov.estCostUsd))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.accentColor)
+                    Text("·")
+                        .foregroundColor(.secondary)
+                    Text("\(ov.toolCalls) tools")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .background(cardBackground)
 
-        let name = NSTextField(labelWithString: "[\(s.source)] \(s.project) · \(s.title)")
-        name.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        name.lineBreakMode = .byTruncatingTail
-        name.maximumNumberOfLines = 1
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let sp = NSView()
-        sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let ctxLbl = NSTextField(labelWithString: "\(formatCompact(s.activeContextTokens)) / \(formatCompact(s.contextWindow))")
-        ctxLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        if s.activeContextTokens >= 250_000 {
-            ctxLbl.textColor = .systemRed
-        } else if s.activeContextTokens >= 150_000 {
-            ctxLbl.textColor = .systemOrange
-        } else {
-            ctxLbl.textColor = .secondaryLabelColor
+            // Right: Real-time throughput + 15m Sparkline
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("实时吞吐")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text(lp.reqs5m > 0 ? "\(String(format: "%.0f", lp.tokensPerSec1m)) tok/s" : "近15m波形")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(lp.reqs1m > 0 ? .green : .secondary)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("\(formatCompact(lp.tokensPerMin1m))/m")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(lp.tokensPerMin1m > 0 ? .green : .primary)
+                    Text("5m \(formatCompact(lp.tokensPerMin5m))/m")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Sparkline15View(buckets: lp.recentMinutes15)
+                    .frame(height: 22)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .background(cardBackground)
         }
-
-        top.addArrangedSubview(name)
-        top.addArrangedSubview(sp)
-        top.addArrangedSubview(ctxLbl)
-
-        let bar = NSProgressIndicator()
-        bar.isIndeterminate = false
-        bar.minValue = 0
-        bar.maxValue = Double(max(1, s.contextWindow))
-        bar.doubleValue = min(Double(s.contextWindow), Double(s.activeContextTokens))
-        bar.controlSize = .small
-        bar.style = .bar
-
-        container.addArrangedSubview(top)
-        container.addArrangedSubview(bar)
-        top.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-        bar.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-        return container
     }
 
-    private func makeCardBox() -> NSBox {
-        let box = NSBox()
-        box.boxType = .custom
-        box.cornerRadius = 10
-        box.borderWidth = 1
-        box.borderColor = .separatorColor
-        box.fillColor = .controlBackgroundColor
-        box.contentViewMargins = NSSize(width: 0, height: 0)
-        return box
+    // MARK: - Cache Health Card
+
+    private func cacheHealthCard(_ snap: DashboardPayload) -> some View {
+        let ov = snap.overall
+        let total = max(1, Double(ov.total))
+        let crFrac = Double(ov.cacheRead) / total
+        let inFrac = Double(ov.input + ov.cacheWrite) / total
+        let outFrac = Double(ov.output) / total
+        let hitColor: Color = ov.cacheHitPct >= 85 ? .green : (ov.cacheHitPct >= 50 ? .orange : .red)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("缓存效率")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Text(String(format: "%.1f%%", ov.cacheHitPct))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(hitColor)
+                Spacer()
+                Text(String(format: "缓存省 $%.2f", ov.estCacheSavedUsd))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.green)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.green.opacity(0.12))
+                    .cornerRadius(5)
+            }
+
+            // 3-segment proportional bar: cache_read (green) | new input (blue) | output (purple)
+            GeometryReader { geo in
+                HStack(spacing: 1.5) {
+                    if ov.total > 0 {
+                        Rectangle()
+                            .fill(Color.green.opacity(0.85))
+                            .frame(width: max(2, geo.size.width * crFrac))
+                        Rectangle()
+                            .fill(Color.blue.opacity(0.85))
+                            .frame(width: max(2, geo.size.width * inFrac))
+                        Rectangle()
+                            .fill(Color.purple.opacity(0.85))
+                            .frame(width: max(2, geo.size.width * outFrac))
+                    } else {
+                        Rectangle().fill(Color.secondary.opacity(0.18))
+                    }
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: 7)
+
+            HStack(spacing: 10) {
+                legendDot(color: .green, label: "缓存读", value: formatCompact(ov.cacheRead))
+                legendDot(color: .blue, label: "新输入", value: formatCompact(ov.input))
+                legendDot(color: .purple, label: "输出", value: formatCompact(ov.output))
+                Spacer()
+            }
+        }
+        .padding(10)
+        .background(cardBackground)
     }
 
-    @objc private func handleOpen() { onOpenDashboard?() }
-    @objc private func handleAlerts() { onOpenAlerts?() }
-    @objc private func handleRefresh() { onRefresh?() }
-    @objc private func handleQuit() { onQuit?() }
+    private func legendDot(color: Color, label: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text("\(label) \(value)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: - Channel Share Strip (All mode)
+
+    private func channelShareStrip(items: [NamedBucketItem], total: Int64) -> some View {
+        let denom = max(1.0, Double(total))
+        return HStack(spacing: 6) {
+            ForEach(items.prefix(4), id: \.name) { item in
+                let pct = Int(((Double(item.stats.total) / denom) * 100.0).rounded())
+                let info = sourceStyle(item.name)
+                Button {
+                    onSelectSource(filterKeyForSource(item.name))
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle().fill(info.color).frame(width: 6, height: 6)
+                        Text("\(info.short) \(pct)%")
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(info.color.opacity(0.10))
+                    .foregroundColor(info.color)
+                    .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .help("点击仅看 \(info.short)（\(formatCompact(item.stats.total))）")
+            }
+            Spacer()
+        }
+    }
+
+    // MARK: - Active & Recent Sessions
+
+    private func sessionsSection(_ snap: DashboardPayload) -> some View {
+        let rows = Array(snap.sessionsList.prefix(4))
+        let hasLive = rows.contains { $0.isLive }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(hasLive ? "活跃 & 最近会话（点击查看逐轮曲线）" : "今日最近会话 & 上下文水位（点击下钻）")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(snap.overall.sessions) 会话")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+
+            if rows.isEmpty {
+                HStack {
+                    Spacer()
+                    Text("该渠道今日暂无会话记录")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .padding(.vertical, 16)
+                    Spacer()
+                }
+                .background(cardBackground)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(rows, id: \.conversationId) { s in
+                        sessionRow(s)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sessionRow(_ s: SessionSummaryRow) -> some View {
+        let style = sourceStyle(s.source)
+        let ratio = s.contextWindow > 0 ? min(1.0, Double(s.activeContextTokens) / Double(s.contextWindow)) : 0.0
+        let ctxColor: Color = s.activeContextTokens >= 250_000 ? .red : (s.activeContextTokens >= 150_000 ? .orange : .accentColor)
+
+        return Button {
+            onOpenSession(s.conversationId)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    if s.isLive {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                    }
+                    Text(style.short)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(style.color.opacity(0.15))
+                        .foregroundColor(style.color)
+                        .cornerRadius(4)
+                    Text("\(s.project) · \(s.title)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(formatCompact(s.activeContextTokens))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(ctxColor)
+                }
+
+                HStack(spacing: 6) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule().fill(ctxColor.opacity(0.85))
+                                .frame(width: max(3, geo.size.width * ratio))
+                        }
+                    }
+                    .frame(height: 4.5)
+
+                    Text(String(format: "命中 %.0f%% · %@", s.cacheHitPct, formatCompact(s.total)))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(cardBackground)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Footer
+
+    private var footerBar: some View {
+        let alertCnt = model.snap?.alerts.count ?? 0
+        return HStack(spacing: 8) {
+            Button(action: onOpenAlerts) {
+                HStack(spacing: 4) {
+                    Image(systemName: alertCnt > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 10.5))
+                    Text(alertCnt > 0 ? "预警 \(alertCnt)" : "无预警")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(alertCnt > 0 ? .orange : .green)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((alertCnt > 0 ? Color.orange : Color.green).opacity(0.12))
+                .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+
+            if let snap = model.snap {
+                Text("更新 \(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Button("退出", action: onQuit)
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: - Helpers
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+    }
+
+    private func sourceStyle(_ raw: String) -> (short: String, color: Color) {
+        switch raw {
+        case "agy-orca": return ("Orca", .purple)
+        case "agy-app": return ("App", .blue)
+        case "agy-cli": return ("CLI", .cyan)
+        case "agy-ide": return ("IDE", .teal)
+        case "claude-code": return ("Claude", .orange)
+        case "codex": return ("Codex", .green)
+        default: return (raw, .secondary)
+        }
+    }
+
+    private func filterKeyForSource(_ raw: String) -> String {
+        switch raw {
+        case "agy-orca": return "orca"
+        case "agy-app": return "app"
+        case "claude-code": return "claude"
+        case "codex": return "codex"
+        default: return "all"
+        }
+    }
+}
+
+private struct Sparkline15View: View {
+    let buckets: [Int64]
+
+    var body: some View {
+        let vals = buckets.isEmpty ? [Int64](repeating: 0, count: 15) : buckets
+        let maxVal = max(1, vals.max() ?? 1)
+        GeometryReader { geo in
+            HStack(alignment: .bottom, spacing: 2.5) {
+                ForEach(0..<vals.count, id: \.self) { idx in
+                    let v = vals[idx]
+                    let frac = v > 0 ? max(0.14, Double(v) / Double(maxVal)) : 0.08
+                    let isRecent = idx >= vals.count - 3
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(v > 0 ? (isRecent ? Color.green : Color.accentColor.opacity(0.65)) : Color.primary.opacity(0.10))
+                        .frame(height: max(2, geo.size.height * frac))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
 }

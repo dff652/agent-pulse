@@ -622,6 +622,7 @@ public final class TelemetryStore {
         let nowTs = now.timeIntervalSince1970
         let win1m = nowTs - 60.0
         let win5m = nowTs - 300.0
+        let win15m = nowTs - 900.0
         let activeCutoff = nowTs - 120.0
 
         var tok1m: Int64 = 0
@@ -629,11 +630,17 @@ public final class TelemetryStore {
         var tok5m: Int64 = 0
         var out5m: Int64 = 0
         var reqs5m = 0
+        var buckets15 = [Int64](repeating: 0, count: 15)
 
         var activeMap: [String: (latest: TurnRecord, cost: Double)] = [:]
 
         for rec in allTurns {
             if !matchesSourceFilter(rec.source, filter: sourceFilter) { continue }
+            if rec.timestamp >= win15m && rec.timestamp <= nowTs + 5.0 {
+                let ageSec = max(0.0, nowTs - rec.timestamp)
+                let minAgo = min(14, Int(ageSec / 60.0))
+                buckets15[14 - minAgo] += rec.totalTokens
+            }
             if rec.timestamp >= win5m {
                 tok5m += rec.totalTokens
                 out5m += rec.outputTokens
@@ -690,6 +697,7 @@ public final class TelemetryStore {
             reqs5m: reqs5m,
             activeSessionsCount: activeMap.count,
             activeSessions: activeList,
+            recentMinutes15: buckets15,
             updatedAt: formatter.string(from: now)
         )
     }
