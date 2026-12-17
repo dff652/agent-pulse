@@ -1,6 +1,6 @@
 # AgentPulse
 
-轻量级原生 macOS 菜单栏 + 桌面大盘与 CLI 工具，用于**实时只读监控本机全渠道 AI Coding Agent 吞吐（TPM / 有效 TPM / out tok/s / RPM）、Prompt Cache 效率、上下文水位与等效 API 成本**。
+轻量级原生 macOS 菜单栏 + 桌面大盘与 CLI 工具，用于**实时只读监控本机全渠道 AI Coding Agent 真实生成速率（`tok/s`）、首字延迟（`TTFT`）、总负载（`TPM / 有效 TPM / RPM`）、Prompt Cache 效率、上下文水位与等效 API 成本**。
 
 > 原名 `AGY Pulse`，自 `v0.3.0` 起更名为 **AgentPulse**（自动迁移旧版 `~/.config/agy-pulse/pricing.json`）。
 
@@ -45,7 +45,7 @@ agent-pulse                                       # 今日全渠道汇总
 agent-pulse -r 7d                                 # 近 7 天汇总（支持 today / 7d / 30d / all）
 agent-pulse --from 2026-12-01 --to 2026-12-16     # 自定义日期区间汇总
 agent-pulse -s orca                               # 按渠道筛选（all / agy / orca / app / claude / codex）
-agent-pulse live                                  # 终端 2 秒实时速率监控（TPM / 有效 TPM / out tok/s / RPM）
+agent-pulse live                                  # 终端 2 秒实时速率监控（真实 tok/s / TTFT / TPM / RPM）
 agent-pulse drilldown <session-id>                # 查看单个会话逐轮上下文与缓存命中曲线
 agent-pulse export-csv report.csv                 # 导出 UTF-8 CSV
 agent-pulse open                                  # 打开 AgentPulse.app 桌面端
@@ -53,3 +53,8 @@ agent-pulse --version                             # 查看版本与仓库信息
 ```
 
 > 说明：Antigravity（原生 App / Orca / CLI / IDE）与 Codex 均解析真实单次请求起止耗时与首字时间戳，计算真实输出速率（`tok/s`）与首字延迟（`TTFT`）；含缓存的总体吞吐量则以 `TPM`（每分钟 Token）独立展示，不混淆两者口径。
+
+## 项目文档
+
+- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.3.1` 版本演进记录
+- [开发日志与踩坑复盘（docs/DEVLOG.md）](docs/DEVLOG.md) — 本次开发完成情况、架构决策、9 项核心踩坑与解决方案记录
