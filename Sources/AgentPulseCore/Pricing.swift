@@ -47,6 +47,7 @@ public final class PricingCatalog {
         ("gemini-4-carbon", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
         ("gemini-4-hydrogen", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 2.50, contextWindow: 1_000_000)),
         ("gemini-4-argon", ModelPrice(inputPerMillion: 2.00, cacheReadPerMillion: 0.20, cacheWritePerMillion: 2.00, outputPerMillion: 12.00, contextWindow: 1_000_000)),
+        ("gemini-3.5-flash-lite", ModelPrice(inputPerMillion: 0.10, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.10, outputPerMillion: 0.40, contextWindow: 1_048_576)),
         ("gemini-3", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
         ("gemini-2.5-pro", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
         ("gemini-2.5-flash", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 2.50, contextWindow: 1_000_000)),
@@ -138,7 +139,7 @@ public final class PricingCatalog {
 
     public static func normalizeModelName(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["google/models/", "models/", "anthropic/", "openai/"] {
+        for prefix in ["google/models/", "models/", "google-ai-ultra/", "google-ai-pro/", "google/", "anthropic/", "openai/"] {
             if s.hasPrefix(prefix) {
                 s = String(s.dropFirst(prefix.count))
             }

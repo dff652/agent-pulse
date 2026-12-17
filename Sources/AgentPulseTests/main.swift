@@ -315,5 +315,190 @@ do {
     expect(singleSnap.isSingleDay && singleSnap.overall.reqs == 4, "Single-day custom range sets isSingleDay=true")
 }
 
+// 6. Test Pi parser (CLI + Orca worker preamble + saved-history preamble + zero-token error skip + durationMs + models-store.json + TelemetryStore e2e)
+do {
+    let lines = [
+        #"{"type":"session","version":3,"id":"pi-sess-1","timestamp":"2026-12-16T15:51:32.609Z","cwd":"/Users/test/orca/workspaces/ie-platform/race-v097-pi"}"#,
+        #"{"type":"model_change","id":"m1","timestamp":"2026-12-16T15:51:32.700Z","provider":"google-ai-ultra","modelId":"gemini-4-carbon"}"#,
+        #"{"type":"message","id":"u1","timestamp":"2026-12-16T15:51:33.000Z","message":{"role":"user","content":[{"type":"text","text":"You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nYour task ID is: task_123\n\n---\n\n=== TASK ===\n\n# 任务：跨智能体深度评审与验证\n详细内容..."}]}}"#,
+        #"{"type":"message","id":"e1","timestamp":"2026-12-16T15:51:35.000Z","message":{"role":"assistant","provider":"google-ai-ultra","model":"google-ai-ultra/gemini-4-carbon","stopReason":"error","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"durationMs":1200,"content":[]}}"#,
+        #"{"type":"message","id":"a1","timestamp":"2026-12-16T15:51:45.000Z","message":{"role":"assistant","provider":"google-ai-ultra","model":"google-ai-ultra/gemini-4-carbon","stopReason":"toolUse","usage":{"input":2920,"output":500,"cacheRead":3000,"cacheWrite":0,"reasoning":200,"totalTokens":6420},"durationMs":5000,"content":[{"type":"thinking","thinking":"..."},{"type":"toolCall","id":"c1","name":"bash"},{"type":"toolCall","id":"c2","name":"read"}]}}"#,
+    ].map { Data($0.utf8) }
+
+    var cursor = FileCursor(path: "/tmp/2026-12-16_other.jsonl", source: .pi, conversationId: "other-id", project: "(无工作区)", title: "other-id")
+    let recs = LogParsers.parsePiLines(lines, cursor: &cursor, modelContextWindows: ["gemini-4-carbon": 1_048_576])
+    expect(recs.count == 1, "Pi parser skips 0-token error turn and returns 1 record, got \(recs.count)")
+    expect(recs.first?.conversationId == "pi-sess-1", "Pi session id parsed from header")
+    expect(recs.first?.source == .piOrca && recs.first?.source.host == .orca, "Pi Orca worker session attributed to .piOrca")
+    expect(recs.first?.project == "race-v097-pi", "Pi project parsed from session cwd")
+    expect(recs.first?.title == "任务：跨智能体深度评审与验证", "Pi Orca worker preamble stripped cleanly, got '\(recs.first?.title ?? "")'")
+    expect(recs.first?.model == "gemini-4-carbon", "Pi google-ai-ultra/ prefix normalized, got '\(recs.first?.model ?? "")'")
+    expect(recs.first?.inputTokens == 2920 && recs.first?.cacheReadTokens == 3000 && recs.first?.outputTokens == 500, "Pi token counts exact (reasoning inside output)")
+    expect(recs.first?.toolNames == ["bash", "read"], "Pi toolCall names extracted")
+    expect(recs.first?.contextWindow == 1_048_576, "Pi contextWindow loaded from models-store map")
+    expect(abs((recs.first?.durationSec ?? 0) - 5.0) < 0.01, "Pi durationMs converted to 5.0s")
+    expect(abs((recs.first?.outputTokPerSec ?? 0) - 100.0) < 0.5, "Pi output speed == 100.0 tok/s")
+
+    // Saved chat history preamble extraction + session_info title override
+    let histLines = [
+        #"{"type":"session","version":3,"id":"pi-sess-2","cwd":"/Users/test/homelab-ops"}"#,
+        #"{"type":"message","id":"u2","timestamp":"2026-12-16T16:00:00Z","message":{"role":"user","content":[{"type":"text","text":"The saved chat history below provides context for the new user message.\n...\nUse the current user message for instructions.\n如何登录？这是最新版本？"}]}}"#,
+        #"{"type":"message","id":"a2","timestamp":"2026-12-16T16:00:10Z","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":1000,"output":200,"cacheRead":9000,"cacheWrite":0,"totalTokens":10200},"durationMs":4000,"content":[]}}"#,
+    ].map { Data($0.utf8) }
+    var cursor2 = FileCursor(path: "/tmp/p2.jsonl", source: .pi, conversationId: "p2", project: "(无工作区)", title: "p2")
+    let recs2 = LogParsers.parsePiLines(histLines, cursor: &cursor2)
+    expect(recs2.first?.title == "如何登录？这是最新版本？", "Pi saved-history preamble stripped, got '\(recs2.first?.title ?? "")'")
+
+    // End-to-end TelemetryStore discovery, models-store.json loading, sourceFilter="pi", and FSEvents watch dirs
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let piAgent = tmp.appendingPathComponent(".pi/agent")
+    let piSessDir = piAgent.appendingPathComponent("sessions/--Users-test-demo--")
+    try FileManager.default.createDirectory(at: piSessDir, withIntermediateDirectories: true)
+
+    let modelsStoreJSON = #"{"google-ai-ultra":{"models":[{"id":"gemini-4-hydrogen","contextWindow":1048576}]}}"#
+    try modelsStoreJSON.write(to: piAgent.appendingPathComponent("models-store.json"), atomically: true, encoding: .utf8)
+
+    let now = Calendar.current.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
+    let iso = ISO8601DateFormatter()
+    let tNow = iso.string(from: now.addingTimeInterval(-15))
+    let piLog = [
+        #"{"type":"session","version":3,"id":"01a27-pi-e2e","timestamp":"\#(tNow)","cwd":"/Users/test/demo-pi"}"#,
+        #"{"type":"message","id":"u0","timestamp":"\#(tNow)","message":{"role":"user","content":[{"type":"text","text":"排查测试"}]}}"#,
+        #"{"type":"message","id":"a0","timestamp":"\#(tNow)","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-hydrogen","usage":{"input":10000,"cacheRead":90000,"cacheWrite":0,"output":600,"totalTokens":100600},"durationMs":6000,"content":[{"type":"toolCall","name":"bash"}]}}"#,
+    ].joined(separator: "\n") + "\n"
+    try piLog.write(to: piSessDir.appendingPathComponent("2026-12-16T06-00-00-000Z_01a27-pi-e2e.jsonl"), atomically: true, encoding: .utf8)
+
+    let paths = TelemetryPaths.defaultHome(tmp)
+    expect(paths.existingWatchDirectories().contains(piAgent.appendingPathComponent("sessions").path), "Watch directories include ~/.pi/agent/sessions")
+
+    let store = TelemetryStore(
+        paths: paths,
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    let parsedCount = store.refreshIncremental()
+    expect(parsedCount == 1, "Store parses 1 Pi turn, got \(parsedCount)")
+
+    let piSnap = store.snapshot(range: .today, sourceFilter: "pi", now: now)
+    expect(piSnap.overall.reqs == 1 && piSnap.overall.total == 100_600, "Pi snapshot reqs=1 total=100600")
+    expect(abs(piSnap.overall.cacheHitPct - 90.0) < 0.1, "Pi cache hit == 90.0%")
+    expect(abs(piSnap.overall.avgOutputTokPerSec - 100.0) < 0.2, "Pi avg speed == 100.0 tok/s")
+    expect(piSnap.bySource.first?.name == "pi", "bySource reports 'pi'")
+    expect(piSnap.sessionsList.first?.contextWindow == 1_048_576, "Pi session uses contextWindow from models-store.json")
+    expect(piSnap.overall.estCostUsd > 0 && piSnap.overall.estCacheSavedUsd > 0, "Pi subscription estimates equivalent API cost & cache savings")
+
+    let otherSnap = store.snapshot(range: .today, sourceFilter: "codex", now: now)
+    expect(otherSnap.overall.reqs == 0, "sourceFilter=codex excludes Pi turns")
+}
+
+// 7. Test Agent × Host dual-dimension attribution & orthogonal filtering across AGY, Codex, Claude, and Pi
+do {
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let now = Calendar.current.date(bySettingHour: 14, minute: 0, second: 0, of: Date())!
+    let iso = ISO8601DateFormatter()
+    let tNow = iso.string(from: now.addingTimeInterval(-30))
+
+    // AGY native + AGY Orca
+    let agyAppDir = tmp.appendingPathComponent(".gemini/antigravity/brain/agy-n/.system_generated/logs")
+    let agyOrcaDir = tmp.appendingPathComponent("Library/Application Support/orca/agy-sessions/h1/brain/agy-o/.system_generated/logs")
+    try FileManager.default.createDirectory(at: agyAppDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: agyOrcaDir, withIntermediateDirectories: true)
+    try (#"{"step_index":1,"created_at":"\#(tNow)","model":"gemini-4-neon","input_tokens":1000,"cache_read_tokens":4000,"output_tokens":200}"# + "\n")
+        .write(to: agyAppDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+    try (#"{"step_index":1,"created_at":"\#(tNow)","model":"gemini-4-neon","input_tokens":2000,"cache_read_tokens":8000,"output_tokens":300}"# + "\n")
+        .write(to: agyOrcaDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+    // Codex native (Codex Desktop) + Codex Orca (originator=orca_desktop)
+    let codexDir = tmp.appendingPathComponent(".codex/sessions/2026/12/17")
+    try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+    let codexNativeLog = [
+        #"{"type":"session_meta","payload":{"id":"cx-native","cwd":"/Users/test/orca/workspaces/repo/wt","originator":"Codex Desktop"}}"#,
+        #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"type":"event_msg","timestamp":"\#(tNow)","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":100},"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":100}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    let codexOrcaLog = [
+        #"{"type":"session_meta","payload":{"id":"cx-orca","cwd":"/Users/test/repo","originator":"orca_desktop"}}"#,
+        #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"type":"event_msg","timestamp":"\#(tNow)","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":6000,"cached_input_tokens":5000,"output_tokens":200},"total_token_usage":{"input_tokens":6000,"cached_input_tokens":5000,"output_tokens":200}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    try codexNativeLog.write(to: codexDir.appendingPathComponent("cx-native.jsonl"), atomically: true, encoding: .utf8)
+    try codexOrcaLog.write(to: codexDir.appendingPathComponent("cx-orca.jsonl"), atomically: true, encoding: .utf8)
+
+    // Claude native + Claude Orca (via /orca/workspaces/)
+    let claudeNativeDir = tmp.appendingPathComponent(".claude/projects/-Users-test-repo")
+    let claudeOrcaDir = tmp.appendingPathComponent(".claude/projects/-Users-test-orca-workspaces-repo-w1")
+    try FileManager.default.createDirectory(at: claudeNativeDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: claudeOrcaDir, withIntermediateDirectories: true)
+    try (#"{"type":"assistant","sessionId":"cl-native","cwd":"/Users/test/repo","timestamp":"\#(tNow)","message":{"id":"m1","model":"claude-sonnet-5","usage":{"input_tokens":1000,"cache_read_input_tokens":2000,"output_tokens":100}}}"# + "\n")
+        .write(to: claudeNativeDir.appendingPathComponent("cl-native.jsonl"), atomically: true, encoding: .utf8)
+    try (#"{"type":"assistant","sessionId":"cl-orca","cwd":"/Users/test/orca/workspaces/repo/w1","timestamp":"\#(tNow)","message":{"id":"m2","model":"claude-sonnet-5","usage":{"input_tokens":1500,"cache_read_input_tokens":3000,"output_tokens":150}}}"# + "\n")
+        .write(to: claudeOrcaDir.appendingPathComponent("cl-orca.jsonl"), atomically: true, encoding: .utf8)
+
+    // Pi CLI + Pi Orca (attributed via Orca agent-session-domain.db even with non-orca cwd)
+    let piDir = tmp.appendingPathComponent(".pi/agent/sessions/--Users-test-repo--")
+    try FileManager.default.createDirectory(at: piDir, withIntermediateDirectories: true)
+    let piNativeFile = piDir.appendingPathComponent("2026-12-17T06-00-00Z_pi-native.jsonl")
+    let piOrcaFile = piDir.appendingPathComponent("2026-12-17T06-01-00Z_pi-orca.jsonl")
+    try [
+        #"{"type":"session","version":3,"id":"pi-native","cwd":"/Users/test/repo"}"#,
+        #"{"type":"message","id":"a1","timestamp":"\#(tNow)","message":{"role":"assistant","model":"gemini-4-carbon","usage":{"input":1000,"cacheRead":2000,"cacheWrite":0,"output":100,"totalTokens":3100},"durationMs":2000}}"#,
+    ].joined(separator: "\n").appending("\n").write(to: piNativeFile, atomically: true, encoding: .utf8)
+    try [
+        #"{"type":"session","version":3,"id":"pi-orca","cwd":"/Users/test/repo"}"#,
+        #"{"type":"message","id":"a2","timestamp":"\#(tNow)","message":{"role":"assistant","model":"gemini-4-carbon","usage":{"input":2000,"cacheRead":4000,"cacheWrite":0,"output":200,"totalTokens":6200},"durationMs":2000}}"#,
+    ].joined(separator: "\n").appending("\n").write(to: piOrcaFile, atomically: true, encoding: .utf8)
+
+    // Seed read-only Orca agent-session-domain.db linking piOrcaFile
+    let orcaRoot = tmp.appendingPathComponent("Library/Application Support/orca")
+    try FileManager.default.createDirectory(at: orcaRoot, withIntermediateDirectories: true)
+    let orcaDbPath = orcaRoot.appendingPathComponent("agent-session-domain.db").path
+    var orcaDb: OpaquePointer?
+    if sqlite3_open(orcaDbPath, &orcaDb) == SQLITE_OK, let h = orcaDb {
+        sqlite3_exec(h, "CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT);", nil, nil, nil)
+        let recJson = #"{"provider":"pi","providerHandleChain":[{"handle":{"nativeId":"\#(piOrcaFile.path)"}}]}"#
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(h, "INSERT INTO agent_session_records VALUES (?, ?);", -1, &stmt, nil) == SQLITE_OK, let st = stmt {
+            sqlite3_bind_text(st, 1, "orca-pi-1", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            sqlite3_bind_text(st, 2, recJson, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            sqlite3_step(st)
+            sqlite3_finalize(st)
+        }
+        sqlite3_close(h)
+    }
+
+    let store = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmp),
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    _ = store.refreshIncremental()
+
+    let allSnap = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", now: now)
+    expect(allSnap.overall.reqs == 8, "All 8 turns (4 native + 4 orca) parsed, got \(allSnap.overall.reqs)")
+    expect(allSnap.byHost.count == 2, "byHost splits into native + orca, got \(allSnap.byHost.count)")
+
+    let allOrca = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now)
+    expect(allOrca.overall.reqs == 4, "hostFilter=orca captures ALL 4 Orca agents (AGY+Codex+Claude+Pi), got \(allOrca.overall.reqs)")
+    let orcaSources = Set(allOrca.bySource.map { $0.name })
+    expect(orcaSources == Set(["agy-orca", "codex-orca", "claude-orca", "pi-orca"]), "Orca sources exact: \(orcaSources)")
+
+    let allNative = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "native", now: now)
+    expect(allNative.overall.reqs == 4, "hostFilter=native captures ALL 4 native agents, got \(allNative.overall.reqs)")
+    let nativeSources = Set(allNative.bySource.map { $0.name })
+    expect(nativeSources == Set(["agy-app", "codex", "claude-code", "pi"]), "Native sources exact (originator overrides worktree cwd): \(nativeSources)")
+
+    // Orthogonal intersections
+    expect(store.snapshot(range: .today, sourceFilter: "codex", hostFilter: "all", now: now).overall.reqs == 2, "codex × all == 2")
+    expect(store.snapshot(range: .today, sourceFilter: "codex", hostFilter: "orca", now: now).overall.reqs == 1, "codex × orca == 1")
+    expect(store.snapshot(range: .today, sourceFilter: "codex", hostFilter: "native", now: now).overall.reqs == 1, "codex × native == 1")
+    expect(store.snapshot(range: .today, sourceFilter: "pi", hostFilter: "orca", now: now).overall.reqs == 1, "pi × orca == 1 (attributed via Orca domain DB)")
+    expect(store.snapshot(range: .today, sourceFilter: "pi", hostFilter: "native", now: now).overall.reqs == 1, "pi × native == 1")
+    expect(store.snapshot(range: .today, sourceFilter: "agy", hostFilter: "native", now: now).overall.reqs == 1, "agy × native == 1")
+    expect(store.snapshot(range: .today, sourceFilter: "orca", hostFilter: "all", now: now).overall.reqs == 4, "legacy -s orca returns all 4 Orca agents")
+}
+
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

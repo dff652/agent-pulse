@@ -1,6 +1,6 @@
-# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.3.1）
+# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.4.0）
 
-本文档记录 **AgentPulse** 从零立项到 `v0.3.1` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
+本文档记录 **AgentPulse** 从零立项到 `v0.4.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
 
 ---
 
@@ -18,10 +18,10 @@
 | 核心遥测引擎 (`AgentPulseCore`) | `Sources/AgentPulseCore/` | 已完成（只读增量扫描 + Protobuf/SQLite 解析 + 设置/定价持久化） |
 | 原生菜单栏 + 桌面端 (`AgentPulseApp`) | `Sources/AgentPulseApp/` → `/Applications/AgentPulse.app` | 已完成（SwiftUI Popover + WKWebView 大盘 + `SMAppService` 自启） |
 | 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `export-csv` / `open`） |
-| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **72 passed, 0 failed** |
+| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **106 passed, 0 failed** |
 | 构建与安装脚本 | `scripts/build-app.sh`、`scripts/install.sh` | 已完成（含 CoreGraphics 动态生成 `.icns` 图标与旧版清理） |
 | GitHub Actions CI | `.github/workflows/ci.yml` | 已通过（`macos-15` 全量 JS 校验 + 单测 + Release 编译，约 56s） |
-| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | 已推送 `v0.3.0`、`v0.3.1` |
+| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0`、`v0.3.1` → 当前 `v0.4.0` |
 
 ---
 
@@ -35,6 +35,7 @@
 | `v0.2.0` | `0551de6` | 修复菜单栏弹窗上下裁切；上线自定义日期区间浮层（快捷预设 + 起止日期自动互换）；补充版本与 GitHub 入口 |
 | `v0.3.0` | `6bbb474` | 正式更名为 **AgentPulse**；拆分活跃预警与历史预警并支持静音；新增图形化设置页（`SMAppService` 开机自启、状态栏显示模式、阈值与单价编辑器）和 CI |
 | `v0.3.1` | `8ce235f`、`aa570b4` | 接入 Antigravity/Orca `conversations/*.db` 纳秒级耗时 Protobuf 解码与 Codex/Claude 计时；全局切换真实模型生成速率 `tok/s` 与首字延迟 `TTFT`，小号字保留 `TPM/RPM` |
+| `v0.4.0` | 本次提交 | 接入 **Pi**（`~/.pi/agent/sessions` + `models-store.json` + 原生 `durationMs`）；重构为 **Agent × 宿主（原生端 / Orca）双维度正交筛选**，实现 AGY/Claude/Codex/Pi 四家 Orca 只读归因与全端统一 Badge 命名 |
 
 ### 2.2 架构概览
 
@@ -42,16 +43,18 @@
 本地只读数据源
   ├── ~/.gemini/antigravity{,-cli,-ide}/{brain,conversations,conversation_summaries.db}
   ├── ~/Library/Application Support/orca/agy-sessions/*/{brain,conversations,conversation_summaries.db}
-  ├── ~/.claude/projects/**/*.jsonl
-  └── ~/.codex/sessions/**/*.jsonl
+  ├── ~/Library/Application Support/orca/agent-session-domain.db (只读 Orca Pi 归因索引)
+  ├── ~/.claude/projects/**/*.jsonl (原生 Claude Code / Orca Claude)
+  ├── ~/.codex/sessions/**/*.jsonl (originator 区分原生 Codex / Orca Codex)
+  └── ~/.pi/agent/{sessions/**/*.jsonl, models-store.json} (原生 Pi / Orca Pi)
             │
-            ▼ (FSEvents + 文件字节偏移尾追 + SQLite idx 增量读取)
+            ▼ (FSEvents + 文件字节偏移尾追 + SQLite 增量只读 + Agent×Host 双维归因)
    AgentPulseCore (TelemetryStore + LogParsers + PricingCatalog + SettingsStore)
             ├──► AgentPulseApp
             │      ├── NSStatusItem (可配置实时 tok/s / TPM / 费用 / 仅图标)
-            │      ├── PopoverViewController (SwiftUI 416×576 实时卡片 + 15m 脉冲)
-            │      └── WKWebView Dashboard (dashboard.html 交互大盘 + 下钻 + 设置页)
-            └──► agent-pulse CLI (终端汇总 / 2s 实时监控 / 下钻 / CSV 导出)
+            │      ├── PopoverViewController (SwiftUI 416×604 Agent×入口双维切换 + 15m 脉冲)
+            │      └── WKWebView Dashboard (dashboard.html 双维筛选 + 下钻 + 设置页)
+            └──► agent-pulse CLI (终端汇总 -s/-H / 2s 实时监控 / 下钻 / CSV 导出)
 ```
 
 ---
@@ -112,13 +115,26 @@
 - **现象**：使用 `swift-tools-version: 6.0` 编译 C 级 `FSEvents` 回调与 `sqlite3` 指针易触发大量 `Sendable` / 并发隔离报错。
 - **方案**：在 `Package.swift` 中使用 `// swift-tools-version: 5.10`，配合内部 `NSLock` 显式保护共享状态，在本地 Swift 6.4.2 与 GitHub Actions `macos-15` 环境均实现零业务警告编译。
 
+### 坑 10：渠道栏父子混排与裸名歧义（`AGY` / `App` / `Orca` 概念重叠）
+- **现象**：接入 Pi 后渠道栏同时出现 `AGY`、`Orca`、`App`、`Claude`、`Codex`、`Pi`，其中 `AGY` 是父级而 `App` / `Orca` 仅是 AGY 的子集；且 Orca 实际同时调度 AGY、Codex、Claude 和 Pi，裸写 `Orca` 或 `App` 造成严重语义混淆。
+- **根因**：把「Agent 引擎（谁在干活）」与「启动宿主（从哪启动）」两个正交维度压扁成了一排平铺按钮。
+- **方案**：重构为 **Agent × 宿主（Host）双维度正交模型**——一级筛选收口为互斥 5 项（`全部` / `AGY` / `Claude` / `Codex` / `Pi`），二级筛选独立控制入口（`全入口` / `原生端` / `Orca`）；全端 Badge 统一显式带前缀（`AGY App` / `AGY Orca` / `Codex Orca` / `Pi Orca` / `Claude Orca` 等）。对于 Codex，优先信任 `session_meta.originator`（`orca_desktop` vs `Codex Desktop`），避免独立客户端打开 Orca worktree 目录时被误判为 Orca 会话。
+
+### 坑 11：macOS `/var` 符号链接导致 Orca 数据库路径匹配失效 & 派发提示词污染标题
+- **现象**：
+  1. 单测在 `temporaryDirectory`（`/var/folders/...`）构造 Orca `agent-session-domain.db` 映射时，`FileManager.enumerator` 返回 `/private/var/folders/...` 导致精确字符串查找未命中。
+  2. Orca 派发给 Pi / Codex / Claude 的首条用户消息包含长达 60+ 行的编排前置模板（以 `---` 和 `=== TASK ===` 分隔），直接截取首行会使会话标题全变成 `You are working inside Orca...` 或 `=== TASK ===`。
+- **方案**：
+  1. 在 `TelemetryStore` 读入 `providerHandleChain.nativeId` 及校验文件路径时统一使用 `URL(fileURLWithPath:).resolvingSymlinksInPath().path` 归一化，彻底兼容符号链接。
+  2. 在 `LogParsers.cleanPiPromptTitle` 中识别 `You are working inside Orca`（优先定位 `=== TASK ===` 之后正文并去除 `#` 标题符）与 `The saved chat history below provides context`（定位 `Use the current user message for instructions.` 之后正文），并在 Pi / Claude / Codex 三个解析器复用。
+
 ---
 
 ## 四、验收与质量基准
 
-- **单元测试**：`swift run agent-pulse-tests` → `72 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Protobuf 耗时解码、SQLite 增量关联、设置与定价持久化、活跃/历史预警拆分与静音、自定义日期区间与 CSV 导出。
+- **单元测试**：`swift run agent-pulse-tests` → `106 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Pi JSONL 与 `durationMs` / `models-store.json` 解析、四家 Agent 的 Orca 归因与 `Agent × 宿主` 正交筛选、Protobuf 耗时解码、SQLite 增量关联、设置与定价持久化、活跃/历史预警拆分与静音、自定义日期区间与 CSV 导出。
 - **前端脚本校验**：CI 与本地均执行 `node` 解析验证 `dashboard.html` 内嵌 `<script>` 语法（`JS SYNTAX OK`）。
-- **持续集成**：`.github/workflows/ci.yml` 在 `macos-15` 上执行三阶段校验（JS 语法检查 → 单元测试 → `swift build -c release`），当前 `main`（`v0.3.1`）已绿灯通过。
+- **持续集成**：`.github/workflows/ci.yml` 在 `macos-15` 上执行三阶段校验（JS 语法检查 → 单元测试 → `swift build -c release`）。
 
 ---
 

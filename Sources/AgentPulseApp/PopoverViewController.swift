@@ -4,8 +4,9 @@ import SwiftUI
 
 final class PopoverModel: ObservableObject {
     @Published var snap: DashboardPayload?
-    @Published var allSourcesSummary: [NamedBucketItem] = []
+    @Published var agentAllHostsSummary: [NamedBucketItem] = []
     @Published var selectedSource: String = "all"
+    @Published var selectedHost: String = "all"
 }
 
 final class PopoverViewController: NSViewController {
@@ -14,6 +15,8 @@ final class PopoverViewController: NSViewController {
     var onOpenSettings: (() -> Void)?
     var onOpenSession: ((String) -> Void)?
     var onSelectSource: ((String) -> Void)?
+    var onSelectHost: ((String) -> Void)?
+    var onSelectChannelPair: ((String, String) -> Void)?
     var onOpenGitHub: (() -> Void)?
     var onRefresh: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -28,6 +31,15 @@ final class PopoverViewController: NSViewController {
                 self?.model.selectedSource = src
                 self?.onSelectSource?(src)
             },
+            onSelectHost: { [weak self] host in
+                self?.model.selectedHost = host
+                self?.onSelectHost?(host)
+            },
+            onSelectChannelPair: { [weak self] src, host in
+                self?.model.selectedSource = src
+                self?.model.selectedHost = host
+                self?.onSelectChannelPair?(src, host)
+            },
             onOpenDashboard: { [weak self] in self?.onOpenDashboard?() },
             onOpenAlerts: { [weak self] in self?.onOpenAlerts?() },
             onOpenSettings: { [weak self] in self?.onOpenSettings?() },
@@ -39,15 +51,23 @@ final class PopoverViewController: NSViewController {
         let host = NSHostingController(rootView: rootView)
         self.hostingController = host
         self.addChild(host)
-        host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 576)
+        host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 604)
         self.view = host.view
     }
 
-    func update(with snap: DashboardPayload, allSourcesSummary: [NamedBucketItem], selectedSource: String) {
+    func update(
+        with snap: DashboardPayload,
+        agentAllHostsSummary: [NamedBucketItem],
+        selectedSource: String,
+        selectedHost: String
+    ) {
         model.snap = snap
-        model.allSourcesSummary = allSourcesSummary
+        model.agentAllHostsSummary = agentAllHostsSummary
         if model.selectedSource != selectedSource {
             model.selectedSource = selectedSource
+        }
+        if model.selectedHost != selectedHost {
+            model.selectedHost = selectedHost
         }
     }
 }
@@ -58,17 +78,24 @@ private struct ChannelOption: Identifiable {
 }
 
 private let CHANNEL_OPTIONS: [ChannelOption] = [
-    ChannelOption(id: "all", label: "全渠道"),
+    ChannelOption(id: "all", label: "全部"),
     ChannelOption(id: "agy", label: "AGY"),
-    ChannelOption(id: "orca", label: "Orca"),
-    ChannelOption(id: "app", label: "原生App"),
     ChannelOption(id: "claude", label: "Claude"),
     ChannelOption(id: "codex", label: "Codex"),
+    ChannelOption(id: "pi", label: "Pi"),
+]
+
+private let HOST_OPTIONS: [ChannelOption] = [
+    ChannelOption(id: "all", label: "全入口"),
+    ChannelOption(id: "native", label: "原生端"),
+    ChannelOption(id: "orca", label: "Orca"),
 ]
 
 struct PopoverContentView: View {
     @ObservedObject var model: PopoverModel
     let onSelectSource: (String) -> Void
+    let onSelectHost: (String) -> Void
+    let onSelectChannelPair: (String, String) -> Void
     let onOpenDashboard: () -> Void
     let onOpenAlerts: () -> Void
     let onOpenSettings: () -> Void
@@ -78,15 +105,16 @@ struct PopoverContentView: View {
     let onQuit: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             headerBar
             channelPicker
+            hostPickerRow
 
             if let snap = model.snap {
                 topDualCards(snap)
                 cacheHealthCard(snap)
-                if model.selectedSource == "all" && !model.allSourcesSummary.isEmpty {
-                    channelShareStrip(items: model.allSourcesSummary, total: snap.overall.total)
+                if snap.bySource.count > 1 {
+                    channelShareStrip(items: snap.bySource, total: snap.overall.total)
                 }
                 sessionsSection(snap)
             } else {
@@ -105,7 +133,7 @@ struct PopoverContentView: View {
         .padding(.horizontal, 14)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .frame(width: 416, height: 576, alignment: .top)
+        .frame(width: 416, height: 604, alignment: .top)
     }
 
     // MARK: - Header
@@ -158,7 +186,7 @@ struct PopoverContentView: View {
         .frame(height: 26)
     }
 
-    // MARK: - Channel Picker
+    // MARK: - Channel & Host Pickers (Agent × Host)
 
     private var channelPicker: some View {
         HStack(spacing: 3) {
@@ -169,6 +197,7 @@ struct PopoverContentView: View {
                 } label: {
                     Text(opt.label)
                         .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
                         .foregroundColor(selected ? .accentColor : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
@@ -182,6 +211,52 @@ struct PopoverContentView: View {
         .padding(3)
         .background(Color.primary.opacity(0.05))
         .cornerRadius(8)
+    }
+
+    private var hostPickerRow: some View {
+        let hostTot = model.agentAllHostsSummary.reduce(Int64(0)) { $0 + $1.stats.total }
+        let nativeTok = model.agentAllHostsSummary.first(where: { $0.name == "native" })?.stats.total ?? 0
+        let orcaTok = model.agentAllHostsSummary.first(where: { $0.name == "orca" })?.stats.total ?? 0
+        let nativePct = hostTot > 0 ? Int(((Double(nativeTok) / Double(hostTot)) * 100.0).rounded()) : 0
+        let orcaPct = hostTot > 0 ? max(0, 100 - nativePct) : 0
+
+        return HStack(spacing: 6) {
+            Text("入口")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.secondary)
+
+            HStack(spacing: 2) {
+                ForEach(HOST_OPTIONS) { opt in
+                    let selected = model.selectedHost == opt.id
+                    let tint: Color = opt.id == "orca" ? .purple : .accentColor
+                    Button {
+                        onSelectHost(opt.id)
+                    } label: {
+                        Text(opt.label)
+                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                            .foregroundColor(selected ? tint : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                            .cornerRadius(5)
+                            .shadow(color: selected ? Color.black.opacity(0.06) : .clear, radius: 1, y: 0.5)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.05))
+            .cornerRadius(7)
+
+            Spacer()
+
+            if hostTot > 0 && (nativeTok > 0 || orcaTok > 0) {
+                Text("原生 \(nativePct)% · Orca \(orcaPct)%")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 
     // MARK: - Dual Top Cards (Throughput + Industry-standard TPM / out tok/s Sparkline)
@@ -335,19 +410,21 @@ struct PopoverContentView: View {
 
     private func channelShareStrip(items: [NamedBucketItem], total: Int64) -> some View {
         let denom = max(1.0, Double(total))
-        return HStack(spacing: 6) {
-            ForEach(items.prefix(4), id: \.name) { item in
+        return HStack(spacing: 5) {
+            ForEach(items.prefix(3), id: \.name) { item in
                 let pct = Int(((Double(item.stats.total) / denom) * 100.0).rounded())
                 let info = sourceStyle(item.name)
+                let pair = filterPairForSource(item.name)
                 Button {
-                    onSelectSource(filterKeyForSource(item.name))
+                    onSelectChannelPair(pair.source, pair.host)
                 } label: {
                     HStack(spacing: 4) {
                         Circle().fill(info.color).frame(width: 6, height: 6)
                         Text("\(info.short) \(pct)%")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 6.5)
                     .padding(.vertical, 3.5)
                     .background(info.color.opacity(0.10))
                     .foregroundColor(info.color)
@@ -523,23 +600,31 @@ struct PopoverContentView: View {
 
     private func sourceStyle(_ raw: String) -> (short: String, color: Color) {
         switch raw {
-        case "agy-orca": return ("Orca", .purple)
-        case "agy-app": return ("App", .blue)
-        case "agy-cli": return ("CLI", .cyan)
-        case "agy-ide": return ("IDE", .teal)
+        case "agy-app": return ("AGY App", .blue)
+        case "agy-orca": return ("AGY Orca", .purple)
+        case "agy-cli": return ("AGY CLI", .cyan)
+        case "agy-ide": return ("AGY IDE", .teal)
         case "claude-code": return ("Claude", .orange)
+        case "claude-orca": return ("Claude Orca", Color(red: 0.88, green: 0.36, blue: 0.14))
         case "codex": return ("Codex", .green)
+        case "codex-orca": return ("Codex Orca", Color(red: 0.05, green: 0.62, blue: 0.56))
+        case "pi": return ("Pi", Color(red: 0.92, green: 0.28, blue: 0.56))
+        case "pi-orca": return ("Pi Orca", Color(red: 0.74, green: 0.22, blue: 0.72))
         default: return (raw, .secondary)
         }
     }
 
-    private func filterKeyForSource(_ raw: String) -> String {
+    private func filterPairForSource(_ raw: String) -> (source: String, host: String) {
         switch raw {
-        case "agy-orca": return "orca"
-        case "agy-app": return "app"
-        case "claude-code": return "claude"
-        case "codex": return "codex"
-        default: return "all"
+        case "agy-app", "agy-cli", "agy-ide": return ("agy", "native")
+        case "agy-orca": return ("agy", "orca")
+        case "claude-code": return ("claude", "native")
+        case "claude-orca": return ("claude", "orca")
+        case "codex": return ("codex", "native")
+        case "codex-orca": return ("codex", "orca")
+        case "pi": return ("pi", "native")
+        case "pi-orca": return ("pi", "orca")
+        default: return ("all", "all")
         }
     }
 }

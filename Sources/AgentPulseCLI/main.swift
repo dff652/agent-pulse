@@ -18,7 +18,8 @@ func printUsage() {
       -d, --date <YYYY-MM-DD>                   Specific single local date
       --from <YYYY-MM-DD>                       Custom range start date (inclusive)
       --to <YYYY-MM-DD>                         Custom range end date (inclusive)
-      -s, --source <all|agy|orca|app|claude|codex>  Source filter (default: all)
+      -s, --source <all|agy|claude|codex|pi|...>  Agent/source filter (default: all)
+      -H, --host <all|native|orca>              Launch host filter (default: all)
       --json                                    Output structured JSON
       -V, --version                             Print version & GitHub URL
       -h, --help                                Show help
@@ -50,6 +51,7 @@ var dateStr: String? = nil
 var fromStr: String? = nil
 var toStr: String? = nil
 var sourceFilter = "all"
+var hostFilter = "all"
 var asJSON = false
 var subcommand: String? = nil
 var subArg: String? = nil
@@ -89,6 +91,11 @@ while i < args.count {
             i += 1
             sourceFilter = args[i]
         }
+    case "-H", "--host":
+        if i + 1 < args.count {
+            i += 1
+            hostFilter = args[i]
+        }
     case "--json":
         asJSON = true
     default:
@@ -123,7 +130,7 @@ if subcommand == "live" {
     print("Watching live multi-agent throughput (Ctrl+C to stop)...")
     while true {
         _ = store.refreshIncremental(minMtime: Date().timeIntervalSince1970 - 960)
-        let lp = store.livePulse(sourceFilter: sourceFilter)
+        let lp = store.livePulse(sourceFilter: sourceFilter, hostFilter: hostFilter)
         let spdStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (\(lp.liveSpeedWindow))" : "-"
         let ttftStr = lp.liveTtftSec > 0 ? String(format: "TTFT %.1fs", lp.liveTtftSec) : "TTFT -"
         print(
@@ -168,7 +175,7 @@ if subcommand == "export-csv" {
         fputs("Error: export-csv requires <path>\n", stderr)
         exit(2)
     }
-    let csv = store.exportSessionsCSV(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter)
+    let csv = store.exportSessionsCSV(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter, hostFilter: hostFilter)
     do {
         try csv.write(toFile: outPath, atomically: true, encoding: .utf8)
         print("Exported CSV to \(outPath)")
@@ -179,7 +186,7 @@ if subcommand == "export-csv" {
     }
 }
 
-let snap = store.snapshot(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter)
+let snap = store.snapshot(range: range, dateString: dateStr, startDate: fromStr, endDate: toStr, sourceFilter: sourceFilter, hostFilter: hostFilter)
 if asJSON {
     if let data = try? enc.encode(snap), let s = String(data: data, encoding: .utf8) {
         print(s)
@@ -189,7 +196,7 @@ if asJSON {
 
 let ov = snap.overall
 let lp = snap.livePulse
-print("=== \(AppInfo.name) v\(AppInfo.version) 全渠道吞吐报告 | \(snap.window) (渠道: \(snap.sourceFilter)) ===")
+print("=== \(AppInfo.name) v\(AppInfo.version) 全渠道吞吐报告 | \(snap.window) (Agent: \(snap.sourceFilter) · 入口: \(snap.hostFilter)) ===")
 print(String(
     format: "总吞吐: %@  |  请求: %d reqs  |  缓存命中: %.1f%%  |  等效 API: $%.2f (省 $%.2f)",
     formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
@@ -201,6 +208,17 @@ let liveSpeedStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedT
 print("速率  : 生成均速 \(avgSpeedStr) | 首字延迟 TTFT \(avgTtftStr)（已测 \(ov.timedReqs) reqs）| 实时 \(liveSpeedStr)")
 print("负载  : \(formatCompact(lp.totalTpm1m)) TPM（有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
 
+if snap.byHost.count > 1 {
+    print("\n[按宿主入口分布]")
+    for item in snap.byHost {
+        let s = item.stats
+        let label = item.name == "orca" ? "Orca" : (item.name == "native" ? "原生端" : item.name)
+        let sp = s.avgOutputTokPerSec > 0 ? String(format: "%4.0f t/s", s.avgOutputTokPerSec) : "     -"
+        let tt = s.avgTtftSec > 0 ? String(format: "%4.1fs", s.avgTtftSec) : "    -"
+        print(String(format: "  %-12@ %6d reqs | %3d 会话 | 总 %-8@ | %@ | TTFT %@ | 命中 %5.1f%% | $%.2f",
+                     label, s.reqs, s.sessions, formatCompact(s.total), sp, tt, s.cacheHitPct, s.estCostUsd))
+    }
+}
 if !snap.bySource.isEmpty {
     print("\n[按 Agent / 渠道分布]")
     for item in snap.bySource {

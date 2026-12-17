@@ -2,10 +2,22 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.3.1"
+    public static let version = "0.4.0"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
+}
+
+public enum AgentHost: String, Codable, CaseIterable, Hashable {
+    case native = "native"
+    case orca = "orca"
+
+    public var displayName: String {
+        switch self {
+        case .native: return "原生端"
+        case .orca: return "Orca"
+        }
+    }
 }
 
 public enum AgentSource: String, Codable, CaseIterable, Hashable {
@@ -14,7 +26,11 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
     case agyCli = "agy-cli"
     case agyIde = "agy-ide"
     case claudeCode = "claude-code"
+    case claudeOrca = "claude-orca"
     case codex = "codex"
+    case codexOrca = "codex-orca"
+    case pi = "pi"
+    case piOrca = "pi-orca"
 
     public var displayName: String {
         switch self {
@@ -23,15 +39,27 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
         case .agyCli: return "AGY CLI"
         case .agyIde: return "AGY IDE"
         case .claudeCode: return "Claude Code"
+        case .claudeOrca: return "Claude Orca"
         case .codex: return "Codex"
+        case .codexOrca: return "Codex Orca"
+        case .pi: return "Pi"
+        case .piOrca: return "Pi Orca"
         }
     }
 
     public var family: String {
         switch self {
         case .agyApp, .agyOrca, .agyCli, .agyIde: return "antigravity"
-        case .claudeCode: return "claude"
-        case .codex: return "codex"
+        case .claudeCode, .claudeOrca: return "claude"
+        case .codex, .codexOrca: return "codex"
+        case .pi, .piOrca: return "pi"
+        }
+    }
+
+    public var host: AgentHost {
+        switch self {
+        case .agyOrca, .claudeOrca, .codexOrca, .piOrca: return .orca
+        case .agyApp, .agyCli, .agyIde, .claudeCode, .codex, .pi: return .native
         }
     }
 }
@@ -393,6 +421,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var endDate: String?
     public var isSingleDay: Bool
     public var sourceFilter: String
+    public var hostFilter: String
     public var generatedAt: String
     public var scanMs: Int
     public var trackedFiles: Int
@@ -405,6 +434,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var historicalAlerts: [AlertItem]
     public var mutedAlertsCount: Int
     public var bySource: [NamedBucketItem]
+    public var byHost: [NamedBucketItem]
     public var byModel: [NamedBucketItem]
     public var byProject: [NamedBucketItem]
     public var byDay: [NamedBucketItem]
@@ -424,6 +454,7 @@ public struct DashboardPayload: Codable, Equatable {
         case endDate = "end_date"
         case isSingleDay = "is_single_day"
         case sourceFilter = "source_filter"
+        case hostFilter = "host_filter"
         case generatedAt = "generated_at"
         case scanMs = "scan_ms"
         case trackedFiles = "tracked_files"
@@ -432,6 +463,7 @@ public struct DashboardPayload: Codable, Equatable {
         case historicalAlerts = "historical_alerts"
         case mutedAlertsCount = "muted_alerts_count"
         case bySource = "by_source"
+        case byHost = "by_host"
         case byModel = "by_model"
         case byProject = "by_project"
         case byDay = "by_day"

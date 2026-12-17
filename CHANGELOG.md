@@ -2,6 +2,28 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.4.0] - 2026-12-17
+
+### Added
+- **Pi Agent 全量接入**：
+  - 支持只读增量扫描与 `FSEvents` 实时监听 `~/.pi/agent/sessions/**/*.jsonl`（同时覆盖本机 Pi CLI 与 Orca 内置 Pi 会话）。
+  - 自动读取 `~/.pi/agent/models-store.json` 映射各模型真实上下文窗口（如 Gemini 4 系列 1M），精准解析 `input` / `cacheRead` / `cacheWrite` / `output`（不重复计算内嵌 `reasoning`）、跳过 0-token 错误轮次、提取 `toolCall` 工具调用与原生毫秒级 `durationMs` 真实输出速率。
+  - 规范化 `google-ai-ultra/` 等 provider 前缀并补充 `gemini-3.5-flash-lite` 默认定价规则，支持订阅账号等效 API 成本与缓存节省估算。
+- **Agent × 宿主（Host）双维度正交筛选体系**：
+  - 引入 `AgentHost`（`native` 原生端 / `orca` 编排宿主）及 `claude-orca`、`codex-orca`、`pi-orca` 具体渠道，在 `DashboardPayload` 中新增 `host_filter` 与 `by_host` 聚合分布。
+  - 实现四家 Agent 的纯只读 Orca 归因：AGY 按隔离目录区分；Codex 优先依据 `session_meta.originator`（`orca_desktop` vs `Codex Desktop`）；Pi 只读关联 Orca `agent-session-domain.db`（`providerHandleChain.nativeId`）并结合工作区/派发特征；Claude Code 结合 `/orca/workspaces/` 与提示词标记。
+  - CLI 新增 `-H / --host <all|native|orca>` 参数（支持 `-s <agent> -H <host>` 任意交叉及 `[按宿主入口分布]` 输出）。
+- **单测扩展**：补充 Pi 解析、Orca 提示词标题提取、四家 Agent 宿主归因及 `Agent × 宿主` 正交组合断言，单元测试增至 **106 项全通过**。
+
+### Changed
+- **全端渠道栏与 Badge 规范化**：
+  - 菜单栏弹窗（调整为 `416×604`）与主大盘顶层渠道收口为互斥的 5 项 **Agent**（`全部` / `AGY` / `Claude` / `Codex` / `Pi`），新增独立 **入口** 筛选条（`全入口` / `原生端` / `Orca`），并在弹窗实时展示当前 Agent 的 `原生 xx% · Orca xx%` 占比；点击渠道占比胶囊可直接联动切换 `(Agent, 入口)`。
+  - 全端 Badge 统一明确归属前缀（`AGY App` / `AGY Orca` / `AGY CLI` / `AGY IDE` / `Claude` / `Claude Orca` / `Codex` / `Codex Orca` / `Pi` / `Pi Orca`），消除此前父子混排与裸 `App` / 裸 `Orca` 歧义。
+
+### Fixed
+- **Orca 派发任务与历史续聊标题提取**：自动剥离 `You are working inside Orca ... === TASK ===` 与 `The saved chat history below provides context ...` 模板前缀，恢复可读的真实任务标题。
+- **macOS `/var` 符号链接路径匹配**：在只读匹配 Orca `agent-session-domain.db` 中的 Pi 会话路径时统一通过 `resolvingSymlinksInPath()` 归一化，避免符号链接导致的归因漏判。
+
 ## [v0.3.1] - 2026-12-16 (`aa570b4`)
 
 ### Added

@@ -93,6 +93,8 @@ public struct FileCursor {
     public var codexLastTotal: CodexTotals = CodexTotals()
     public var codexPendingTools: [String] = []
     public var codexStepCounter: Int = 0
+    // Pi rolling state
+    public var piStepCounter: Int = 0
     // Per-turn timing trackers (Codex & Claude)
     public var lastRequestStartTs: TimeInterval? = nil
     public var firstItemStartTs: TimeInterval? = nil
@@ -113,6 +115,7 @@ public struct FileCursor {
         codexLastTotal = CodexTotals()
         codexPendingTools.removeAll()
         codexStepCounter = 0
+        piStepCounter = 0
         lastRequestStartTs = nil
         firstItemStartTs = nil
     }
@@ -235,27 +238,35 @@ public enum LogParsers {
             }
             if let cwd = obj["cwd"] as? String, !cwd.isEmpty {
                 cursor.project = extractProjectName(from: cwd)
+                if isOrcaWorkspacePath(cwd) {
+                    cursor.source = .claudeOrca
+                }
             }
             let lineType = obj["type"] as? String ?? ""
             if lineType == "user" {
                 if let userTs = TimestampParser.parse(obj["timestamp"] as? String) {
                     cursor.lastRequestStartTs = userTs
                 }
-                if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
-                    if let msg = obj["message"] as? [String: Any] {
-                        if let contentStr = msg["content"] as? String {
-                            let clean = cleanTitle(contentStr)
+                if let msg = obj["message"] as? [String: Any] {
+                    var extractedText: String? = nil
+                    if let contentStr = msg["content"] as? String {
+                        extractedText = contentStr
+                    } else if let blocks = msg["content"] as? [[String: Any]] {
+                        let texts = blocks.compactMap { b -> String? in
+                            guard (b["type"] as? String) == "text" else { return nil }
+                            return b["text"] as? String
+                        }
+                        if !texts.isEmpty {
+                            extractedText = texts.joined(separator: "\n")
+                        }
+                    }
+                    if let text = extractedText {
+                        if containsOrcaPromptMarker(text) {
+                            cursor.source = .claudeOrca
+                        }
+                        if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
+                            let clean = cleanPiPromptTitle(text)
                             if !clean.isEmpty { cursor.title = clean }
-                        } else if let blocks = msg["content"] as? [[String: Any]] {
-                            for b in blocks {
-                                if (b["type"] as? String) == "text", let text = b["text"] as? String {
-                                    let clean = cleanTitle(text)
-                                    if !clean.isEmpty {
-                                        cursor.title = clean
-                                        break
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -299,6 +310,7 @@ public enum LogParsers {
                 existing.timestamp = max(existing.timestamp, ts)
                 existing.project = cursor.project
                 existing.title = cursor.title
+                existing.source = cursor.source
                 if let d = inferredDur {
                     existing.durationSec = max(existing.durationSec ?? 0, d)
                 }
@@ -313,7 +325,7 @@ public enum LogParsers {
                     conversationId: cursor.conversationId,
                     stepIndex: cursor.claudeStepCounter,
                     timestamp: ts,
-                    source: .claudeCode,
+                    source: cursor.source,
                     model: model,
                     project: cursor.project,
                     title: cursor.title,
@@ -354,6 +366,15 @@ public enum LogParsers {
                 }
                 if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
                     cursor.project = extractProjectName(from: cwd)
+                }
+                if let orig = payload["originator"] as? String, !orig.isEmpty {
+                    if orig.lowercased().contains("orca") {
+                        cursor.source = .codexOrca
+                    } else {
+                        cursor.source = .codex
+                    }
+                } else if let cwd = payload["cwd"] as? String, isOrcaWorkspacePath(cwd) {
+                    cursor.source = .codexOrca
                 }
                 continue
             }
@@ -396,12 +417,12 @@ public enum LogParsers {
                 || (topType == "event_msg" && pType == "user_message") {
                 if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
                     if let msgStr = payload["message"] as? String {
-                        let clean = cleanTitle(msgStr)
+                        let clean = cleanPiPromptTitle(msgStr)
                         if !clean.isEmpty { cursor.title = clean }
                     } else if let content = payload["content"] as? [[String: Any]] {
                         for b in content {
                             if let txt = (b["text"] as? String) ?? (b["input_text"] as? String) {
-                                let clean = cleanTitle(txt)
+                                let clean = cleanPiPromptTitle(txt)
                                 if !clean.isEmpty {
                                     cursor.title = clean
                                     break
@@ -477,7 +498,7 @@ public enum LogParsers {
                     conversationId: cursor.conversationId,
                     stepIndex: cursor.codexStepCounter,
                     timestamp: ts,
-                    source: .codex,
+                    source: cursor.source,
                     model: cursor.currentModel == "unknown" ? "codex" : cursor.currentModel,
                     project: cursor.project,
                     title: cursor.title.isEmpty ? String(cursor.conversationId.prefix(8)) : cursor.title,
@@ -493,6 +514,156 @@ public enum LogParsers {
                 )
                 out.append(rec)
             }
+        }
+        return out
+    }
+
+    /// Parses newly appended lines for Pi (`~/.pi/agent/sessions/**/*.jsonl`, covering both CLI and Orca-launched Pi).
+    /// Note: Pi `usage.input` is already uncached input tokens, `usage.output` already includes `reasoning`,
+    /// and `message.durationMs` carries native per-request duration in milliseconds.
+    public static func parsePiLines(
+        _ lines: [Data],
+        cursor: inout FileCursor,
+        modelContextWindows: [String: Int64] = [:]
+    ) -> [TurnRecord] {
+        var out: [TurnRecord] = []
+
+        for lineData in lines {
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            let topType = obj["type"] as? String ?? ""
+
+            if topType == "session" {
+                let oldPrefix = String(cursor.conversationId.prefix(8))
+                if let sid = obj["id"] as? String, !sid.isEmpty {
+                    if cursor.title == oldPrefix { cursor.title = "" }
+                    cursor.conversationId = sid
+                }
+                if let cwd = obj["cwd"] as? String, !cwd.isEmpty {
+                    cursor.project = extractProjectName(from: cwd)
+                    if isOrcaWorkspacePath(cwd) {
+                        cursor.source = .piOrca
+                    }
+                }
+                continue
+            }
+
+            if topType == "session_info" {
+                if let name = obj["name"] as? String {
+                    let clean = cleanTitle(name)
+                    if !clean.isEmpty { cursor.title = clean }
+                }
+                continue
+            }
+
+            if topType == "model_change" {
+                if let modelId = obj["modelId"] as? String, !modelId.isEmpty {
+                    cursor.currentModel = PricingCatalog.normalizeModelName(modelId)
+                }
+                continue
+            }
+
+            guard topType == "message", let msg = obj["message"] as? [String: Any] else {
+                continue
+            }
+            let role = msg["role"] as? String ?? ""
+
+            if role == "user" {
+                var rawText: String? = nil
+                if let contentStr = msg["content"] as? String {
+                    rawText = contentStr
+                } else if let blocks = msg["content"] as? [[String: Any]] {
+                    let texts = blocks.compactMap { b -> String? in
+                        guard (b["type"] as? String) == "text" else { return nil }
+                        return b["text"] as? String
+                    }
+                    if !texts.isEmpty {
+                        rawText = texts.joined(separator: "\n")
+                    }
+                }
+                if let raw = rawText {
+                    if containsOrcaPromptMarker(raw) {
+                        cursor.source = .piOrca
+                    }
+                    if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
+                        let clean = cleanPiPromptTitle(raw)
+                        if !clean.isEmpty { cursor.title = clean }
+                    }
+                }
+                continue
+            }
+
+            guard role == "assistant", let usage = msg["usage"] as? [String: Any] else {
+                continue
+            }
+
+            let inTok = int64Val(usage["input"])
+            let cacheRead = int64Val(usage["cacheRead"])
+            let cacheWrite = int64Val(usage["cacheWrite"])
+            let outTok = int64Val(usage["output"])
+            if inTok == 0 && cacheRead == 0 && cacheWrite == 0 && outTok == 0 {
+                continue
+            }
+
+            let msgTsSec: TimeInterval? = {
+                guard let n = (msg["timestamp"] as? NSNumber)?.doubleValue, n > 0 else { return nil }
+                return n > 1_000_000_000_000.0 ? (n / 1000.0) : n
+            }()
+            guard let ts = TimestampParser.parse(obj["timestamp"] as? String) ?? msgTsSec else {
+                continue
+            }
+
+            let rawModel = (msg["model"] as? String) ?? cursor.currentModel
+            let model = PricingCatalog.normalizeModelName(rawModel.isEmpty || rawModel == "unknown" ? "pi" : rawModel)
+            cursor.currentModel = model
+
+            var tools: [String] = []
+            if let blocks = msg["content"] as? [[String: Any]] {
+                for b in blocks {
+                    let bType = b["type"] as? String ?? ""
+                    if (bType == "toolCall" || bType == "tool_use"),
+                       let name = b["name"] as? String, !name.isEmpty {
+                        tools.append(name)
+                    }
+                }
+            }
+
+            let durSec: Double? = {
+                if let dms = (msg["durationMs"] as? NSNumber)?.doubleValue {
+                    let d = dms / 1000.0
+                    if d >= 0.05 && d <= 600.0 { return d }
+                }
+                if let startTs = msgTsSec, ts > startTs {
+                    let d = ts - startTs
+                    if d >= 0.05 && d <= 600.0 { return d }
+                }
+                return nil
+            }()
+
+            let ctxWin = modelContextWindows[model] ?? modelContextWindows[rawModel]
+            cursor.piStepCounter += 1
+            let entryId = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(cursor.piStepCounter)"
+
+            out.append(TurnRecord(
+                dedupKey: "pi:\(cursor.conversationId):\(entryId)",
+                conversationId: cursor.conversationId,
+                stepIndex: cursor.piStepCounter,
+                timestamp: ts,
+                source: cursor.source,
+                model: model,
+                project: cursor.project,
+                title: cursor.title.isEmpty ? String(cursor.conversationId.prefix(8)) : cursor.title,
+                inputTokens: inTok,
+                cacheReadTokens: cacheRead,
+                cacheWriteTokens: cacheWrite,
+                outputTokens: outTok,
+                toolNames: tools,
+                contextWindow: ctxWin,
+                durationSec: durSec,
+                ttftSec: nil,
+                decodeSec: nil
+            ))
         }
         return out
     }
@@ -615,5 +786,42 @@ public enum LogParsers {
             return String(trimmed.prefix(64)) + "…"
         }
         return trimmed
+    }
+
+    private static func isOrcaWorkspacePath(_ path: String) -> Bool {
+        path.contains("/orca/workspaces/") || path.contains("-orca-workspaces-")
+    }
+
+    private static func containsOrcaPromptMarker(_ text: String) -> Bool {
+        let head = text.prefix(2048)
+        return head.contains("You are working inside Orca")
+            || head.contains("orca_session_id:")
+            || head.contains("ORCA_SESSION_ID:")
+            || head.contains("[Orca:")
+    }
+
+    /// Extracts a readable session title from Pi/Claude user prompts, stripping Orca worker or saved-history preambles.
+    private static func cleanPiPromptTitle(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("You are working inside Orca") {
+            if let range = text.range(of: "=== TASK ===") {
+                text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let range = text.range(of: "\n---\n") {
+                text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            while text.hasPrefix("#") {
+                text.removeFirst()
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if text.hasPrefix("The saved chat history below provides context"),
+                  let range = text.range(of: "Use the current user message for instructions.") {
+            text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Prefer the first non-empty line when the prompt is multi-line structured text
+        if let firstLine = text.split(whereSeparator: { $0.isNewline }).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            let clean = cleanTitle(String(firstLine))
+            if !clean.isEmpty { return clean }
+        }
+        return cleanTitle(text)
     }
 }

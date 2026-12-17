@@ -305,8 +305,16 @@ tbody tr:hover { background: var(--surface-soft); }
 [data-theme="dark"] .tag-agy-cli, [data-theme="dark"] .tag-agy-ide { color: #7dd3fc; }
 .tag-claude-code { background: rgba(217, 119, 6, 0.15); color: #b45309; }
 [data-theme="dark"] .tag-claude-code { color: #fcd34d; }
+.tag-claude-orca { background: rgba(234, 88, 12, 0.16); color: #c2410c; }
+[data-theme="dark"] .tag-claude-orca { color: #fdba74; }
 .tag-codex { background: rgba(16, 185, 129, 0.15); color: #059669; }
 [data-theme="dark"] .tag-codex { color: #6ee7b7; }
+.tag-codex-orca { background: rgba(13, 148, 136, 0.16); color: #0f766e; }
+[data-theme="dark"] .tag-codex-orca { color: #5eead4; }
+.tag-pi { background: rgba(236, 72, 153, 0.14); color: #db2777; }
+[data-theme="dark"] .tag-pi { color: #f472b6; }
+.tag-pi-orca { background: rgba(192, 38, 211, 0.15); color: #a21caf; }
+[data-theme="dark"] .tag-pi-orca { color: #e879f9; }
 .tag-live { background: var(--green-soft); color: var(--green); }
 .tag-crit { background: var(--rose-soft); color: var(--rose); }
 .tag-warn { background: var(--amber-soft); color: var(--amber); }
@@ -390,9 +398,9 @@ tbody tr:hover { background: var(--surface-soft); }
       <div>
         <div style="display:flex;align-items:center;gap:8px">
           <div class="brand-title">AgentPulse · 全渠道 AI 吞吐监控台</div>
-          <span class="ver-pill" id="appVerPill">v0.3.0</span>
+          <span class="ver-pill" id="appVerPill">v0.4.0</span>
         </div>
-        <div class="brand-sub">Antigravity (App / Orca / CLI / IDE) · Claude Code · Codex 实时只读汇总</div>
+        <div class="brand-sub">AGY · Claude Code · Codex · Pi（原生端 × Orca 双维实时只读监控）</div>
       </div>
     </div>
     <div class="top-actions">
@@ -415,13 +423,17 @@ tbody tr:hover { background: var(--surface-soft); }
       <button class="tab-btn" data-tab="settings">⚙ 设置</button>
     </div>
     <div class="controls">
-      <div class="seg" id="sourceSeg">
-        <button class="active" data-source="all">全渠道</button>
-        <button data-source="agy">AGY全系</button>
-        <button data-source="orca">Orca</button>
-        <button data-source="app">原生App</button>
+      <div class="seg" id="sourceSeg" title="按 Agent 引擎筛选">
+        <button class="active" data-source="all">全部</button>
+        <button data-source="agy">AGY</button>
         <button data-source="claude">Claude</button>
         <button data-source="codex">Codex</button>
+        <button data-source="pi">Pi</button>
+      </div>
+      <div class="seg" id="hostSeg" title="按启动入口 / 宿主筛选（可与 Agent 交叉组合）">
+        <button class="active" data-host="all">全入口</button>
+        <button data-host="native">原生端</button>
+        <button data-host="orca">Orca</button>
       </div>
       <div class="seg" id="rangeSeg">
         <button class="active" data-range="today">今天</button>
@@ -764,9 +776,9 @@ tbody tr:hover { background: var(--surface-soft); }
   </section>
 
   <div class="footer-note">
-    <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）</span>
+    <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）· Pi（<code>~/.pi/agent/sessions</code>）</span>
     <span>
-      <b id="footerVer">AgentPulse v0.3.1</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.4.0</b> · MIT ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -828,6 +840,7 @@ const state = {
   startDate: "",
   endDate: "",
   source: "all",
+  host: "all",
   metric: "total",
   repoUrl: "https://github.com/dff652/agent-pulse",
   settingsInitialized: false,
@@ -836,12 +849,16 @@ const state = {
 };
 
 const SOURCE_META = {
-  "agy-orca": { name: "AGY Orca", color: "#7c3aed" },
   "agy-app": { name: "AGY App", color: "#2563eb" },
+  "agy-orca": { name: "AGY Orca", color: "#7c3aed" },
   "agy-cli": { name: "AGY CLI", color: "#0284c7" },
   "agy-ide": { name: "AGY IDE", color: "#0ea5e9" },
   "claude-code": { name: "Claude Code", color: "#d97706" },
+  "claude-orca": { name: "Claude Orca", color: "#ea580c" },
   "codex": { name: "Codex", color: "#10b981" },
+  "codex-orca": { name: "Codex Orca", color: "#0d9488" },
+  "pi": { name: "Pi", color: "#ec4899" },
+  "pi-orca": { name: "Pi Orca", color: "#c026d3" },
 };
 
 const METRIC_META = {
@@ -897,6 +914,7 @@ function requestStats(force = false) {
     startDate: state.startDate,
     endDate: state.endDate,
     source: state.source,
+    host: state.host,
     force,
   });
 }
@@ -1440,6 +1458,13 @@ document.querySelectorAll("#sourceSeg button").forEach((b) => {
     requestStats();
   });
 });
+document.querySelectorAll("#hostSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.host = b.dataset.host;
+    document.querySelectorAll("#hostSeg button").forEach((x) => x.classList.toggle("active", x === b));
+    requestStats();
+  });
+});
 document.querySelectorAll("#rangeSeg button").forEach((b) => {
   b.addEventListener("click", () => {
     state.range = b.dataset.range;
@@ -1536,10 +1561,10 @@ document.querySelectorAll("#seriesPills .series-pill").forEach((b) => {
 });
 document.getElementById("btnRefresh").addEventListener("click", () => requestStats(true));
 document.getElementById("btnExportCSV").addEventListener("click", () => {
-  postNative({ action: "exportCSV", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source });
+  postNative({ action: "exportCSV", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source, host: state.host });
 });
 document.getElementById("btnExportJSON").addEventListener("click", () => {
-  postNative({ action: "exportJSON", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source });
+  postNative({ action: "exportJSON", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source, host: state.host });
 });
 
 function openGitHubRepo() {

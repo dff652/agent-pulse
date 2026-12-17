@@ -20,7 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var currentStartDate: String? = nil
     private var currentEndDate: String? = nil
     private var currentSource: String = "all"
+    private var currentHost: String = "all"
     private var popoverSource: String = "all"
+    private var popoverHost: String = "all"
     private var pendingTabToOpen: String? = nil
     private var pendingDrilldownCid: String? = nil
 
@@ -115,6 +117,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self.pushLiveUpdate()
             }
         }
+        popoverVC.onSelectHost = { [weak self] host in
+            guard let self = self else { return }
+            self.popoverHost = host
+            self.bgQueue.async {
+                self.pushLiveUpdate()
+            }
+        }
+        popoverVC.onSelectChannelPair = { [weak self] src, host in
+            guard let self = self else { return }
+            self.popoverSource = src
+            self.popoverHost = host
+            self.bgQueue.async {
+                self.pushLiveUpdate()
+            }
+        }
         popoverVC.onOpenGitHub = { [weak self] in
             self?.popover.performClose(nil)
             if let url = URL(string: AppInfo.repoURL) {
@@ -133,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         popover.contentViewController = popoverVC
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 416, height: 576)
+        popover.contentSize = NSSize(width: 416, height: 604)
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -248,16 +265,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     private func pushLiveUpdate() {
         let loginEnabled = isLaunchAtLoginEnabled()
-        let todayAllSnap = store.snapshot(range: .today, sourceFilter: "all", launchAtLogin: loginEnabled)
-        let popoverSnap: DashboardPayload
+        let todayAllSnap = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", launchAtLogin: loginEnabled)
+        let popoverAgentAllHostsSnap: DashboardPayload
         if popoverSource == "all" {
-            popoverSnap = todayAllSnap
+            popoverAgentAllHostsSnap = todayAllSnap
         } else {
-            popoverSnap = store.snapshot(range: .today, sourceFilter: popoverSource, launchAtLogin: loginEnabled)
+            popoverAgentAllHostsSnap = store.snapshot(range: .today, sourceFilter: popoverSource, hostFilter: "all", launchAtLogin: loginEnabled)
+        }
+        let popoverSnap: DashboardPayload
+        if popoverHost == "all" {
+            popoverSnap = popoverAgentAllHostsSnap
+        } else {
+            popoverSnap = store.snapshot(range: .today, sourceFilter: popoverSource, hostFilter: popoverHost, launchAtLogin: loginEnabled)
         }
 
         let viewSnap: DashboardPayload
-        if currentRange == .today && currentDate == nil && currentStartDate == nil && currentEndDate == nil && currentSource == "all" {
+        if currentRange == .today && currentDate == nil && currentStartDate == nil && currentEndDate == nil && currentSource == "all" && currentHost == "all" {
             viewSnap = todayAllSnap
         } else {
             viewSnap = store.snapshot(
@@ -266,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 startDate: currentStartDate,
                 endDate: currentEndDate,
                 sourceFilter: currentSource,
+                hostFilter: currentHost,
                 launchAtLogin: loginEnabled
             )
         }
@@ -278,10 +302,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
 
         let selectedPopSrc = popoverSource
+        let selectedPopHost = popoverHost
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.updateStatusBarTitle(todayAllSnap)
-            self.popoverVC.update(with: popoverSnap, allSourcesSummary: todayAllSnap.bySource, selectedSource: selectedPopSrc)
+            self.popoverVC.update(
+                with: popoverSnap,
+                agentAllHostsSummary: popoverAgentAllHostsSnap.byHost,
+                selectedSource: selectedPopSrc,
+                selectedHost: selectedPopHost
+            )
             if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
                 self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
             }
@@ -344,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let sDate = (body["startDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let eDate = (body["endDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let sStr = (body["source"] as? String) ?? "all"
+            let hStr = (body["host"] as? String) ?? "all"
             let force = (body["force"] as? Bool) ?? false
 
             currentRange = TimeRange(rawValue: rStr) ?? .today
@@ -351,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             currentStartDate = (sDate?.isEmpty == false) ? sDate : nil
             currentEndDate = (eDate?.isEmpty == false) ? eDate : nil
             currentSource = sStr
+            currentHost = hStr
 
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
@@ -450,10 +482,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
+            let h = (body["host"] as? String) ?? "all"
             let suffix = (sd != nil && ed != nil) ? (sd == ed ? sd! : "\(sd!)_to_\(ed!)") : (d ?? r.rawValue)
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
-                let csv = self.store.exportSessionsCSV(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
+                let csv = self.store.exportSessionsCSV(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s, hostFilter: h)
                 DispatchQueue.main.async {
                     self.saveWithPanel(
                         defaultName: "agent-pulse-\(suffix).csv",
@@ -469,10 +502,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let sd = (body["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let ed = (body["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let s = (body["source"] as? String) ?? "all"
+            let h = (body["host"] as? String) ?? "all"
             let suffix = (sd != nil && ed != nil) ? (sd == ed ? sd! : "\(sd!)_to_\(ed!)") : (d ?? r.rawValue)
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
-                let snap = self.store.snapshot(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s)
+                let snap = self.store.snapshot(range: r, dateString: d, startDate: sd, endDate: ed, sourceFilter: s, hostFilter: h)
                 let pretty = JSONEncoder()
                 pretty.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 guard let data = try? pretty.encode(snap) else { return }

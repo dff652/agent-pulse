@@ -7,8 +7,10 @@ public struct TelemetryPaths {
     public var agyCliRoot: URL
     public var agyIdeRoot: URL
     public var orcaSessionsRoot: URL
+    public var orcaDomainDbURL: URL
     public var claudeProjectsRoot: URL
     public var codexSessionsRoot: URL
+    public var piAgentRoot: URL
 
     public static func defaultHome(_ home: URL = FileManager.default.homeDirectoryForCurrentUser) -> TelemetryPaths {
         TelemetryPaths(
@@ -16,8 +18,10 @@ public struct TelemetryPaths {
             agyCliRoot: home.appendingPathComponent(".gemini/antigravity-cli"),
             agyIdeRoot: home.appendingPathComponent(".gemini/antigravity-ide"),
             orcaSessionsRoot: home.appendingPathComponent("Library/Application Support/orca/agy-sessions"),
+            orcaDomainDbURL: home.appendingPathComponent("Library/Application Support/orca/agent-session-domain.db"),
             claudeProjectsRoot: home.appendingPathComponent(".claude/projects"),
-            codexSessionsRoot: home.appendingPathComponent(".codex/sessions")
+            codexSessionsRoot: home.appendingPathComponent(".codex/sessions"),
+            piAgentRoot: home.appendingPathComponent(".pi/agent")
         )
     }
 
@@ -33,6 +37,7 @@ public struct TelemetryPaths {
             orcaSessionsRoot,
             claudeProjectsRoot,
             codexSessionsRoot,
+            piAgentRoot.appendingPathComponent("sessions"),
         ]
         return candidates.filter { fm.fileExists(atPath: $0.path) }.map { $0.path }
     }
@@ -53,6 +58,10 @@ public final class TelemetryStore {
     private var stepTimings: [String: StepTiming] = [:]
     private var convDbMtimes: [String: TimeInterval] = [:]
     private var convDbMaxIdx: [String: Int] = [:]
+    private var piModelContextWindows: [String: Int64] = [:]
+    private var piModelsStoreMtime: TimeInterval = 0
+    private var orcaDomainDbMtime: TimeInterval = 0
+    private var orcaPiSessionPaths: Set<String> = []
     private var orcaSessionDirCount: Int = 0
     private var lastScanDurationMs: Int = 0
 
@@ -140,7 +149,8 @@ public final class TelemetryStore {
             for case let fileURL as URL in enumerator {
                 if fileURL.pathExtension == "jsonl" {
                     let cid = fileURL.deletingPathExtension().lastPathComponent
-                    newlyDiscoveredFiles.append((fileURL.path, .claudeCode, cid, nil))
+                    let isOrcaPath = fileURL.path.contains("-orca-workspaces-")
+                    newlyDiscoveredFiles.append((fileURL.path, isOrcaPath ? .claudeOrca : .claudeCode, cid, nil))
                 }
             }
         }
@@ -156,10 +166,56 @@ public final class TelemetryStore {
             }
         }
 
+        // 5. Discover Pi JSONL files (~/.pi/agent/sessions/**/*.jsonl, covers both CLI and Orca Pi)
+        let piSessionsRoot = paths.piAgentRoot.appendingPathComponent("sessions")
+        if fm.fileExists(atPath: piSessionsRoot.path),
+           let enumerator = fm.enumerator(at: piSessionsRoot, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumerator {
+                if fileURL.pathExtension == "jsonl" {
+                    let stem = fileURL.deletingPathExtension().lastPathComponent
+                    let cid: String
+                    if let idx = stem.firstIndex(of: "_") {
+                        let tail = String(stem[stem.index(after: idx)...])
+                        cid = tail.isEmpty ? stem : tail
+                    } else {
+                        cid = stem
+                    }
+                    newlyDiscoveredFiles.append((fileURL.path, .pi, cid, nil))
+                }
+            }
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
         self.orcaSessionDirCount = orcaDirs
+
+        // Refresh Pi models-store.json context windows when changed
+        let piModelsURL = paths.piAgentRoot.appendingPathComponent("models-store.json")
+        if fm.fileExists(atPath: piModelsURL.path) {
+            let mtime = (try? fm.attributesOfItem(atPath: piModelsURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if piModelsStoreMtime != mtime {
+                piModelsStoreMtime = mtime
+                loadPiModelsStoreLocked(url: piModelsURL)
+            }
+        }
+
+        // Refresh Orca agent-session-domain.db Pi path attribution strictly read-only when changed
+        var orcaAttributionUpdated = false
+        let orcaDbPath = paths.orcaDomainDbURL.path
+        if fm.fileExists(atPath: orcaDbPath) {
+            let dbMtime = (try? fm.attributesOfItem(atPath: orcaDbPath)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let walMtime = (try? fm.attributesOfItem(atPath: orcaDbPath + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let effectiveMtime = max(dbMtime, walMtime)
+            if orcaDomainDbMtime != effectiveMtime {
+                orcaDomainDbMtime = effectiveMtime
+                let prevCount = orcaPiSessionPaths.count
+                loadOrcaDomainAttributionLocked(dbPath: orcaDbPath)
+                if orcaPiSessionPaths.count != prevCount {
+                    orcaAttributionUpdated = true
+                }
+            }
+        }
 
         // Load SQLite metadata only when DB mtime changed
         var metaUpdated = false
@@ -186,12 +242,19 @@ public final class TelemetryStore {
                     cursor.title = m.title
                     cursor.project = m.project
                 }
+                if cursor.source == .pi && isOrcaPiSessionPath(item.path) {
+                    cursor.source = .piOrca
+                }
             } else {
                 let m = dbMeta[item.cid]
-                let defaultProj = item.source == .claudeCode ? inferClaudeProjectFromPath(item.path) : "(无工作区)"
+                let defaultProj = item.source.family == "claude" ? inferClaudeProjectFromPath(item.path) : "(无工作区)"
+                var initialSource = item.source
+                if initialSource == .pi && isOrcaPiSessionPath(item.path) {
+                    initialSource = .piOrca
+                }
                 cursor = FileCursor(
                     path: item.path,
-                    source: item.source,
+                    source: initialSource,
                     conversationId: item.cid,
                     project: m?.project ?? defaultProj,
                     title: m?.title ?? String(item.cid.prefix(8))
@@ -201,13 +264,17 @@ public final class TelemetryStore {
             let lines = LogParsers.readAppendedLines(cursor: &cursor)
             if !lines.isEmpty {
                 let parsed: [TurnRecord]
-                switch item.source {
-                case .agyApp, .agyOrca, .agyCli, .agyIde:
+                switch item.source.family {
+                case "antigravity":
                     parsed = LogParsers.parseAntigravityLines(lines, cursor: &cursor)
-                case .claudeCode:
+                case "claude":
                     parsed = LogParsers.parseClaudeLines(lines, cursor: &cursor)
-                case .codex:
+                case "codex":
                     parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
+                case "pi":
+                    parsed = LogParsers.parsePiLines(lines, cursor: &cursor, modelContextWindows: piModelContextWindows)
+                default:
+                    parsed = []
                 }
                 for var rec in parsed {
                     if rec.durationSec == nil, let t = stepTimings[rec.dedupKey] {
@@ -247,6 +314,22 @@ public final class TelemetryStore {
             }
         }
 
+        // Backfill Pi -> Pi Orca source attribution when Orca domain DB records arrive after initial file scan
+        if orcaAttributionUpdated {
+            var orcaPiCids: Set<String> = []
+            for (path, cursor) in fileCursors where cursor.source == .piOrca {
+                orcaPiCids.insert(cursor.conversationId)
+                _ = path
+            }
+            if !orcaPiCids.isEmpty {
+                for (k, var rec) in turnsByKey where rec.source == .pi && orcaPiCids.contains(rec.conversationId) {
+                    rec.source = .piOrca
+                    turnsByKey[k] = rec
+                    updatedTurns += 1
+                }
+            }
+        }
+
         self.lastScanDurationMs = max(1, Int((Date().timeIntervalSince(t0) * 1000.0).rounded()))
         return updatedTurns
     }
@@ -258,6 +341,95 @@ public final class TelemetryStore {
             return String(last)
         }
         return "(无工作区)"
+    }
+
+    private func loadPiModelsStoreLocked(url: URL) {
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        var windows: [String: Int64] = [:]
+        for (_, provVal) in root {
+            guard let provDict = provVal as? [String: Any],
+                  let models = provDict["models"] as? [[String: Any]] else {
+                continue
+            }
+            for m in models {
+                guard let id = m["id"] as? String, !id.isEmpty,
+                      let ctx = (m["contextWindow"] as? NSNumber)?.int64Value, ctx > 0 else {
+                    continue
+                }
+                let norm = PricingCatalog.normalizeModelName(id)
+                windows[id] = ctx
+                windows[norm] = ctx
+            }
+        }
+        if !windows.isEmpty {
+            self.piModelContextWindows = windows
+        }
+    }
+
+    /// Reads Orca's `agent-session-domain.db` strictly read-only to identify Pi session JSONL files launched by Orca.
+    private func loadOrcaDomainAttributionLocked(dbPath: String) {
+        guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return
+        }
+        let uris = [
+            "file:\(encoded)?mode=ro",
+            "file:\(encoded)?mode=ro&immutable=1",
+        ]
+        for uri in uris {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+                  let handle = db else {
+                if let handle = db { sqlite3_close(handle) }
+                continue
+            }
+            defer { sqlite3_close(handle) }
+            sqlite3_busy_timeout(handle, 120)
+
+            let sql = "SELECT record_json FROM agent_session_records WHERE record_json LIKE '%\"provider\":\"pi\"%' OR record_json LIKE '%\"provider\": \"pi\"%'"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let query = stmt else {
+                continue
+            }
+            defer { sqlite3_finalize(query) }
+
+            var foundPaths: Set<String> = []
+            var stepRc: Int32 = SQLITE_ROW
+            while true {
+                stepRc = sqlite3_step(query)
+                if stepRc != SQLITE_ROW { break }
+                guard let ptr = sqlite3_column_text(query, 0) else { continue }
+                let raw = String(cString: ptr)
+                guard let data = raw.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      (obj["provider"] as? String) == "pi",
+                      let chain = obj["providerHandleChain"] as? [[String: Any]] else {
+                    continue
+                }
+                for link in chain {
+                    if let h = link["handle"] as? [String: Any],
+                       let nativeId = h["nativeId"] as? String,
+                       nativeId.hasSuffix(".jsonl") {
+                        let resolved = URL(fileURLWithPath: nativeId).resolvingSymlinksInPath().path
+                        foundPaths.insert(nativeId)
+                        foundPaths.insert(resolved)
+                    }
+                }
+            }
+            if stepRc == SQLITE_DONE {
+                self.orcaPiSessionPaths.formUnion(foundPaths)
+                return
+            }
+        }
+    }
+
+    private func isOrcaPiSessionPath(_ path: String) -> Bool {
+        if path.contains("-orca-workspaces-") { return true }
+        if orcaPiSessionPaths.contains(path) { return true }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return orcaPiSessionPaths.contains(resolved)
     }
 
     private func loadSQLiteMetadataLocked(dbURL: URL) {
@@ -432,6 +604,7 @@ public final class TelemetryStore {
         startDate: String? = nil,
         endDate: String? = nil,
         sourceFilter: String = "all",
+        hostFilter: String = "all",
         launchAtLogin: Bool = false,
         now: Date = Date()
     ) -> DashboardPayload {
@@ -460,7 +633,7 @@ public final class TelemetryStore {
         let isSingleDay = resolved.isSingleDay
 
         let filtered = allTurns.filter { rec in
-            if !matchesSourceFilter(rec.source, filter: sourceFilter) { return false }
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { return false }
             if let s = startTs, rec.timestamp < s { return false }
             if let e = endTs, rec.timestamp >= e { return false }
             return true
@@ -468,6 +641,7 @@ public final class TelemetryStore {
 
         var overallAcc = BucketAcc()
         var bySourceAcc: [String: BucketAcc] = [:]
+        var byHostAcc: [String: BucketAcc] = [:]
         var byModelAcc: [String: BucketAcc] = [:]
         var byProjectAcc: [String: BucketAcc] = [:]
         var byDayAcc: [String: BucketAcc] = [:]
@@ -502,6 +676,7 @@ public final class TelemetryStore {
 
             overallAcc.add(rec, cost: cost)
             bySourceAcc[rec.source.rawValue, default: BucketAcc()].add(rec, cost: cost)
+            byHostAcc[rec.source.host.rawValue, default: BucketAcc()].add(rec, cost: cost)
             byModelAcc[rec.model, default: BucketAcc()].add(rec, cost: cost)
             byProjectAcc[rec.project, default: BucketAcc()].add(rec, cost: cost)
             byDayAcc[dayKey, default: BucketAcc()].add(rec, cost: cost)
@@ -619,7 +794,7 @@ public final class TelemetryStore {
             return NamedBucketItem(name: k, stats: (byHourAcc[k] ?? BucketAcc()).finalize())
         }
 
-        let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
+        let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
 
         return DashboardPayload(
             appName: AppInfo.name,
@@ -632,6 +807,7 @@ public final class TelemetryStore {
             endDate: resolved.normEnd,
             isSingleDay: isSingleDay,
             sourceFilter: sourceFilter,
+            hostFilter: hostFilter,
             generatedAt: fullFmt.string(from: now),
             scanMs: scanMs,
             trackedFiles: tracked,
@@ -642,6 +818,7 @@ public final class TelemetryStore {
             historicalAlerts: Array(historicalAlerts.prefix(40)),
             mutedAlertsCount: mutedCount,
             bySource: sortNamedBuckets(bySourceAcc),
+            byHost: sortNamedBuckets(byHostAcc),
             byModel: sortNamedBuckets(byModelAcc),
             byProject: sortNamedBuckets(byProjectAcc),
             byDay: dayItems,
@@ -654,13 +831,13 @@ public final class TelemetryStore {
         )
     }
 
-    public func livePulse(sourceFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
+    public func livePulse(sourceFilter: String = "all", hostFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
         lock.lock()
         let allTurns = Array(turnsByKey.values)
         lock.unlock()
         let fullFmt = DateFormatter()
         fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, now: now, formatter: fullFmt)
+        return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
     }
 
     public func sessionDrilldown(conversationId: String) -> SessionDrilldownPayload? {
@@ -743,14 +920,16 @@ public final class TelemetryStore {
         dateString: String?,
         startDate: String? = nil,
         endDate: String? = nil,
-        sourceFilter: String
+        sourceFilter: String,
+        hostFilter: String = "all"
     ) -> String {
         let snap = snapshot(
             range: range,
             dateString: dateString,
             startDate: startDate,
             endDate: endDate,
-            sourceFilter: sourceFilter
+            sourceFilter: sourceFilter,
+            hostFilter: hostFilter
         )
         var lines: [String] = []
         lines.append("last_active,source,project,title,conversation_id,model,reqs,total_tokens,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,active_context_tokens,cache_hit_pct,tool_calls,est_cost_usd,alerts")
@@ -784,6 +963,7 @@ public final class TelemetryStore {
     private func computeLivePulse(
         allTurns: [TurnRecord],
         sourceFilter: String,
+        hostFilter: String,
         now: Date,
         formatter: DateFormatter
     ) -> LivePulseSnapshot {
@@ -811,7 +991,7 @@ public final class TelemetryStore {
         var activeMap: [String: (latest: TurnRecord, cost: Double)] = [:]
 
         for rec in allTurns {
-            if !matchesSourceFilter(rec.source, filter: sourceFilter) { continue }
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
             if rec.timestamp >= win15m && rec.timestamp <= nowTs + 5.0 {
                 let ageSec = max(0.0, nowTs - rec.timestamp)
                 let minAgo = min(14, Int(ageSec / 60.0))
@@ -1012,17 +1192,29 @@ public final class TelemetryStore {
         return alerts
     }
 
-    private func matchesSourceFilter(_ src: AgentSource, filter: String) -> Bool {
-        switch filter {
+    private func matchesFilters(_ src: AgentSource, sourceFilter: String, hostFilter: String) -> Bool {
+        let agentOk: Bool
+        switch sourceFilter {
+        case "all", "": agentOk = true
+        case "antigravity", "agy": agentOk = (src.family == "antigravity")
+        case "claude": agentOk = (src.family == "claude")
+        case "codex": agentOk = (src.family == "codex")
+        case "pi": agentOk = (src.family == "pi")
+        case "orca": agentOk = (src.host == .orca)
+        case "native": agentOk = (src.host == .native)
+        case "app", "agy-app": agentOk = (src == .agyApp)
+        case "agy-orca": agentOk = (src == .agyOrca)
+        case "cli", "agy-cli": agentOk = (src == .agyCli)
+        case "ide", "agy-ide": agentOk = (src == .agyIde)
+        default: agentOk = (src.rawValue == sourceFilter)
+        }
+        guard agentOk else { return false }
+
+        switch hostFilter {
         case "all", "": return true
-        case "antigravity", "agy": return src.family == "antigravity"
-        case "orca", "agy-orca": return src == .agyOrca
-        case "app", "agy-app": return src == .agyApp
-        case "cli", "agy-cli": return src == .agyCli
-        case "ide", "agy-ide": return src == .agyIde
-        case "claude", "claude-code": return src == .claudeCode
-        case "codex": return src == .codex
-        default: return src.rawValue == filter
+        case "native": return src.host == .native
+        case "orca": return src.host == .orca
+        default: return true
         }
     }
 
