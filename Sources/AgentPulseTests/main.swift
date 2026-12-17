@@ -737,5 +737,118 @@ do {
     }
 }
 
+// 10. Test Feature 3: 16-week GitHub-style Daily Consumption Heatmap (alignment, levels 0..4, streaks, peak, range independence, filter isolation, JSON keys)
+do {
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let cal = Calendar.current
+    let now = cal.date(bySettingHour: 15, minute: 0, second: 0, of: Date())!
+    let dayFmt = DateFormatter()
+    dayFmt.dateFormat = "yyyy-MM-dd"
+    dayFmt.timeZone = cal.timeZone
+    let iso = ISO8601DateFormatter()
+
+    func dayOffsetDate(_ daysAgo: Int) -> Date {
+        cal.date(byAdding: .day, value: -daysAgo, to: now)!
+    }
+
+    // Seed AGY native turns on days:
+    // - today (0d): 100,000 tokens (peak!)
+    // - yesterday (1d): 20,000 tokens
+    // - 2d ago: 5,000 tokens (creates 3-day current streak: 2d, 1d, 0d)
+    // - 10d, 11d, 12d, 13d ago: 1,000 / 2,000 / 3,000 / 4,000 tokens (creates 4-day longest streak!)
+    // - 130d ago: 500,000 tokens (outside 16-week grid -> MUST be excluded!)
+    let agyDir = tmp.appendingPathComponent(".gemini/antigravity/brain/hm-agy/.system_generated/logs")
+    try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+    let agyEntries: [(Int, Int, Int64, Int64, Int64)] = [
+        (1, 130, 400_000, 99_000, 1_000),
+        (2, 13, 800, 100, 100),     // 1,000
+        (3, 12, 1_500, 300, 200),   // 2,000
+        (4, 11, 2_000, 700, 300),   // 3,000
+        (5, 10, 3_000, 600, 400),   // 4,000
+        (6, 2, 4_000, 500, 500),    // 5,000
+        (7, 1, 15_000, 4_000, 1_000), // 20,000
+        (8, 0, 80_000, 18_000, 2_000), // 100,000
+    ]
+    let agyLog = agyEntries.map { (step, dAgo, inp, cr, out) in
+        let ts = iso.string(from: dayOffsetDate(dAgo))
+        return #"{"step_index":\#(step),"created_at":"\#(ts)","model":"gemini-4-neon","input_tokens":\#(inp),"cache_read_tokens":\#(cr),"output_tokens":\#(out)}"#
+    }.joined(separator: "\n") + "\n"
+    try agyLog.write(to: agyDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+    // Seed Codex Orca turn ONLY on yesterday (1d ago) and 2d ago (today=0 -> tests yesterday-anchored current streak!)
+    let codexDir = tmp.appendingPathComponent(".codex/sessions/2026/12/17")
+    try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+    let cxLog = [
+        #"{"type":"session_meta","payload":{"id":"hm-cx-orca","cwd":"/Users/test/repo","originator":"orca_desktop"}}"#,
+        #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"type":"event_msg","timestamp":"\#(iso.string(from: dayOffsetDate(2)))","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":8000,"cached_input_tokens":6000,"output_tokens":500,"reasoning_output_tokens":200},"total_token_usage":{"input_tokens":8000,"cached_input_tokens":6000,"output_tokens":500}}}}"#,
+        #"{"type":"event_msg","timestamp":"\#(iso.string(from: dayOffsetDate(1)))","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":12000,"cached_input_tokens":10000,"output_tokens":1000,"reasoning_output_tokens":400},"total_token_usage":{"input_tokens":20000,"cached_input_tokens":16000,"output_tokens":1500}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    try cxLog.write(to: codexDir.appendingPathComponent("hm-cx-orca.jsonl"), atomically: true, encoding: .utf8)
+
+    let store = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmp),
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    _ = store.refreshIncremental()
+
+    let snapToday = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", now: now)
+    let snap5h    = store.snapshot(range: .fiveHours, sourceFilter: "all", hostFilter: "all", now: now)
+    let snap30d   = store.snapshot(range: .thirtyDays, sourceFilter: "all", hostFilter: "all", now: now)
+    let hm = snapToday.heatmap
+
+    // Calendar-range independence
+    expect(hm == snap5h.heatmap && hm == snap30d.heatmap, "Heatmap is independent of selected calendar range")
+
+    // Day count & Monday alignment & ends on today
+    expect(hm.days.count >= 106 && hm.days.count <= 112, "16-week heatmap has 106..112 days, got \(hm.days.count)")
+    if let firstDate = hm.days.first.flatMap({ dayFmt.date(from: $0.date) }) {
+        expect(cal.component(.weekday, from: firstDate) == 2, "Heatmap starts cleanly on Monday (weekday==2), got \(cal.component(.weekday, from: firstDate))")
+    } else {
+        expect(false, "Heatmap first day missing/unparseable")
+    }
+    expect(hm.days.last?.date == dayFmt.string(from: now), "Heatmap ends on today (\(dayFmt.string(from: now))), got \(hm.days.last?.date ?? "nil")")
+
+    // Summary stats (130d ago turn excluded!)
+    let expectedTotal: Int64 = 1_000 + 2_000 + 3_000 + 4_000 + (5_000 + 8_500) + (20_000 + 13_000) + 100_000
+    expect(hm.activeDays == 7, "Heatmap activeDays == 7 (130d excluded), got \(hm.activeDays)")
+    expect(hm.totalTokens == expectedTotal, "Heatmap totalTokens == \(expectedTotal), got \(hm.totalTokens)")
+    expect(hm.peakDate == dayFmt.string(from: now) && hm.peakTotal == 100_000, "Heatmap peak is today (100,000), got \(hm.peakDate ?? "nil") / \(hm.peakTotal)")
+    expect(hm.currentStreakDays == 3, "Heatmap currentStreakDays == 3, got \(hm.currentStreakDays)")
+    expect(hm.longestStreakDays == 4, "Heatmap longestStreakDays == 4, got \(hm.longestStreakDays)")
+
+    // Intensity levels 0..4 check
+    let zeroCells = hm.days.filter { $0.total == 0 }
+    expect(zeroCells.allSatisfy { $0.level == 0 }, "All 0-token heatmap days have level == 0")
+    let levelsPresent = Set(hm.days.filter { $0.total > 0 }.map { $0.level })
+    expect(levelsPresent == Set([1, 2, 3, 4]), "Spread non-zero days span all levels 1..4, got \(levelsPresent)")
+    expect(hm.days.last?.level == 4, "Peak day gets level 4")
+
+    // Source/Host isolation + yesterday-anchored current streak (today=0, yesterday & 2d ago active -> currentStreak=2)
+    let hmOrca = store.snapshot(range: .today, sourceFilter: "codex", hostFilter: "orca", now: now).heatmap
+    expect(hmOrca.activeDays == 2 && hmOrca.totalTokens == 21_500, "codex × orca isolates heatmap (active=2, total=21500), got active=\(hmOrca.activeDays) total=\(hmOrca.totalTokens)")
+    expect(hmOrca.currentStreakDays == 2 && hmOrca.longestStreakDays == 2, "Yesterday-anchored current streak == 2 when today is 0, got cur=\(hmOrca.currentStreakDays) long=\(hmOrca.longestStreakDays)")
+    expect(hmOrca.peakDate == dayFmt.string(from: dayOffsetDate(1)) && hmOrca.peakTotal == 13_000, "Orca heatmap peak is yesterday (13000)")
+    let yestCell = hmOrca.days.first { $0.date == dayFmt.string(from: dayOffsetDate(1)) }
+    expect(yestCell?.reasoning == 400 && (yestCell?.estCostUsd ?? 0) > 0, "Heatmap cell carries reasoning=400 and estCostUsd > 0")
+
+    // Empty filtered heatmap
+    let hmEmpty = store.snapshot(range: .today, sourceFilter: "pi", hostFilter: "all", now: now).heatmap
+    expect(hmEmpty.activeDays == 0 && hmEmpty.currentStreakDays == 0 && hmEmpty.longestStreakDays == 0 && hmEmpty.peakDate == nil && hmEmpty.peakTotal == 0,
+           "Empty filtered heatmap resets all stats cleanly")
+
+    // JSON keys verification
+    let enc = JSONEncoder()
+    if let data = try? enc.encode(snapToday), let jsonStr = String(data: data, encoding: .utf8) {
+        expect(jsonStr.contains("\"heatmap\"") && jsonStr.contains("\"active_days\"") && jsonStr.contains("\"current_streak_days\"") && jsonStr.contains("\"longest_streak_days\"") && jsonStr.contains("\"peak_date\"") && jsonStr.contains("\"peak_total\"") && jsonStr.contains("\"total_tokens\""),
+               "JSON contains all heatmap payload keys")
+    } else {
+        expect(false, "Failed to encode DashboardPayload with heatmap")
+    }
+}
+
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

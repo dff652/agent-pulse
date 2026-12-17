@@ -812,6 +812,7 @@ public final class TelemetryStore {
 
         let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
         let billingWindows = computeBillingWindows(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
+        let heatmap = computeHeatmap(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, cal: cal, dayFmt: dayFmt)
 
         return DashboardPayload(
             appName: AppInfo.name,
@@ -832,6 +833,7 @@ public final class TelemetryStore {
             overall: overallAcc.finalize(),
             livePulse: livePulse,
             billingWindows: billingWindows,
+            heatmap: heatmap,
             alerts: Array(activeAlerts.prefix(30)),
             historicalAlerts: Array(historicalAlerts.prefix(40)),
             mutedAlertsCount: mutedCount,
@@ -1224,6 +1226,151 @@ public final class TelemetryStore {
                 resetsInSec: resets7d,
                 dailyBuckets: dailyBuckets
             )
+        )
+    }
+
+    /// Computes a 16-week calendar-aligned (Monday..Sunday) daily consumption heatmap ending on `now`'s local date,
+    /// respecting `sourceFilter` & `hostFilter` (independent of selected calendar `range`).
+    private func computeHeatmap(
+        allTurns: [TurnRecord],
+        sourceFilter: String,
+        hostFilter: String,
+        now: Date,
+        cal: Calendar,
+        dayFmt: DateFormatter
+    ) -> HeatmapPayload {
+        let todayStart = cal.startOfDay(for: now)
+        let weekday = cal.component(.weekday, from: todayStart) // 1=Sun, 2=Mon .. 7=Sat
+        let mondayOffset = (weekday + 5) % 7 // Mon->0 .. Sun->6
+        let thisMonday = cal.date(byAdding: .day, value: -mondayOffset, to: todayStart)!
+        let gridStart = cal.date(byAdding: .day, value: -15 * 7, to: thisMonday)!
+        let tomorrowStart = cal.date(byAdding: .day, value: 1, to: todayStart)!
+
+        let gridStartTs = gridStart.timeIntervalSince1970
+        let tomorrowTs = tomorrowStart.timeIntervalSince1970
+
+        var dayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)] = [:]
+        for rec in allTurns {
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+            if rec.timestamp < gridStartTs || rec.timestamp >= tomorrowTs { continue }
+            let dk = dayFmt.string(from: Date(timeIntervalSince1970: rec.timestamp))
+            let cost = pricing.estimate(
+                model: rec.model,
+                input: rec.inputTokens,
+                cacheRead: rec.cacheReadTokens,
+                cacheWrite: rec.cacheWriteTokens,
+                output: rec.outputTokens
+            ).costUsd
+            let cur = dayTotals[dk] ?? (0, 0, 0.0, 0)
+            let reas = min(max(0, rec.reasoningTokens), max(0, rec.outputTokens))
+            dayTotals[dk] = (cur.total + rec.totalTokens, cur.reqs + 1, cur.cost + cost, cur.reasoning + reas)
+        }
+
+        // Build ordered continuous day list from gridStart (Monday) through todayStart (inclusive)
+        var rawCells: [HeatmapDayCell] = []
+        var nonZeroTotals: [Int64] = []
+        var peakDate: String? = nil
+        var peakTotal: Int64 = 0
+        var totalTokens: Int64 = 0
+        var activeDays = 0
+
+        var cur = gridStart
+        var guardDays = 0
+        while cur <= todayStart && guardDays < 120 {
+            let dk = dayFmt.string(from: cur)
+            let entry = dayTotals[dk] ?? (0, 0, 0.0, 0)
+            let roundedCost = (entry.cost * 1000.0).rounded() / 1000.0
+            rawCells.append(HeatmapDayCell(
+                date: dk,
+                total: entry.total,
+                reqs: entry.reqs,
+                estCostUsd: roundedCost,
+                reasoning: entry.reasoning,
+                level: 0
+            ))
+            if entry.total > 0 {
+                activeDays += 1
+                totalTokens += entry.total
+                nonZeroTotals.append(entry.total)
+                if entry.total >= peakTotal {
+                    peakTotal = entry.total
+                    peakDate = dk
+                }
+            }
+            guard let next = cal.date(byAdding: .day, value: 1, to: cur) else { break }
+            cur = next
+            guardDays += 1
+        }
+
+        // Quantize non-zero totals into levels 1..4 (quartiles when well-spread, else sqrt/power scale)
+        nonZeroTotals.sort()
+        let nzCount = nonZeroTotals.count
+        var useQuartiles = false
+        var p25: Int64 = 0
+        var p50: Int64 = 0
+        var p75: Int64 = 0
+        if nzCount >= 4 {
+            p25 = nonZeroTotals[Int(Double(nzCount - 1) * 0.25)]
+            p50 = nonZeroTotals[Int(Double(nzCount - 1) * 0.50)]
+            p75 = nonZeroTotals[Int(Double(nzCount - 1) * 0.75)]
+            if p25 > 0 && p50 > p25 && p75 > p50 {
+                useQuartiles = true
+            }
+        }
+
+        for idx in rawCells.indices {
+            let v = rawCells[idx].total
+            guard v > 0 else {
+                rawCells[idx].level = 0
+                continue
+            }
+            if useQuartiles {
+                if v <= p25 { rawCells[idx].level = 1 }
+                else if v <= p50 { rawCells[idx].level = 2 }
+                else if v <= p75 { rawCells[idx].level = 3 }
+                else { rawCells[idx].level = 4 }
+            } else {
+                let ratio = peakTotal > 0 ? pow(Double(v) / Double(peakTotal), 0.5) : 0.0
+                if ratio > 0.75 { rawCells[idx].level = 4 }
+                else if ratio > 0.50 { rawCells[idx].level = 3 }
+                else if ratio > 0.25 { rawCells[idx].level = 2 }
+                else { rawCells[idx].level = 1 }
+            }
+        }
+
+        // Longest streak across the window
+        var longestStreak = 0
+        var running = 0
+        for cell in rawCells {
+            if cell.total > 0 {
+                running += 1
+                if running > longestStreak { longestStreak = running }
+            } else {
+                running = 0
+            }
+        }
+
+        // Current streak (counting backwards from today, or yesterday if today has 0 activity yet)
+        var currentStreak = 0
+        if !rawCells.isEmpty {
+            var idx = rawCells.count - 1
+            if rawCells[idx].total == 0 && idx > 0 && rawCells[idx - 1].total > 0 {
+                idx -= 1
+            }
+            while idx >= 0 && rawCells[idx].total > 0 {
+                currentStreak += 1
+                idx -= 1
+            }
+        }
+
+        return HeatmapPayload(
+            days: rawCells,
+            activeDays: activeDays,
+            currentStreakDays: currentStreak,
+            longestStreakDays: longestStreak,
+            peakDate: peakDate,
+            peakTotal: peakTotal,
+            totalTokens: totalTokens
         )
     }
 

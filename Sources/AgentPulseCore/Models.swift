@@ -493,6 +493,75 @@ public struct BillingWindowsPayload: Codable, Equatable {
     }
 }
 
+public struct HeatmapDayCell: Codable, Equatable {
+    public var date: String
+    public var total: Int64
+    public var reqs: Int
+    public var estCostUsd: Double
+    public var reasoning: Int64
+    /// Intensity level 0 (no activity) .. 4 (peak tier)
+    public var level: Int
+
+    public init(
+        date: String,
+        total: Int64 = 0,
+        reqs: Int = 0,
+        estCostUsd: Double = 0,
+        reasoning: Int64 = 0,
+        level: Int = 0
+    ) {
+        self.date = date
+        self.total = total
+        self.reqs = reqs
+        self.estCostUsd = estCostUsd
+        self.reasoning = reasoning
+        self.level = level
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date, total, reqs, reasoning, level
+        case estCostUsd = "est_cost_usd"
+    }
+}
+
+public struct HeatmapPayload: Codable, Equatable {
+    public var days: [HeatmapDayCell]
+    public var activeDays: Int
+    public var currentStreakDays: Int
+    public var longestStreakDays: Int
+    public var peakDate: String?
+    public var peakTotal: Int64
+    public var totalTokens: Int64
+
+    public init(
+        days: [HeatmapDayCell] = [],
+        activeDays: Int = 0,
+        currentStreakDays: Int = 0,
+        longestStreakDays: Int = 0,
+        peakDate: String? = nil,
+        peakTotal: Int64 = 0,
+        totalTokens: Int64 = 0
+    ) {
+        self.days = days
+        self.activeDays = activeDays
+        self.currentStreakDays = currentStreakDays
+        self.longestStreakDays = longestStreakDays
+        self.peakDate = peakDate
+        self.peakTotal = peakTotal
+        self.totalTokens = totalTokens
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case days
+        case activeDays = "active_days"
+        case currentStreakDays = "current_streak_days"
+        case longestStreakDays = "longest_streak_days"
+        case peakDate = "peak_date"
+        case peakTotal = "peak_total"
+        case totalTokens = "total_tokens"
+    }
+}
+
 public struct DashboardPayload: Codable, Equatable {
     public var appName: String
     public var appVersion: String
@@ -512,6 +581,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var overall: BucketStats
     public var livePulse: LivePulseSnapshot
     public var billingWindows: BillingWindowsPayload
+    public var heatmap: HeatmapPayload
     /// Active (recent) alerts that need immediate attention — drives red badge count
     public var alerts: [AlertItem]
     /// Historical (inactive) alerts within the queried window
@@ -530,7 +600,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var pricingRules: [PricingRuleRow]
 
     enum CodingKeys: String, CodingKey {
-        case window, range, date, overall, alerts, settings
+        case window, range, date, overall, heatmap, alerts, settings
         case appName = "app_name"
         case appVersion = "app_version"
         case repoUrl = "repo_url"
