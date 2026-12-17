@@ -795,6 +795,7 @@ public final class TelemetryStore {
         }
 
         let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
+        let billingWindows = computeBillingWindows(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
 
         return DashboardPayload(
             appName: AppInfo.name,
@@ -814,6 +815,7 @@ public final class TelemetryStore {
             orcaSessionDirs: orcaDirs,
             overall: overallAcc.finalize(),
             livePulse: livePulse,
+            billingWindows: billingWindows,
             alerts: Array(activeAlerts.prefix(30)),
             historicalAlerts: Array(historicalAlerts.prefix(40)),
             mutedAlertsCount: mutedCount,
@@ -1116,6 +1118,97 @@ public final class TelemetryStore {
         )
     }
 
+    private func computeBillingWindows(
+        allTurns: [TurnRecord],
+        sourceFilter: String,
+        hostFilter: String,
+        now: Date,
+        formatter: DateFormatter
+    ) -> BillingWindowsPayload {
+        let nowTs = now.timeIntervalSince1970
+        let win5hSec: TimeInterval = 5.0 * 3600.0
+        let win7dSec: TimeInterval = 7.0 * 86400.0
+        let cutoff5h = nowTs - win5hSec
+        let cutoff7d = nowTs - win7dSec
+        let upperBound = nowTs + 5.0
+
+        var acc5h = BucketAcc()
+        var acc7d = BucketAcc()
+        var oldest5h: TimeInterval? = nil
+        var oldest7d: TimeInterval? = nil
+        var hourlyBuckets = [Int64](repeating: 0, count: 5)
+        var dailyBuckets = [Int64](repeating: 0, count: 7)
+
+        for rec in allTurns {
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+            if rec.timestamp < cutoff7d || rec.timestamp > upperBound { continue }
+
+            let cost = pricing.estimate(
+                model: rec.model,
+                input: rec.inputTokens,
+                cacheRead: rec.cacheReadTokens,
+                cacheWrite: rec.cacheWriteTokens,
+                output: rec.outputTokens
+            )
+            let ageSec = max(0.0, nowTs - rec.timestamp)
+
+            acc7d.add(rec, cost: cost)
+            if let o7 = oldest7d {
+                if rec.timestamp < o7 { oldest7d = rec.timestamp }
+            } else {
+                oldest7d = rec.timestamp
+            }
+            let dayAgo = min(6, Int(ageSec / 86400.0))
+            dailyBuckets[6 - dayAgo] += rec.totalTokens
+
+            if rec.timestamp >= cutoff5h {
+                acc5h.add(rec, cost: cost)
+                if let o5 = oldest5h {
+                    if rec.timestamp < o5 { oldest5h = rec.timestamp }
+                } else {
+                    oldest5h = rec.timestamp
+                }
+                let hourAgo = min(4, Int(ageSec / 3600.0))
+                hourlyBuckets[4 - hourAgo] += rec.totalTokens
+            }
+        }
+
+        let resets5h: Int
+        let oldest5hStr: String?
+        if let o5 = oldest5h {
+            resets5h = min(Int(win5hSec), max(0, Int((o5 + win5hSec) - nowTs)))
+            oldest5hStr = formatter.string(from: Date(timeIntervalSince1970: o5))
+        } else {
+            resets5h = 0
+            oldest5hStr = nil
+        }
+
+        let resets7d: Int
+        let oldest7dStr: String?
+        if let o7 = oldest7d {
+            resets7d = min(Int(win7dSec), max(0, Int((o7 + win7dSec) - nowTs)))
+            oldest7dStr = formatter.string(from: Date(timeIntervalSince1970: o7))
+        } else {
+            resets7d = 0
+            oldest7dStr = nil
+        }
+
+        return BillingWindowsPayload(
+            window5h: RollingWindow5h(
+                stats: acc5h.finalize(),
+                oldestTurnAt: oldest5hStr,
+                resetsInSec: resets5h,
+                hourlyBuckets: hourlyBuckets
+            ),
+            window7d: RollingWindow7d(
+                stats: acc7d.finalize(),
+                oldestTurnAt: oldest7dStr,
+                resetsInSec: resets7d,
+                dailyBuckets: dailyBuckets
+            )
+        )
+    }
+
     private func detectAlertsForSession(
         turns: [TurnRecord],
         formatter: DateFormatter,
@@ -1256,6 +1349,13 @@ public final class TelemetryStore {
         let todayStart = cal.startOfDay(for: now)
         let todayStr = dayFmt.string(from: todayStart)
         switch range {
+        case .fiveHours:
+            let start = now.addingTimeInterval(-5.0 * 3600.0)
+            let hmFmt = DateFormatter()
+            hmFmt.dateFormat = "HH:mm"
+            hmFmt.timeZone = cal.timeZone
+            let label = "近 5 小时 (\(hmFmt.string(from: start)) ~ \(hmFmt.string(from: now)))"
+            return (start.timeIntervalSince1970, nil, label, true, nil, nil)
         case .today:
             return (todayStart.timeIntervalSince1970, nil, "今天 (\(todayStr))", true, todayStr, todayStr)
         case .sevenDays:
@@ -1371,4 +1471,22 @@ public func formatRatePerSec(_ v: Double) -> String {
     if a >= 10 { return String(format: "%.0f", v) }
     if a > 0 { return String(format: "%.1f", v) }
     return "0"
+}
+
+public func formatCountdown(_ sec: Int) -> String {
+    let s = max(0, sec)
+    if s == 0 { return "0m" }
+    let days = s / 86_400
+    let hours = (s % 86_400) / 3_600
+    let mins = (s % 3_600) / 60
+    if days > 0 {
+        return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+    }
+    if hours > 0 {
+        return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h"
+    }
+    if mins > 0 {
+        return "\(mins)m"
+    }
+    return "<1m"
 }

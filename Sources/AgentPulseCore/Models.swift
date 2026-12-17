@@ -65,6 +65,7 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
 }
 
 public enum TimeRange: String, Codable, CaseIterable {
+    case fiveHours = "5h"
     case today = "today"
     case sevenDays = "7d"
     case thirtyDays = "30d"
@@ -410,6 +411,75 @@ public struct PricingRuleRow: Codable, Equatable {
     public var price: ModelPrice
 }
 
+public struct RollingWindow5h: Codable, Equatable {
+    public var stats: BucketStats
+    public var oldestTurnAt: String?
+    public var resetsInSec: Int
+    /// 5 hourly token buckets (oldest hour -> most recent hour)
+    public var hourlyBuckets: [Int64]
+
+    public init(
+        stats: BucketStats,
+        oldestTurnAt: String? = nil,
+        resetsInSec: Int = 0,
+        hourlyBuckets: [Int64] = [Int64](repeating: 0, count: 5)
+    ) {
+        self.stats = stats
+        self.oldestTurnAt = oldestTurnAt
+        self.resetsInSec = resetsInSec
+        self.hourlyBuckets = hourlyBuckets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case stats
+        case oldestTurnAt = "oldest_turn_at"
+        case resetsInSec = "resets_in_sec"
+        case hourlyBuckets = "hourly_buckets"
+    }
+}
+
+public struct RollingWindow7d: Codable, Equatable {
+    public var stats: BucketStats
+    public var oldestTurnAt: String?
+    public var resetsInSec: Int
+    /// 7 daily token buckets (oldest day -> most recent day)
+    public var dailyBuckets: [Int64]
+
+    public init(
+        stats: BucketStats,
+        oldestTurnAt: String? = nil,
+        resetsInSec: Int = 0,
+        dailyBuckets: [Int64] = [Int64](repeating: 0, count: 7)
+    ) {
+        self.stats = stats
+        self.oldestTurnAt = oldestTurnAt
+        self.resetsInSec = resetsInSec
+        self.dailyBuckets = dailyBuckets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case stats
+        case oldestTurnAt = "oldest_turn_at"
+        case resetsInSec = "resets_in_sec"
+        case dailyBuckets = "daily_buckets"
+    }
+}
+
+public struct BillingWindowsPayload: Codable, Equatable {
+    public var window5h: RollingWindow5h
+    public var window7d: RollingWindow7d
+
+    public init(window5h: RollingWindow5h, window7d: RollingWindow7d) {
+        self.window5h = window5h
+        self.window7d = window7d
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case window5h = "window_5h"
+        case window7d = "window_7d"
+    }
+}
+
 public struct DashboardPayload: Codable, Equatable {
     public var appName: String
     public var appVersion: String
@@ -428,6 +498,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var orcaSessionDirs: Int
     public var overall: BucketStats
     public var livePulse: LivePulseSnapshot
+    public var billingWindows: BillingWindowsPayload
     /// Active (recent) alerts that need immediate attention — drives red badge count
     public var alerts: [AlertItem]
     /// Historical (inactive) alerts within the queried window
@@ -460,6 +531,7 @@ public struct DashboardPayload: Codable, Equatable {
         case trackedFiles = "tracked_files"
         case orcaSessionDirs = "orca_session_dirs"
         case livePulse = "live_pulse"
+        case billingWindows = "billing_windows"
         case historicalAlerts = "historical_alerts"
         case mutedAlertsCount = "muted_alerts_count"
         case bySource = "by_source"

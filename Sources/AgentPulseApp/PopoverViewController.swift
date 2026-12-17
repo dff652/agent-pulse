@@ -51,7 +51,7 @@ final class PopoverViewController: NSViewController {
         let host = NSHostingController(rootView: rootView)
         self.hostingController = host
         self.addChild(host)
-        host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 604)
+        host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 668)
         self.view = host.view
     }
 
@@ -113,6 +113,7 @@ struct PopoverContentView: View {
             if let snap = model.snap {
                 topDualCards(snap)
                 cacheHealthCard(snap)
+                billingWindowsStrip(snap)
                 if snap.bySource.count > 1 {
                     channelShareStrip(items: snap.bySource, total: snap.overall.total)
                 }
@@ -133,7 +134,7 @@ struct PopoverContentView: View {
         .padding(.horizontal, 14)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .frame(width: 416, height: 604, alignment: .top)
+        .frame(width: 416, height: 668, alignment: .top)
     }
 
     // MARK: - Header
@@ -406,6 +407,74 @@ struct PopoverContentView: View {
         }
     }
 
+    // MARK: - Rolling Billing Block Strip (5h & 7d)
+
+    private func billingWindowsStrip(_ snap: DashboardPayload) -> some View {
+        let w5 = snap.billingWindows.window5h
+        let w7 = snap.billingWindows.window7d
+        return HStack(spacing: 8) {
+            billingBlockHalf(
+                title: "5h 滚动窗",
+                accent: .accentColor,
+                stats: w5.stats,
+                resetsInSec: w5.resetsInSec,
+                oldestTurnAt: w5.oldestTurnAt
+            )
+            Divider()
+                .frame(height: 36)
+            billingBlockHalf(
+                title: "7d 滚动窗",
+                accent: .purple,
+                stats: w7.stats,
+                resetsInSec: w7.resetsInSec,
+                oldestTurnAt: w7.oldestTurnAt
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(cardBackground)
+    }
+
+    private func billingBlockHalf(
+        title: String,
+        accent: Color,
+        stats: BucketStats,
+        resetsInSec: Int,
+        oldestTurnAt: String?
+    ) -> some View {
+        let resetText = stats.reqs > 0 ? "\(formatCountdown(resetsInSec))回落" : "空窗"
+        let tip = oldestTurnAt.map { "\(title) 最早记录: \($0)" } ?? "\(title) 暂无消耗"
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(accent)
+                Spacer(minLength: 2)
+                Text(resetText)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(formatCompact(stats.total))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Text("\(stats.reqs)r")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(String(format: "$%.2f", stats.estCostUsd))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(accent)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(tip)
+    }
+
     // MARK: - Channel Share Strip
 
     private func channelShareStrip(items: [NamedBucketItem], total: Int64) -> some View {
@@ -474,7 +543,7 @@ struct PopoverContentView: View {
                     }
                     .padding(.vertical, 1)
                 }
-                .frame(maxHeight: 205)
+                .frame(maxHeight: 196)
             }
         }
     }

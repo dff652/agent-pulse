@@ -500,5 +500,114 @@ do {
     expect(store.snapshot(range: .today, sourceFilter: "orca", hostFilter: "all", now: now).overall.reqs == 4, "legacy -s orca returns all 4 Orca agents")
 }
 
+// 8. Test 5h & 7d Rolling Billing Block Windows (window boundaries, resets_in_sec, buckets, -r 5h, sourceFilter/hostFilter isolation, JSON keys)
+do {
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    // Pin 'now' to 15:00 local time so all relative offsets are deterministic
+    let now = Calendar.current.date(bySettingHour: 15, minute: 0, second: 0, of: Date())!
+    let iso = ISO8601DateFormatter()
+
+    let t30m = iso.string(from: now.addingTimeInterval(-30 * 60))               // inside 5h (bucket 4: 0..1h ago)
+    let t3h  = iso.string(from: now.addingTimeInterval(-3 * 3600))             // inside 5h (bucket 1: 3..4h ago), oldest in 5h -> resets in 2h (7200s)
+    let t6h  = iso.string(from: now.addingTimeInterval(-6 * 3600))             // outside 5h, inside 7d (bucket 6: 0..1d ago)
+    let t3d  = iso.string(from: now.addingTimeInterval(-3 * 86400 - 3600))     // outside 5h, inside 7d (bucket 3: 3..4d ago), oldest in 7d -> resets in 4d - 1h (342000s)
+    let t8d  = iso.string(from: now.addingTimeInterval(-8 * 86400))            // older than 7d -> excluded from both 5h and 7d
+
+    // AGY native session: turns at 30m, 3h, 6h, 3d, 8d
+    let agyDir = tmp.appendingPathComponent(".gemini/antigravity/brain/bw-agy/.system_generated/logs")
+    try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+    let agyLines = [
+        #"{"step_index":1,"created_at":"\#(t8d)","model":"gemini-4-neon","input_tokens":90000,"cache_read_tokens":0,"output_tokens":1000}"#,   // 91,000 (>7d)
+        #"{"step_index":2,"created_at":"\#(t3d)","model":"gemini-4-neon","input_tokens":10000,"cache_read_tokens":30000,"output_tokens":500}"#, // 40,500 (7d only)
+        #"{"step_index":3,"created_at":"\#(t6h)","model":"gemini-4-neon","input_tokens":5000,"cache_read_tokens":15000,"output_tokens":500}"#,  // 20,500 (7d only)
+        #"{"step_index":4,"created_at":"\#(t3h)","model":"gemini-4-neon","input_tokens":2000,"cache_read_tokens":8000,"output_tokens":500}"#,   // 10,500 (5h + 7d)
+        #"{"step_index":5,"created_at":"\#(t30m)","model":"gemini-4-neon","input_tokens":1000,"cache_read_tokens":4000,"output_tokens":500}"#,  // 5,500  (5h + 7d)
+    ].joined(separator: "\n") + "\n"
+    try agyLines.write(to: agyDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+    // Codex Orca session: 1 turn at 1h ago (inside 5h) + 1 turn at 2d ago (inside 7d)
+    let t1h = iso.string(from: now.addingTimeInterval(-3600))                  // 1h ago -> resets in 4h (14400s) for codex-orca alone
+    let t2d = iso.string(from: now.addingTimeInterval(-2 * 86400))             // 2d ago -> resets in 5d (432000s) for codex-orca alone
+    let codexDir = tmp.appendingPathComponent(".codex/sessions/2026/12/17")
+    try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+    let codexLines = [
+        #"{"type":"session_meta","payload":{"id":"bw-cx-orca","cwd":"/Users/test/repo","originator":"orca_desktop"}}"#,
+        #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"type":"event_msg","timestamp":"\#(t2d)","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20000,"cached_input_tokens":15000,"output_tokens":1000},"total_token_usage":{"input_tokens":20000,"cached_input_tokens":15000,"output_tokens":1000}}}}"#,
+        #"{"type":"event_msg","timestamp":"\#(t1h)","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":500},"total_token_usage":{"input_tokens":30000,"cached_input_tokens":23000,"output_tokens":1500}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    try codexLines.write(to: codexDir.appendingPathComponent("bw-cx-orca.jsonl"), atomically: true, encoding: .utf8)
+
+    let store = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmp),
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    _ = store.refreshIncremental()
+
+    // Full snapshot (range: .today) should still populate full 5h & 7d rolling windows independent of calendar range
+    let snapToday = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", now: now)
+    let snap30d   = store.snapshot(range: .thirtyDays, sourceFilter: "all", hostFilter: "all", now: now)
+    let snap5h    = store.snapshot(range: .fiveHours, sourceFilter: "all", hostFilter: "all", now: now)
+
+    expect(snapToday.billingWindows == snap30d.billingWindows, "billingWindows is independent of selected calendar range (today vs 30d)")
+    expect(snapToday.billingWindows == snap5h.billingWindows, "billingWindows is independent of selected calendar range (today vs 5h)")
+    expect(snap5h.range == "5h" && snap5h.overall == snap5h.billingWindows.window5h.stats, "-r 5h overall matches window5h.stats exactly")
+
+    // Verify 5h window: AGY 30m (5500) + AGY 3h (10500) + Codex 1h (10500) = 26,500 tokens, 3 reqs, 2 sessions
+    let w5 = snapToday.billingWindows.window5h
+    expect(w5.stats.reqs == 3, "5h window reqs == 3, got \(w5.stats.reqs)")
+    expect(w5.stats.total == 26_500, "5h window total == 26,500, got \(w5.stats.total)")
+    expect(w5.stats.sessions == 2, "5h window sessions == 2, got \(w5.stats.sessions)")
+    expect(w5.stats.estCostUsd > 0, "5h window estCostUsd > 0")
+    expect(w5.oldestTurnAt != nil, "5h window oldestTurnAt populated")
+    expect(abs(w5.resetsInSec - 7200) <= 2, "5h resetsInSec == 7200 (2h left from 3h-old turn), got \(w5.resetsInSec)")
+    expect(w5.hourlyBuckets.count == 5, "5h hourlyBuckets has 5 slots")
+    expect(w5.hourlyBuckets.reduce(0, +) == w5.stats.total, "5h hourlyBuckets sum equals total (\(w5.hourlyBuckets.reduce(0, +)) vs \(w5.stats.total))")
+    expect(w5.hourlyBuckets[4] == 5_500 && w5.hourlyBuckets[3] == 10_500 && w5.hourlyBuckets[1] == 10_500, "5h hourlyBuckets placement exact: \(w5.hourlyBuckets)")
+
+    // Verify 7d window: 5h (26,500) + AGY 6h (20,500) + AGY 3d1h (40,500) + Codex 2d (21,000) = 108,500 tokens, 6 reqs (8d turn excluded!)
+    let w7 = snapToday.billingWindows.window7d
+    expect(w7.stats.reqs == 6, "7d window reqs == 6 (8d turn excluded), got \(w7.stats.reqs)")
+    expect(w7.stats.total == 108_500, "7d window total == 108,500, got \(w7.stats.total)")
+    expect(w7.oldestTurnAt != nil, "7d window oldestTurnAt populated")
+    expect(abs(w7.resetsInSec - 342_000) <= 2, "7d resetsInSec == 342000 (7d - 3d1h), got \(w7.resetsInSec)")
+    expect(w7.dailyBuckets.count == 7, "7d dailyBuckets has 7 slots")
+    expect(w7.dailyBuckets.reduce(0, +) == w7.stats.total, "7d dailyBuckets sum equals total (\(w7.dailyBuckets.reduce(0, +)) vs \(w7.stats.total))")
+    expect(w7.dailyBuckets[6] == 47_000 && w7.dailyBuckets[4] == 21_000 && w7.dailyBuckets[3] == 40_500, "7d dailyBuckets placement exact: \(w7.dailyBuckets)")
+
+    // Verify sourceFilter & hostFilter isolation
+    let snapOrca = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now)
+    expect(snapOrca.billingWindows.window5h.stats.reqs == 1 && snapOrca.billingWindows.window5h.stats.total == 10_500, "hostFilter=orca isolates 5h window")
+    expect(abs(snapOrca.billingWindows.window5h.resetsInSec - 14_400) <= 2, "hostFilter=orca recalculates 5h resetsInSec from 1h-old Codex turn (14400s), got \(snapOrca.billingWindows.window5h.resetsInSec)")
+    expect(snapOrca.billingWindows.window7d.stats.reqs == 2 && snapOrca.billingWindows.window7d.stats.total == 31_500, "hostFilter=orca isolates 7d window")
+    expect(abs(snapOrca.billingWindows.window7d.resetsInSec - 432_000) <= 2, "hostFilter=orca recalculates 7d resetsInSec from 2d-old Codex turn (432000s), got \(snapOrca.billingWindows.window7d.resetsInSec)")
+
+    let snapAgyNative = store.snapshot(range: .today, sourceFilter: "agy", hostFilter: "native", now: now)
+    expect(snapAgyNative.billingWindows.window5h.stats.reqs == 2 && snapAgyNative.billingWindows.window5h.stats.total == 16_000, "agy × native isolates 5h window")
+    expect(snapAgyNative.billingWindows.window7d.stats.reqs == 4 && snapAgyNative.billingWindows.window7d.stats.total == 77_000, "agy × native isolates 7d window")
+
+    // Empty filtered window
+    let snapEmpty = store.snapshot(range: .today, sourceFilter: "pi", hostFilter: "all", now: now)
+    expect(snapEmpty.billingWindows.window5h.stats.reqs == 0 && snapEmpty.billingWindows.window5h.resetsInSec == 0 && snapEmpty.billingWindows.window5h.oldestTurnAt == nil, "Empty 5h window has resetsInSec=0 and oldestTurnAt=nil")
+    expect(snapEmpty.billingWindows.window7d.stats.reqs == 0 && snapEmpty.billingWindows.window7d.resetsInSec == 0 && snapEmpty.billingWindows.window7d.oldestTurnAt == nil, "Empty 7d window has resetsInSec=0 and oldestTurnAt=nil")
+
+    // Countdown formatter
+    expect(formatCountdown(0) == "0m" && formatCountdown(30) == "<1m" && formatCountdown(300) == "5m", "formatCountdown sub-hour")
+    expect(formatCountdown(5400) == "1h 30m" && formatCountdown(7200) == "2h", "formatCountdown hours")
+    expect(formatCountdown(90_000) == "1d 1h" && formatCountdown(172_800) == "2d", "formatCountdown days")
+
+    // JSON serialization check
+    let enc = JSONEncoder()
+    if let data = try? enc.encode(snapToday), let jsonStr = String(data: data, encoding: .utf8) {
+        expect(jsonStr.contains("\"billing_windows\"") && jsonStr.contains("\"window_5h\"") && jsonStr.contains("\"window_7d\""), "JSON contains billing_windows, window_5h, window_7d")
+        expect(jsonStr.contains("\"resets_in_sec\"") && jsonStr.contains("\"hourly_buckets\"") && jsonStr.contains("\"daily_buckets\"") && jsonStr.contains("\"oldest_turn_at\""), "JSON contains rolling window metadata keys")
+    } else {
+        expect(false, "Failed to encode DashboardPayload with billing_windows")
+    }
+}
+
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

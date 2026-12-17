@@ -14,7 +14,7 @@ func printUsage() {
       agent-pulse open                          Launch AgentPulse.app desktop menu bar app
 
     Options:
-      -r, --range <today|7d|30d|all>            Time window (default: today)
+      -r, --range <5h|today|7d|30d|all>         Time window (default: today)
       -d, --date <YYYY-MM-DD>                   Specific single local date
       --from <YYYY-MM-DD>                       Custom range start date (inclusive)
       --to <YYYY-MM-DD>                         Custom range end date (inclusive)
@@ -108,15 +108,15 @@ let store = TelemetryStore()
 let cliMinMtime: TimeInterval? = {
     if subcommand == "drilldown" { return nil }
     if subcommand == "live" { return Date().timeIntervalSince1970 - 960 }
+    let sevenDayFloor = Date().timeIntervalSince1970 - 7.0 * 86400.0 - 3600.0
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd"
-    if let fs = fromStr, let d = df.date(from: fs) { return d.timeIntervalSince1970 - 3600 }
-    if let ds = dateStr, let d = df.date(from: ds) { return d.timeIntervalSince1970 - 3600 }
+    if let fs = fromStr, let d = df.date(from: fs) { return min(sevenDayFloor, d.timeIntervalSince1970 - 3600) }
+    if let ds = dateStr, let d = df.date(from: ds) { return min(sevenDayFloor, d.timeIntervalSince1970 - 3600) }
     let cal = Calendar.current
     let today = cal.startOfDay(for: Date())
     switch range {
-    case .today: return today.timeIntervalSince1970 - 3600
-    case .sevenDays: return cal.date(byAdding: .day, value: -7, to: today)!.timeIntervalSince1970
+    case .fiveHours, .today, .sevenDays: return sevenDayFloor
     case .thirtyDays: return cal.date(byAdding: .day, value: -31, to: today)!.timeIntervalSince1970
     case .all: return nil
     }
@@ -207,6 +207,15 @@ let avgTtftStr = ov.avgTtftSec > 0 ? String(format: "%.1fs", ov.avgTtftSec) : "-
 let liveSpeedStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (\(lp.liveSpeedWindow))" : avgSpeedStr
 print("速率  : 生成均速 \(avgSpeedStr) | 首字延迟 TTFT \(avgTtftStr)（已测 \(ov.timedReqs) reqs）| 实时 \(liveSpeedStr)")
 print("负载  : \(formatCompact(lp.totalTpm1m)) TPM（有效 \(formatCompact(lp.effectiveTpm1m)) TPM · \(lp.rpm1m) RPM）| 活跃会话 \(lp.activeSessionsCount) | 活跃预警 \(snap.alerts.count)（历史 \(snap.historicalAlerts.count)）| 扫描 \(snap.scanMs)ms")
+let bw5 = snap.billingWindows.window5h
+let bw7 = snap.billingWindows.window7d
+let r5 = bw5.stats.reqs > 0 ? " (\(formatCountdown(bw5.resetsInSec)) 后回落)" : " (空窗)"
+let r7 = bw7.stats.reqs > 0 ? " (\(formatCountdown(bw7.resetsInSec)) 后回落)" : " (空窗)"
+print(String(
+    format: "滚动窗: 5h %@ / %d reqs / $%.2f%@ | 7d %@ / %d reqs / $%.2f%@",
+    formatCompact(bw5.stats.total), bw5.stats.reqs, bw5.stats.estCostUsd, r5,
+    formatCompact(bw7.stats.total), bw7.stats.reqs, bw7.stats.estCostUsd, r7
+))
 
 if snap.byHost.count > 1 {
     print("\n[按宿主入口分布]")

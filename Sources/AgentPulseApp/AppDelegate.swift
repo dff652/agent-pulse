@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         popover.contentViewController = popoverVC
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 416, height: 604)
+        popover.contentSize = NSSize(width: 416, height: 668)
     }
 
     @objc private func togglePopover(_ sender: Any?) {
