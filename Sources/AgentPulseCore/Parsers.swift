@@ -52,14 +52,21 @@ public func extractProjectName(from rawPathOrUri: String?) -> String {
 }
 
 public struct StepTiming: Equatable {
-    public var durationSec: Double
+    public var durationSec: Double?
     public var ttftSec: Double?
     public var decodeSec: Double?
+    public var reasoningTokens: Int64?
 
-    public init(durationSec: Double, ttftSec: Double? = nil, decodeSec: Double? = nil) {
+    public init(
+        durationSec: Double? = nil,
+        ttftSec: Double? = nil,
+        decodeSec: Double? = nil,
+        reasoningTokens: Int64? = nil
+    ) {
         self.durationSec = durationSec
         self.ttftSec = ttftSec
         self.decodeSec = decodeSec
+        self.reasoningTokens = reasoningTokens
     }
 }
 
@@ -188,6 +195,8 @@ public enum LogParsers {
             let cacheTok = int64Val(obj["cache_read_tokens"])
             let cacheWrite = int64Val(obj["cache_write_tokens"])
             let outTok = int64Val(obj["output_tokens"])
+            let rawReas = max(int64Val(obj["thinking_tokens"]), int64Val(obj["reasoning_tokens"]))
+            let reasTok = min(max(0, rawReas), outTok)
             if inTok == 0 && cacheTok == 0 && outTok == 0 { continue }
 
             guard let ts = TimestampParser.parse(obj["created_at"] as? String) else { continue }
@@ -216,6 +225,7 @@ public enum LogParsers {
                 cacheReadTokens: cacheTok,
                 cacheWriteTokens: cacheWrite,
                 outputTokens: outTok,
+                reasoningTokens: reasTok,
                 toolNames: tools,
                 contextWindow: nil
             ))
@@ -281,6 +291,12 @@ public enum LogParsers {
             let cacheWrite = int64Val(usage["cache_creation_input_tokens"])
             let cacheRead = int64Val(usage["cache_read_input_tokens"])
             let outTok = int64Val(usage["output_tokens"])
+            let outDetails = usage["output_tokens_details"] as? [String: Any]
+            let rawReas = max(
+                max(int64Val(outDetails?["thinking_tokens"]), int64Val(outDetails?["reasoning_tokens"])),
+                max(int64Val(usage["thinking_tokens"]), int64Val(usage["reasoning_tokens"]))
+            )
+            let reasTok = min(max(0, rawReas), outTok)
             if inTok == 0 && cacheRead == 0 && cacheWrite == 0 && outTok == 0 { continue }
 
             guard let ts = TimestampParser.parse(obj["timestamp"] as? String) else { continue }
@@ -307,6 +323,7 @@ public enum LogParsers {
                 existing.cacheReadTokens = max(existing.cacheReadTokens, cacheRead)
                 existing.cacheWriteTokens = max(existing.cacheWriteTokens, cacheWrite)
                 existing.outputTokens = max(existing.outputTokens, outTok)
+                existing.reasoningTokens = min(max(existing.reasoningTokens, reasTok), existing.outputTokens)
                 existing.timestamp = max(existing.timestamp, ts)
                 existing.project = cursor.project
                 existing.title = cursor.title
@@ -333,6 +350,7 @@ public enum LogParsers {
                     cacheReadTokens: cacheRead,
                     cacheWriteTokens: cacheWrite,
                     outputTokens: outTok,
+                    reasoningTokens: reasTok,
                     toolNames: newTools,
                     contextWindow: nil,
                     durationSec: inferredDur
@@ -462,8 +480,23 @@ public enum LogParsers {
                 let rawIn = int64Val(lastUsage["input_tokens"])
                 let cachedIn = int64Val(lastUsage["cached_input_tokens"])
                 let cacheWrite = int64Val(lastUsage["cache_write_input_tokens"])
-                let outTok = int64Val(lastUsage["output_tokens"])
-                if rawIn == 0 && cachedIn == 0 && outTok == 0 { continue }
+                let rawOut = int64Val(lastUsage["output_tokens"])
+                let codexOutDetails = lastUsage["output_tokens_details"] as? [String: Any]
+                let rawReas = max(
+                    int64Val(lastUsage["reasoning_output_tokens"]),
+                    int64Val(codexOutDetails?["reasoning_tokens"])
+                )
+                let includesReas = (info["last_usage_includes_reasoning"] as? Bool) ?? true
+                let finalOutTok: Int64
+                let reasTok: Int64
+                if includesReas {
+                    finalOutTok = rawOut
+                    reasTok = min(max(0, rawReas), rawOut)
+                } else {
+                    reasTok = max(0, rawReas)
+                    finalOutTok = rawOut + reasTok
+                }
+                if rawIn == 0 && cachedIn == 0 && finalOutTok == 0 { continue }
 
                 let uncachedIn = max(0, rawIn - cachedIn)
                 let ctxWin = int64Val(info["model_context_window"])
@@ -505,7 +538,8 @@ public enum LogParsers {
                     inputTokens: uncachedIn,
                     cacheReadTokens: cachedIn,
                     cacheWriteTokens: cacheWrite,
-                    outputTokens: outTok,
+                    outputTokens: finalOutTok,
+                    reasoningTokens: reasTok,
                     toolNames: tools,
                     contextWindow: cursor.currentContextWindow,
                     durationSec: turnDur,
@@ -602,6 +636,7 @@ public enum LogParsers {
             let cacheRead = int64Val(usage["cacheRead"])
             let cacheWrite = int64Val(usage["cacheWrite"])
             let outTok = int64Val(usage["output"])
+            let reasTok = min(max(0, int64Val(usage["reasoning"])), outTok)
             if inTok == 0 && cacheRead == 0 && cacheWrite == 0 && outTok == 0 {
                 continue
             }
@@ -658,6 +693,7 @@ public enum LogParsers {
                 cacheReadTokens: cacheRead,
                 cacheWriteTokens: cacheWrite,
                 outputTokens: outTok,
+                reasoningTokens: reasTok,
                 toolNames: tools,
                 contextWindow: ctxWin,
                 durationSec: durSec,
@@ -669,7 +705,8 @@ public enum LogParsers {
     }
 
     /// Zero-dependency read-only protobuf wire parser for Antigravity/Orca `steps.metadata`.
-    /// Extracts nanosecond timestamps: field 1 (created/request start), field 6 (first token), field 7 (completed).
+    /// Extracts nanosecond timestamps (field 1 start, field 6 first token, field 7 completed)
+    /// and token usage thinking/reasoning tokens (field 9 -> subfield 9.9).
     public static func parseAntigravityStepMetadataTiming(_ data: Data) -> StepTiming? {
         return data.withUnsafeBytes { raw -> StepTiming? in
             let bytes = raw.bindMemory(to: UInt8.self)
@@ -678,6 +715,7 @@ public enum LogParsers {
             var tStart: Double = 0
             var tFirst: Double = 0
             var tDone: Double = 0
+            var reasoningTok: Int64? = nil
 
             while i < n {
                 guard let tag = readVarint(bytes, n, &i) else { break }
@@ -698,6 +736,10 @@ public enum LogParsers {
                         if fn == 1 { tStart = ts }
                         else if fn == 6 { tFirst = ts }
                         else if fn == 7 { tDone = ts }
+                    } else if fn == 9 {
+                        if let rt = parseProtoTokenUsageReasoning(bytes, start: i, end: i + len) {
+                            reasoningTok = rt
+                        }
                     }
                     i += len
                 case 5:
@@ -708,23 +750,59 @@ public enum LogParsers {
                 }
             }
 
-            guard tStart > 1_600_000_000.0, tDone > tStart else { return nil }
-            let duration = tDone - tStart
-            guard duration >= 0.05 && duration <= 600.0 else { return nil }
-
+            var duration: Double? = nil
             var ttft: Double? = nil
             var decode: Double? = nil
-            if tFirst > tStart && tFirst <= tDone + 0.05 {
-                let candidateTtft = tFirst - tStart
-                if candidateTtft >= 0.01 && candidateTtft <= 300.0 {
-                    ttft = candidateTtft
-                }
-                if tDone > tFirst {
-                    decode = tDone - tFirst
+            if tStart > 1_600_000_000.0, tDone > tStart {
+                let d = tDone - tStart
+                if d >= 0.05 && d <= 600.0 {
+                    duration = d
+                    if tFirst > tStart && tFirst <= tDone + 0.05 {
+                        let candidateTtft = tFirst - tStart
+                        if candidateTtft >= 0.01 && candidateTtft <= 300.0 {
+                            ttft = candidateTtft
+                        }
+                        if tDone > tFirst {
+                            decode = tDone - tFirst
+                        }
+                    }
                 }
             }
-            return StepTiming(durationSec: duration, ttftSec: ttft, decodeSec: decode)
+
+            guard duration != nil || reasoningTok != nil else { return nil }
+            return StepTiming(durationSec: duration, ttftSec: ttft, decodeSec: decode, reasoningTokens: reasoningTok)
         }
+    }
+
+    private static func parseProtoTokenUsageReasoning(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Int64? {
+        var i = start
+        var thinkingTok: Int64? = nil
+        while i < end {
+            guard let tag = readVarint(bytes, end, &i) else { break }
+            let fn = tag >> 3
+            let wt = tag & 7
+            switch wt {
+            case 0:
+                guard let v = readVarint(bytes, end, &i) else { return thinkingTok }
+                if fn == 9, v <= UInt64(Int64.max) {
+                    thinkingTok = Int64(v)
+                }
+            case 1:
+                if i + 8 > end { return thinkingTok }
+                i += 8
+            case 2:
+                guard let ln = readVarint(bytes, end, &i) else { return thinkingTok }
+                let l = Int(ln)
+                if l < 0 || i + l > end { return thinkingTok }
+                i += l
+            case 5:
+                if i + 4 > end { return thinkingTok }
+                i += 4
+            default:
+                return thinkingTok
+            }
+        }
+        return thinkingTok
     }
 
     private static func readVarint(_ bytes: UnsafeBufferPointer<UInt8>, _ n: Int, _ i: inout Int) -> UInt64? {

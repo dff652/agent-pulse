@@ -351,7 +351,9 @@ struct PopoverContentView: View {
         let total = max(1, Double(ov.total))
         let crFrac = Double(ov.cacheRead) / total
         let inFrac = Double(ov.input + ov.cacheWrite) / total
-        let outFrac = Double(ov.output) / total
+        let visOut = max(Int64(0), ov.output - ov.reasoning)
+        let outFrac = Double(visOut) / total
+        let reasFrac = Double(ov.reasoning) / total
         let hitColor: Color = ov.cacheHitPct >= 85 ? .green : (ov.cacheHitPct >= 50 ? .orange : .red)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -378,7 +380,12 @@ struct PopoverContentView: View {
                     if ov.total > 0 {
                         Rectangle().fill(Color.green.opacity(0.85)).frame(width: max(2, geo.size.width * crFrac))
                         Rectangle().fill(Color.blue.opacity(0.85)).frame(width: max(2, geo.size.width * inFrac))
-                        Rectangle().fill(Color.purple.opacity(0.85)).frame(width: max(2, geo.size.width * outFrac))
+                        if visOut > 0 {
+                            Rectangle().fill(Color.purple.opacity(0.85)).frame(width: max(2, geo.size.width * outFrac))
+                        }
+                        if ov.reasoning > 0 {
+                            Rectangle().fill(Color.orange.opacity(0.90)).frame(width: max(2, geo.size.width * reasFrac))
+                        }
                     } else {
                         Rectangle().fill(Color.secondary.opacity(0.18))
                     }
@@ -387,11 +394,15 @@ struct PopoverContentView: View {
             }
             .frame(height: 7)
 
-            HStack(spacing: 10) {
+            HStack(spacing: ov.reasoning > 0 ? 7 : 10) {
                 legendDot(color: .green, label: "缓存读", value: formatCompact(ov.cacheRead))
                 legendDot(color: .blue, label: "新输入", value: formatCompact(ov.input))
                 legendDot(color: .purple, label: "输出", value: formatCompact(ov.output))
-                Spacer()
+                if ov.reasoning > 0 {
+                    legendDot(color: .orange, label: "思考", value: "\(formatCompact(ov.reasoning))")
+                        .help(String(format: "思考/推理 Token 占总输出 %.1f%%", ov.reasoningPct))
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(10)
@@ -399,11 +410,13 @@ struct PopoverContentView: View {
     }
 
     private func legendDot(color: Color, label: String, value: String) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
+        HStack(spacing: 3.5) {
+            Circle().fill(color).frame(width: 5.5, height: 5.5)
             Text("\(label) \(value)")
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 10, design: .monospaced))
                 .foregroundColor(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
         }
     }
 

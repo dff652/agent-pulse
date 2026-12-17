@@ -277,10 +277,15 @@ public final class TelemetryStore {
                     parsed = []
                 }
                 for var rec in parsed {
-                    if rec.durationSec == nil, let t = stepTimings[rec.dedupKey] {
-                        rec.durationSec = t.durationSec
-                        rec.ttftSec = t.ttftSec
-                        rec.decodeSec = t.decodeSec
+                    if let t = stepTimings[rec.dedupKey] {
+                        if rec.durationSec == nil, let d = t.durationSec {
+                            rec.durationSec = d
+                            rec.ttftSec = t.ttftSec
+                            rec.decodeSec = t.decodeSec
+                        }
+                        if rec.reasoningTokens == 0, let r = t.reasoningTokens, r > 0 {
+                            rec.reasoningTokens = min(r, rec.outputTokens)
+                        }
                     }
                     turnsByKey[rec.dedupKey] = rec
                     updatedTurns += 1
@@ -516,12 +521,22 @@ public final class TelemetryStore {
 
                 let dedupKey = "agy:\(cid):\(idx)"
                 stepTimings[dedupKey] = timing
-                if var rec = turnsByKey[dedupKey], rec.durationSec == nil {
-                    rec.durationSec = timing.durationSec
-                    rec.ttftSec = timing.ttftSec
-                    rec.decodeSec = timing.decodeSec
-                    turnsByKey[dedupKey] = rec
-                    enriched += 1
+                if var rec = turnsByKey[dedupKey] {
+                    var changed = false
+                    if rec.durationSec == nil, let d = timing.durationSec {
+                        rec.durationSec = d
+                        rec.ttftSec = timing.ttftSec
+                        rec.decodeSec = timing.decodeSec
+                        changed = true
+                    }
+                    if rec.reasoningTokens == 0, let r = timing.reasoningTokens, r > 0 {
+                        rec.reasoningTokens = min(r, rec.outputTokens)
+                        changed = true
+                    }
+                    if changed {
+                        turnsByKey[dedupKey] = rec
+                        enriched += 1
+                    }
                 }
             }
             if stepRc == SQLITE_DONE {
@@ -748,6 +763,7 @@ public final class TelemetryStore {
                 cacheRead: finalized.cacheRead,
                 cacheWrite: finalized.cacheWrite,
                 output: finalized.output,
+                reasoning: finalized.reasoning,
                 total: finalized.total,
                 activeContextTokens: latest.totalInputTokens,
                 contextWindow: ctxWindow,
@@ -891,6 +907,7 @@ public final class TelemetryStore {
                 cacheRead: t.cacheReadTokens,
                 cacheWrite: t.cacheWriteTokens,
                 output: t.outputTokens,
+                reasoning: t.reasoningTokens,
                 contextTokens: t.totalInputTokens,
                 cacheHitPct: (hit * 10.0).rounded() / 10.0,
                 estCostUsd: (c.costUsd * 10000.0).rounded() / 10000.0,
@@ -934,7 +951,7 @@ public final class TelemetryStore {
             hostFilter: hostFilter
         )
         var lines: [String] = []
-        lines.append("last_active,source,project,title,conversation_id,model,reqs,total_tokens,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,active_context_tokens,cache_hit_pct,tool_calls,est_cost_usd,alerts")
+        lines.append("last_active,source,project,title,conversation_id,model,reqs,total_tokens,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,active_context_tokens,cache_hit_pct,tool_calls,est_cost_usd,alerts")
         for s in snap.sessionsList {
             let row: [String] = [
                 csvEscape(s.lastActive),
@@ -949,6 +966,7 @@ public final class TelemetryStore {
                 "\(s.cacheRead)",
                 "\(s.cacheWrite)",
                 "\(s.output)",
+                "\(s.reasoning)",
                 "\(s.activeContextTokens)",
                 String(format: "%.1f", s.cacheHitPct),
                 "\(s.toolCalls)",
@@ -1390,6 +1408,7 @@ private struct BucketAcc {
     var cacheRead: Int64 = 0
     var cacheWrite: Int64 = 0
     var output: Int64 = 0
+    var reasoning: Int64 = 0
     var toolCalls: Int = 0
     var sessions: Set<String> = []
     var projects: Set<String> = []
@@ -1408,6 +1427,7 @@ private struct BucketAcc {
         cacheRead += rec.cacheReadTokens
         cacheWrite += rec.cacheWriteTokens
         output += rec.outputTokens
+        reasoning += min(max(0, rec.reasoningTokens), max(0, rec.outputTokens))
         toolCalls += rec.toolNames.count
         sessions.insert(rec.conversationId)
         if rec.project != "(无工作区)" { projects.insert(rec.project) }
@@ -1430,6 +1450,8 @@ private struct BucketAcc {
         let total = totalIn + output
         let hitDenom = input + cacheRead
         let hit = hitDenom > 0 ? (Double(cacheRead) / Double(hitDenom)) * 100.0 : 0.0
+        let clampedReasoning = min(reasoning, output)
+        let reasPct = output > 0 ? (Double(clampedReasoning) / Double(output)) * 100.0 : 0.0
         let avgSpeed = timedDurationSec > 0 ? ((Double(timedOutputTokens) / timedDurationSec) * 10.0).rounded() / 10.0 : 0.0
         let avgTtft = ttftCount > 0 ? ((ttftSumSec / Double(ttftCount)) * 100.0).rounded() / 100.0 : 0.0
         return BucketStats(
@@ -1438,6 +1460,8 @@ private struct BucketAcc {
             cacheRead: cacheRead,
             cacheWrite: cacheWrite,
             output: output,
+            reasoning: clampedReasoning,
+            reasoningPct: (reasPct * 10.0).rounded() / 10.0,
             total: total,
             cacheHitPct: (hit * 10.0).rounded() / 10.0,
             toolCalls: toolCalls,

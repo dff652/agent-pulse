@@ -85,12 +85,18 @@ public struct TurnRecord: Codable, Equatable {
     public var cacheReadTokens: Int64
     public var cacheWriteTokens: Int64
     public var outputTokens: Int64
+    /// Thinking / reasoning tokens (ALWAYS a subset of `outputTokens`, i.e. 0 <= reasoningTokens <= outputTokens)
+    public var reasoningTokens: Int64
     public var toolNames: [String]
     public var contextWindow: Int64?
     /// Real per-request latency metrics (from Antigravity/Orca conversations/*.db or Codex/Claude logs)
     public var durationSec: Double?
     public var ttftSec: Double?
     public var decodeSec: Double?
+
+    public var visibleOutputTokens: Int64 {
+        max(0, outputTokens - reasoningTokens)
+    }
 
     public var outputTokPerSec: Double? {
         guard let d = durationSec, d >= 0.05, outputTokens > 0 else { return nil }
@@ -135,6 +141,7 @@ public struct TurnRecord: Codable, Equatable {
         cacheReadTokens: Int64,
         cacheWriteTokens: Int64 = 0,
         outputTokens: Int64,
+        reasoningTokens: Int64 = 0,
         toolNames: [String] = [],
         contextWindow: Int64? = nil,
         durationSec: Double? = nil,
@@ -153,6 +160,7 @@ public struct TurnRecord: Codable, Equatable {
         self.cacheReadTokens = cacheReadTokens
         self.cacheWriteTokens = cacheWriteTokens
         self.outputTokens = outputTokens
+        self.reasoningTokens = min(max(0, reasoningTokens), max(0, outputTokens))
         self.toolNames = toolNames
         self.contextWindow = contextWindow
         self.durationSec = durationSec
@@ -167,6 +175,8 @@ public struct BucketStats: Codable, Equatable {
     public var cacheRead: Int64 = 0
     public var cacheWrite: Int64 = 0
     public var output: Int64 = 0
+    public var reasoning: Int64 = 0
+    public var reasoningPct: Double = 0
     public var total: Int64 = 0
     public var cacheHitPct: Double = 0
     public var toolCalls: Int = 0
@@ -185,9 +195,10 @@ public struct BucketStats: Codable, Equatable {
     public var timedReqs: Int = 0
 
     enum CodingKeys: String, CodingKey {
-        case reqs, input, output, total, sessions, projects, sources
+        case reqs, input, output, reasoning, total, sessions, projects, sources
         case cacheRead = "cache_read"
         case cacheWrite = "cache_write"
+        case reasoningPct = "reasoning_pct"
         case cacheHitPct = "cache_hit_pct"
         case toolCalls = "tool_calls"
         case avgContext = "avg_context"
@@ -318,6 +329,7 @@ public struct SessionSummaryRow: Codable, Equatable {
     public var cacheRead: Int64
     public var cacheWrite: Int64
     public var output: Int64
+    public var reasoning: Int64
     public var total: Int64
     public var activeContextTokens: Int64
     public var contextWindow: Int64
@@ -327,7 +339,7 @@ public struct SessionSummaryRow: Codable, Equatable {
     public var alertCount: Int
 
     enum CodingKeys: String, CodingKey {
-        case title, project, source, model, reqs, input, output, total
+        case title, project, source, model, reqs, input, output, reasoning, total
         case conversationId = "conversation_id"
         case displayLabel = "display_label"
         case lastActive = "last_active"
@@ -352,6 +364,7 @@ public struct TurnDetailRow: Codable, Equatable {
     public var cacheRead: Int64
     public var cacheWrite: Int64
     public var output: Int64
+    public var reasoning: Int64
     public var contextTokens: Int64
     public var cacheHitPct: Double
     public var estCostUsd: Double
@@ -362,7 +375,7 @@ public struct TurnDetailRow: Codable, Equatable {
     public var durationSec: Double?
 
     enum CodingKeys: String, CodingKey {
-        case model, input, output, timestamp
+        case model, input, output, reasoning, timestamp
         case turnNumber = "turn_number"
         case stepIndex = "step_index"
         case cacheRead = "cache_read"

@@ -609,5 +609,133 @@ do {
     }
 }
 
+// 9. Test Feature 2: Thinking / Reasoning Token Split across all 4 agents, protobuf 9.9, zero double-counting, reasoning_pct & CSV
+do {
+    // Helper to encode protobuf field 9 (token usage) with 9.3 (output) & 9.9 (thinking_tokens) & 9.10 (visible)
+    func makeTokenUsageField9(output: UInt64, thinking: UInt64) -> [UInt8] {
+        var inner: [UInt8] = []
+        inner.append(contentsOf: encodeVarint((3 << 3) | 0))
+        inner.append(contentsOf: encodeVarint(output))
+        inner.append(contentsOf: encodeVarint((9 << 3) | 0))
+        inner.append(contentsOf: encodeVarint(thinking))
+        inner.append(contentsOf: encodeVarint((10 << 3) | 0))
+        inner.append(contentsOf: encodeVarint(output >= thinking ? output - thinking : 0))
+        var msg: [UInt8] = []
+        msg.append(contentsOf: encodeVarint((9 << 3) | 2))
+        msg.append(contentsOf: encodeVarint(UInt64(inner.count)))
+        msg.append(contentsOf: inner)
+        return msg
+    }
+
+    // 9a. Antigravity protobuf timing + field 9.9 reasoning tokens (and reasoning-only blob without valid timing)
+    var blobBytes = Array(makeStepMetadataBlob(startSec: 1_797_418_000, ttftSec: 3, totalSec: 8))
+    blobBytes.append(contentsOf: makeTokenUsageField9(output: 1200, thinking: 900))
+    let meta1 = LogParsers.parseAntigravityStepMetadataTiming(Data(blobBytes))
+    expect(meta1 != nil && abs((meta1?.durationSec ?? 0) - 8.0) < 0.01 && meta1?.reasoningTokens == 900,
+           "Protobuf parses both timing (8s) and field 9.9 reasoningTokens (900), got \(String(describing: meta1))")
+
+    let reasoningOnlyBlob = Data(makeTokenUsageField9(output: 1000, thinking: 650))
+    let meta2 = LogParsers.parseAntigravityStepMetadataTiming(reasoningOnlyBlob)
+    expect(meta2 != nil && meta2?.durationSec == nil && meta2?.reasoningTokens == 650,
+           "Protobuf parses field 9.9 even without timestamps (reasoningTokens=650), got \(String(describing: meta2))")
+
+    // 9b. Codex: last_usage_includes_reasoning=true (default) AND false (additive)
+    let cxLines = [
+        #"{"type":"session_meta","payload":{"id":"cx-reas","cwd":"/Users/test/repo"}}"#,
+        #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"type":"event_msg","timestamp":"2026-12-17T08:00:00Z","payload":{"type":"token_count","info":{"last_usage_includes_reasoning":true,"last_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":1000,"reasoning_output_tokens":750},"total_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":1000}}}}"#,
+        #"{"type":"event_msg","timestamp":"2026-12-17T08:01:00Z","payload":{"type":"token_count","info":{"last_usage_includes_reasoning":false,"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":300,"reasoning_output_tokens":200},"total_token_usage":{"input_tokens":15000,"cached_input_tokens":12000,"output_tokens":1300}}}}"#,
+    ].map { Data($0.utf8) }
+    var cxCur = FileCursor(path: "/tmp/cx-reas.jsonl", source: .codex, conversationId: "cx-reas", project: "(无工作区)", title: "")
+    let cxRecs = LogParsers.parseCodexLines(cxLines, cursor: &cxCur)
+    expect(cxRecs.count == 2, "Codex reasoning test parses 2 turns, got \(cxRecs.count)")
+    expect(cxRecs[0].outputTokens == 1000 && cxRecs[0].reasoningTokens == 750 && cxRecs[0].visibleOutputTokens == 250 && cxRecs[0].totalTokens == 11_000,
+           "Codex includes_reasoning=true: output=1000, reasoning=750, visible=250, total=11000 (no double-count)")
+    expect(cxRecs[1].outputTokens == 500 && cxRecs[1].reasoningTokens == 200 && cxRecs[1].visibleOutputTokens == 300 && cxRecs[1].totalTokens == 5_500,
+           "Codex includes_reasoning=false: output=300+200=500, reasoning=200, visible=300, total=5500")
+
+    // 9c. Claude Code: output_tokens_details.thinking_tokens with multi-block max-merge
+    let clLines = [
+        #"{"type":"assistant","sessionId":"cl-reas","cwd":"/Users/test/repo","timestamp":"2026-12-17T08:00:01Z","message":{"id":"msg_r1","model":"claude-sonnet-5","usage":{"input_tokens":2000,"cache_read_input_tokens":8000,"output_tokens":600,"output_tokens_details":{"thinking_tokens":420}},"content":[{"type":"thinking","thinking":"..."}]}}"#,
+        #"{"type":"assistant","sessionId":"cl-reas","cwd":"/Users/test/repo","timestamp":"2026-12-17T08:00:02Z","message":{"id":"msg_r1","model":"claude-sonnet-5","usage":{"input_tokens":2000,"cache_read_input_tokens":8000,"output_tokens":800,"output_tokens_details":{"thinking_tokens":420}},"content":[{"type":"text","text":"answer"}]}}"#,
+    ].map { Data($0.utf8) }
+    var clCur = FileCursor(path: "/tmp/cl-reas.jsonl", source: .claudeCode, conversationId: "cl-reas", project: "(无工作区)", title: "")
+    let clRecs = LogParsers.parseClaudeLines(clLines, cursor: &clCur)
+    expect(clRecs.count == 1 && clRecs[0].outputTokens == 800 && clRecs[0].reasoningTokens == 420 && clRecs[0].visibleOutputTokens == 380 && clRecs[0].totalTokens == 10_800,
+           "Claude multi-block max-merge preserves output=800, reasoning=420, total=10800")
+
+    // 9d. Pi: usage.reasoning already inside usage.output
+    let piLines = [
+        #"{"type":"session","version":3,"id":"pi-reas","cwd":"/Users/test/repo"}"#,
+        #"{"type":"message","id":"m1","timestamp":"2026-12-17T08:00:00Z","message":{"role":"assistant","model":"gemini-4-carbon","usage":{"input":1000,"cacheRead":9000,"cacheWrite":0,"output":500,"reasoning":300,"totalTokens":10500},"durationMs":5000}}"#,
+    ].map { Data($0.utf8) }
+    var piCur = FileCursor(path: "/tmp/pi-reas.jsonl", source: .pi, conversationId: "pi-reas", project: "(无工作区)", title: "")
+    let piRecs = LogParsers.parsePiLines(piLines, cursor: &piCur)
+    expect(piRecs.count == 1 && piRecs[0].outputTokens == 500 && piRecs[0].reasoningTokens == 300 && piRecs[0].visibleOutputTokens == 200 && piRecs[0].totalTokens == 10_500,
+           "Pi usage.reasoning=300 inside output=500, total=10500")
+
+    // 9e. End-to-end TelemetryStore: Antigravity SQLite field 9.9 enrichment + zero cost double-counting + reasoning_pct + Drilldown + CSV
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let now = Calendar.current.date(bySettingHour: 15, minute: 0, second: 0, of: Date())!
+    let iso = ISO8601DateFormatter()
+    let t1 = iso.string(from: now.addingTimeInterval(-60))
+
+    let agyDir = tmp.appendingPathComponent(".gemini/antigravity/brain/reas-agy/.system_generated/logs")
+    try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+    try (#"{"step_index":1,"created_at":"\#(t1)","model":"gemini-4-neon-xhigh","input_tokens":10000,"cache_read_tokens":90000,"output_tokens":2000}"# + "\n")
+        .write(to: agyDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+    let convsDir = tmp.appendingPathComponent(".gemini/antigravity/conversations")
+    try FileManager.default.createDirectory(at: convsDir, withIntermediateDirectories: true)
+    let convDbPath = convsDir.appendingPathComponent("reas-agy.db").path
+    var dbH: OpaquePointer?
+    if sqlite3_open(convDbPath, &dbH) == SQLITE_OK, let h = dbH {
+        sqlite3_exec(h, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);", nil, nil, nil)
+        var stepBlob = Array(makeStepMetadataBlob(startSec: UInt64(now.timeIntervalSince1970) - 60, ttftSec: 2, totalSec: 10))
+        stepBlob.append(contentsOf: makeTokenUsageField9(output: 2000, thinking: 1500))
+        let blobData = Data(stepBlob)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(h, "INSERT INTO steps (idx, metadata) VALUES (1, ?);", -1, &stmt, nil) == SQLITE_OK, let st = stmt {
+            blobData.withUnsafeBytes { raw in
+                _ = sqlite3_bind_blob(st, 1, raw.baseAddress, Int32(blobData.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+            sqlite3_step(st)
+            sqlite3_finalize(st)
+        }
+        sqlite3_close(h)
+    }
+
+    let pricing = PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json"))
+    let store = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmp),
+        pricing: pricing,
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    _ = store.refreshIncremental()
+
+    let snap = store.snapshot(range: .today, now: now)
+    let expectedCost = pricing.estimate(model: "gemini-4-neon-xhigh", input: 10_000, cacheRead: 90_000, cacheWrite: 0, output: 2_000).costUsd
+    expect(snap.overall.total == 102_000, "AGY e2e total == 102,000 (reasoning NOT double-counted), got \(snap.overall.total)")
+    expect(snap.overall.output == 2_000 && snap.overall.reasoning == 1_500, "AGY e2e output=2000, reasoning=1500 from protobuf 9.9, got out=\(snap.overall.output) reas=\(snap.overall.reasoning)")
+    expect(abs(snap.overall.reasoningPct - 75.0) < 0.1, "AGY e2e reasoningPct == 75.0%, got \(snap.overall.reasoningPct)")
+    expect(abs(snap.overall.estCostUsd - ((expectedCost * 1000.0).rounded() / 1000.0)) < 0.001, "estCostUsd unchanged (no double-counting of reasoning)")
+    expect(snap.sessionsList.first?.reasoning == 1_500, "SessionSummaryRow carries reasoning=1500")
+
+    let drill = store.sessionDrilldown(conversationId: "reas-agy")
+    expect(drill?.turns.first?.reasoning == 1_500 && drill?.overall.reasoning == 1_500, "SessionDrilldown carries turn & overall reasoning=1500")
+
+    let csv = store.exportSessionsCSV(range: .today, dateString: nil, sourceFilter: "all")
+    expect(csv.contains(",output_tokens,reasoning_tokens,"), "CSV header includes reasoning_tokens column")
+    expect(csv.contains(",2000,1500,"), "CSV row includes output=2000, reasoning=1500")
+
+    let enc = JSONEncoder()
+    if let data = try? enc.encode(snap), let jsonStr = String(data: data, encoding: .utf8) {
+        expect(jsonStr.contains("\"reasoning\":1500") && jsonStr.contains("\"reasoning_pct\":75"), "JSON contains reasoning and reasoning_pct")
+    } else {
+        expect(false, "Failed to encode DashboardPayload with reasoning fields")
+    }
+}
+
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

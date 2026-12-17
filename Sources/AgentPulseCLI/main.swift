@@ -158,13 +158,17 @@ if subcommand == "drilldown" {
         if let data = try? enc.encode(detail), let s = String(data: data, encoding: .utf8) { print(s) }
     } else {
         print("=== Session: \(detail.title) (\(detail.source) / \(detail.project)) ===")
-        print("Model: \(detail.model) | Turns: \(detail.turns.count) | Total: \(formatCompact(detail.overall.total)) | Hit: \(String(format: "%.1f%%", detail.overall.cacheHitPct)) | Est Cost: $\(String(format: "%.2f", detail.overall.estCostUsd))")
+        let reasHeader = detail.overall.reasoning > 0
+            ? String(format: " | Reasoning: %@ (%.0f%%)", formatCompact(detail.overall.reasoning), detail.overall.reasoningPct)
+            : ""
+        print("Model: \(detail.model) | Turns: \(detail.turns.count) | Total: \(formatCompact(detail.overall.total))\(reasHeader) | Hit: \(String(format: "%.1f%%", detail.overall.cacheHitPct)) | Est Cost: $\(String(format: "%.2f", detail.overall.estCostUsd))")
         for t in detail.turns.suffix(20) {
             let cliff = t.cacheCliff ? " [CACHE CLIFF!]" : ""
-            print(String(format: "  #%02d step=%-4d %@ | ctx=%-7@ in=%-7@ out=%-6@ hit=%5.1f%%%@",
+            let thinkPart = t.reasoning > 0 ? " think=\(formatCompact(t.reasoning))" : ""
+            print(String(format: "  #%02d step=%-4d %@ | ctx=%-7@ in=%-7@ out=%-6@%@ hit=%5.1f%%%@",
                          t.turnNumber, t.stepIndex, String(t.timestamp.suffix(8)),
                          formatCompact(t.contextTokens), formatCompact(t.input), formatCompact(t.output),
-                         t.cacheHitPct, cliff))
+                         thinkPart, t.cacheHitPct, cliff))
         }
     }
     exit(0)
@@ -201,7 +205,10 @@ print(String(
     format: "总吞吐: %@  |  请求: %d reqs  |  缓存命中: %.1f%%  |  等效 API: $%.2f (省 $%.2f)",
     formatCompact(ov.total), ov.reqs, ov.cacheHitPct, ov.estCostUsd, ov.estCacheSavedUsd
 ))
-print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))")
+let reasDetail = ov.reasoning > 0
+    ? String(format: "（其中思考 %@ · %.0f%%）", formatCompact(ov.reasoning), ov.reasoningPct)
+    : ""
+print("明细  : 新输入 \(formatCompact(ov.input)) + 缓存读 \(formatCompact(ov.cacheRead)) + 缓存写 \(formatCompact(ov.cacheWrite)) + 输出 \(formatCompact(ov.output))\(reasDetail)")
 let avgSpeedStr = ov.avgOutputTokPerSec > 0 ? "\(formatRatePerSec(ov.avgOutputTokPerSec)) tok/s" : "-"
 let avgTtftStr = ov.avgTtftSec > 0 ? String(format: "%.1fs", ov.avgTtftSec) : "-"
 let liveSpeedStr = lp.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (\(lp.liveSpeedWindow))" : avgSpeedStr

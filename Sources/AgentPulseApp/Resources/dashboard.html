@@ -644,6 +644,7 @@ tbody tr:hover { background: var(--surface-soft); }
             <button class="series-pill" data-metric="input"><span class="series-dot" style="background:#f43f5e"></span>新输入</button>
             <button class="series-pill" data-metric="cache_read"><span class="series-dot" style="background:#10b981"></span>缓存复用</button>
             <button class="series-pill" data-metric="output"><span class="series-dot" style="background:#a78bfa"></span>输出</button>
+            <button class="series-pill" data-metric="reasoning"><span class="series-dot" style="background:#f59e0b"></span>思考推理</button>
             <button class="series-pill" data-metric="est_cost_usd"><span class="series-dot" style="background:#fbbf24"></span>等效费用</button>
             <button class="series-pill" data-metric="reqs"><span class="series-dot" style="background:#fb923c"></span>请求数</button>
           </div>
@@ -731,7 +732,7 @@ tbody tr:hover { background: var(--surface-soft); }
             <tr>
               <th>工程</th><th>渠道</th><th class="num">会话</th><th class="num">请求</th>
               <th class="num">总吞吐</th><th class="num">新输入</th><th class="num">缓存复用</th>
-              <th class="num">输出</th><th class="num">命中率</th><th class="num">等效费用</th>
+              <th class="num">输出</th><th class="num">思考推理</th><th class="num">命中率</th><th class="num">等效费用</th>
             </tr>
           </thead>
           <tbody id="projTableBody"></tbody>
@@ -754,7 +755,7 @@ tbody tr:hover { background: var(--surface-soft); }
               <th>模型</th><th class="num">会话</th><th class="num">请求</th>
               <th class="num">平均速率</th><th class="num">首字延迟</th>
               <th class="num">总吞吐</th><th class="num">新输入</th><th class="num">缓存复用</th>
-              <th class="num">输出</th><th class="num">命中率</th><th class="num">等效费用</th>
+              <th class="num">输出</th><th class="num">思考推理</th><th class="num">命中率</th><th class="num">等效费用</th>
             </tr>
           </thead>
           <tbody id="modelTableBody"></tbody>
@@ -775,7 +776,7 @@ tbody tr:hover { background: var(--surface-soft); }
           <thead>
             <tr>
               <th>最后活跃</th><th>渠道</th><th>工程</th><th>会话标题 / ID</th><th>主模型</th>
-              <th class="num">请求</th><th class="num">当前水位</th><th class="num">总吞吐</th>
+              <th class="num">请求</th><th class="num">当前水位</th><th class="num">总吞吐</th><th class="num">思考推理</th>
               <th class="num">命中率</th><th class="num">等效费用</th>
             </tr>
           </thead>
@@ -929,7 +930,7 @@ tbody tr:hover { background: var(--surface-soft); }
           <thead>
             <tr>
               <th>#</th><th>时间</th><th class="num">上下文水位</th><th class="num">新输入</th>
-              <th class="num">缓存复用</th><th class="num">输出</th><th class="num">速率</th>
+              <th class="num">缓存复用</th><th class="num">输出</th><th class="num">思考</th><th class="num">速率</th>
               <th class="num">TTFT</th><th class="num">命中率</th>
               <th class="num">费用</th><th>调用工具</th>
             </tr>
@@ -977,6 +978,7 @@ const METRIC_META = {
   input: { label: "新输入", color: "#f43f5e", kind: "tok" },
   cache_read: { label: "缓存复用", color: "#10b981", kind: "tok" },
   output: { label: "输出", color: "#a78bfa", kind: "tok" },
+  reasoning: { label: "思考推理", color: "#f59e0b", kind: "tok" },
   est_cost_usd: { label: "等效费用", color: "#fbbf24", kind: "usd" },
   reqs: { label: "请求数", color: "#fb923c", kind: "num" },
 };
@@ -1206,7 +1208,7 @@ function renderChart() {
         <div style="font-weight:600;margin-bottom:4px">${esc(item.fullKey)}</div>
         <div>总吞吐: <b>${fmtNum(r.total)}</b> (${r.reqs || 0} reqs)</div>
         <div>新输入: ${fmtNum(r.input)} · 缓存复用: ${fmtNum(r.cache_read)}</div>
-        <div>输出: ${fmtNum(r.output)} · 命中率: ${(r.cache_hit_pct || 0).toFixed(1)}%</div>
+        <div>输出: ${fmtNum(r.output)}${r.reasoning > 0 ? ` (思考 ${fmtNum(r.reasoning)} · ${(r.reasoning_pct || 0).toFixed(0)}%)` : ""} · 命中率: ${(r.cache_hit_pct || 0).toFixed(1)}%</div>
         <div>等效 API: <b>${fmtUsd(r.est_cost_usd)}</b></div>`;
       tooltip.style.opacity = "1";
       posTip(ev);
@@ -1268,7 +1270,7 @@ function renderTables() {
   const pq = (document.getElementById("projSearch").value || "").trim().toLowerCase();
   const projs = (d.by_project || []).filter((it) => !pq || it.name.toLowerCase().includes(pq));
   document.getElementById("projTableBody").innerHTML = !projs.length
-    ? '<tr><td colspan="10" class="empty">无匹配工程数据</td></tr>'
+    ? '<tr><td colspan="11" class="empty">无匹配工程数据</td></tr>'
     : projs.map(({ name, stats: s }) => `
       <tr>
         <td><b>${esc(name)}</b></td>
@@ -1279,6 +1281,7 @@ function renderTables() {
         <td class="num">${fmtNum(s.input)}</td>
         <td class="num">${fmtNum(s.cache_read)}</td>
         <td class="num">${fmtNum(s.output)}</td>
+        <td class="num" style="color:${s.reasoning > 0 ? 'var(--amber)' : 'var(--muted)'}">${s.reasoning > 0 ? `${fmtNum(s.reasoning)} <span class="muted" style="font-size:11px">(${(s.reasoning_pct || 0).toFixed(0)}%)</span>` : "-"}</td>
         <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
         <td class="num"><b>${fmtUsd(s.est_cost_usd)}</b></td>
       </tr>`).join("");
@@ -1286,7 +1289,7 @@ function renderTables() {
   // Models
   const models = d.by_model || [];
   document.getElementById("modelTableBody").innerHTML = !models.length
-    ? '<tr><td colspan="11" class="empty">当前范围暂无模型数据</td></tr>'
+    ? '<tr><td colspan="12" class="empty">当前范围暂无模型数据</td></tr>'
     : models.map(({ name, stats: s }) => `
       <tr>
         <td class="mono"><b>${esc(name)}</b></td>
@@ -1298,6 +1301,7 @@ function renderTables() {
         <td class="num">${fmtNum(s.input)}</td>
         <td class="num">${fmtNum(s.cache_read)}</td>
         <td class="num">${fmtNum(s.output)}</td>
+        <td class="num" style="color:${s.reasoning > 0 ? 'var(--amber)' : 'var(--muted)'}">${s.reasoning > 0 ? `${fmtNum(s.reasoning)} <span class="muted" style="font-size:11px">(${(s.reasoning_pct || 0).toFixed(0)}%)</span>` : "-"}</td>
         <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
         <td class="num"><b>${fmtUsd(s.est_cost_usd)}</b></td>
       </tr>`).join("");
@@ -1312,10 +1316,11 @@ function renderTables() {
       || (s.conversation_id || "").toLowerCase().includes(sq);
   });
   document.getElementById("sessTableBody").innerHTML = !sess.length
-    ? '<tr><td colspan="10" class="empty">无匹配会话记录</td></tr>'
+    ? '<tr><td colspan="11" class="empty">无匹配会话记录</td></tr>'
     : sess.map((s) => {
         const ctxColor = s.active_context_tokens >= critTh ? "var(--rose)"
           : s.active_context_tokens >= warnTh ? "var(--amber)" : "inherit";
+        const sReasPct = s.output > 0 ? (s.reasoning / s.output) * 100 : 0;
         return `
           <tr class="clickable" onclick="openDrilldown('${esc(s.conversation_id)}')">
             <td class="mono muted" style="white-space:nowrap">
@@ -1331,6 +1336,7 @@ function renderTables() {
             <td class="num">${fmtExact(s.reqs)}</td>
             <td class="num" style="color:${ctxColor};font-weight:600">${fmtNum(s.active_context_tokens)}</td>
             <td class="num"><b>${fmtNum(s.total)}</b></td>
+            <td class="num" style="color:${s.reasoning > 0 ? 'var(--amber)' : 'var(--muted)'}">${s.reasoning > 0 ? `${fmtNum(s.reasoning)} <span class="muted" style="font-size:11px">(${sReasPct.toFixed(0)}%)</span>` : "-"}</td>
             <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
             <td class="num">${fmtUsd(s.est_cost_usd)}</td>
           </tr>`;
@@ -1380,8 +1386,9 @@ function renderDrilldown(detail) {
   const ov = detail.overall;
   const speedPart = ov.avg_output_tok_per_sec > 0 ? ` · 均速 ${Math.round(ov.avg_output_tok_per_sec)} tok/s` : "";
   const ttftPart = ov.avg_ttft_sec > 0 ? ` · TTFT ${ov.avg_ttft_sec.toFixed(1)}s` : "";
+  const reasPart = ov.reasoning > 0 ? ` · 思考 ${fmtNum(ov.reasoning)} (${(ov.reasoning_pct || 0).toFixed(0)}%)` : "";
   document.getElementById("drSummary").textContent =
-    `${detail.turns.length} 轮 · 总吞吐 ${fmtNum(ov.total)}${speedPart}${ttftPart} · 命中率 ${ov.cache_hit_pct.toFixed(1)}% · 等效 ${fmtUsd(ov.est_cost_usd)}`;
+    `${detail.turns.length} 轮 · 总吞吐 ${fmtNum(ov.total)}${reasPart}${speedPart}${ttftPart} · 命中率 ${ov.cache_hit_pct.toFixed(1)}% · 等效 ${fmtUsd(ov.est_cost_usd)}`;
 
   const al = detail.alerts || [];
   document.getElementById("drAlerts").innerHTML = al.map((a) => `
@@ -1437,6 +1444,7 @@ function renderDrilldown(detail) {
       <td class="num">${fmtNum(t.input)}</td>
       <td class="num">${fmtNum(t.cache_read)}</td>
       <td class="num">${fmtNum(t.output)}</td>
+      <td class="num" style="color:${t.reasoning > 0 ? 'var(--amber)' : 'var(--muted)'}">${t.reasoning > 0 ? fmtNum(t.reasoning) : "-"}</td>
       <td class="num" style="color:var(--accent);font-weight:600">${t.output_tok_per_sec ? Math.round(t.output_tok_per_sec) + "/s" : "-"}</td>
       <td class="num muted">${t.ttft_sec ? t.ttft_sec.toFixed(1) + "s" : "-"}</td>
       <td class="num">${t.cache_hit_pct.toFixed(1)}% ${t.cache_cliff ? '<span class="tag tag-crit">断崖</span>' : ""}</td>
@@ -1527,7 +1535,13 @@ function renderAll() {
   document.getElementById("kpiTotal").textContent = fmtNum(ov.total);
   document.getElementById("kpiReqs").textContent = `${fmtExact(ov.reqs)} reqs`;
   document.getElementById("kpiInput").textContent = fmtNum(ov.input);
-  document.getElementById("kpiOutput").textContent = fmtNum(ov.output);
+  const kpiOutEl = document.getElementById("kpiOutput");
+  kpiOutEl.textContent = ov.reasoning > 0
+    ? `${fmtNum(ov.output)} (思 ${(ov.reasoning_pct || 0).toFixed(0)}%)`
+    : fmtNum(ov.output);
+  kpiOutEl.title = ov.reasoning > 0
+    ? `总输出 ${fmtExact(ov.output)}，其中思考推理 ${fmtExact(ov.reasoning)} (${(ov.reasoning_pct || 0).toFixed(1)}%)`
+    : "";
 
   document.getElementById("kpiHit").textContent = ov.cache_hit_pct.toFixed(1) + "%";
   document.getElementById("kpiCacheRead").textContent = fmtNum(ov.cache_read);
@@ -1610,8 +1624,9 @@ function renderBillingWindows(bw) {
   const r5El = document.getElementById("bw5Reset");
   r5El.textContent = (s5.reqs || 0) > 0 ? `⏱ ${fmtCountdown(w5.resets_in_sec)} 后回落` : "当前空窗";
   r5El.title = w5.oldest_turn_at ? `最早记录: ${w5.oldest_turn_at}（满 5h 自动滑出）` : "近 5 小时无消耗记录";
+  const r5Reas = s5.reasoning > 0 ? ` (思 ${(s5.reasoning_pct || 0).toFixed(0)}%)` : "";
   document.getElementById("bw5Detail").textContent =
-    `新输入 ${fmtNum(s5.input)} · 缓存读 ${fmtNum(s5.cache_read)} · 输出 ${fmtNum(s5.output)} · ${s5.sessions || 0} 会话`;
+    `新输入 ${fmtNum(s5.input)} · 缓存读 ${fmtNum(s5.cache_read)} · 输出 ${fmtNum(s5.output)}${r5Reas} · ${s5.sessions || 0} 会话`;
   renderBillingSpark("bw5Spark", w5.hourly_buckets, ["-5h~-4h", "-4h~-3h", "-3h~-2h", "-2h~-1h", "近 1h"], "#38bdf8");
 
   document.getElementById("bw7Total").textContent = fmtNum(s7.total);
@@ -1621,8 +1636,9 @@ function renderBillingWindows(bw) {
   const r7El = document.getElementById("bw7Reset");
   r7El.textContent = (s7.reqs || 0) > 0 ? `⏱ ${fmtCountdown(w7.resets_in_sec)} 后回落` : "当前空窗";
   r7El.title = w7.oldest_turn_at ? `最早记录: ${w7.oldest_turn_at}（满 7d 自动滑出）` : "近 7 天无消耗记录";
+  const r7Reas = s7.reasoning > 0 ? ` (思 ${(s7.reasoning_pct || 0).toFixed(0)}%)` : "";
   document.getElementById("bw7Detail").textContent =
-    `新输入 ${fmtNum(s7.input)} · 缓存读 ${fmtNum(s7.cache_read)} · 输出 ${fmtNum(s7.output)} · ${s7.sessions || 0} 会话`;
+    `新输入 ${fmtNum(s7.input)} · 缓存读 ${fmtNum(s7.cache_read)} · 输出 ${fmtNum(s7.output)}${r7Reas} · ${s7.sessions || 0} 会话`;
   renderBillingSpark("bw7Spark", w7.daily_buckets, ["-7d", "-6d", "-5d", "-4d", "-3d", "-2d", "近 24h"], "#a78bfa");
 }
 
