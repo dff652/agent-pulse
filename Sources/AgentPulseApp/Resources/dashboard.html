@@ -444,6 +444,12 @@ tbody tr:hover { background: var(--surface-soft); }
 [data-theme="dark"] .tag-pi { color: #f472b6; }
 .tag-pi-orca { background: rgba(192, 38, 211, 0.15); color: #a21caf; }
 [data-theme="dark"] .tag-pi-orca { color: #e879f9; }
+.tag-gemini-cli { background: rgba(2, 132, 199, 0.15); color: #0369a1; }
+[data-theme="dark"] .tag-gemini-cli { color: #38bdf8; }
+.tag-opencode { background: rgba(99, 102, 241, 0.15); color: #4f46e5; }
+[data-theme="dark"] .tag-opencode { color: #a5b4fc; }
+.tag-cline { background: rgba(20, 184, 166, 0.15); color: #0f766e; }
+[data-theme="dark"] .tag-cline { color: #5eead4; }
 .tag-live { background: var(--green-soft); color: var(--green); }
 .tag-crit { background: var(--rose-soft); color: var(--rose); }
 .tag-warn { background: var(--amber-soft); color: var(--amber); }
@@ -527,9 +533,9 @@ tbody tr:hover { background: var(--surface-soft); }
       <div>
         <div style="display:flex;align-items:center;gap:8px">
           <div class="brand-title">AgentPulse · 全渠道 AI 吞吐监控台</div>
-          <span class="ver-pill" id="appVerPill">v0.4.0</span>
+          <span class="ver-pill" id="appVerPill">v0.5.0</span>
         </div>
-        <div class="brand-sub">AGY · Claude Code · Codex · Pi（原生端 × Orca 双维实时只读监控）</div>
+        <div class="brand-sub">AGY · Claude Code · Codex · Pi · Gemini CLI · OpenCode · Cline（原生端 × Orca 实时只读监控）</div>
       </div>
     </div>
     <div class="top-actions">
@@ -558,6 +564,9 @@ tbody tr:hover { background: var(--surface-soft); }
         <button data-source="claude">Claude</button>
         <button data-source="codex">Codex</button>
         <button data-source="pi">Pi</button>
+        <button data-source="gemini-cli">Gemini</button>
+        <button data-source="opencode">OpenCode</button>
+        <button data-source="cline">Cline</button>
       </div>
       <div class="seg" id="hostSeg" title="按启动入口 / 宿主筛选（可与 Agent 交叉组合）">
         <button class="active" data-host="all">全入口</button>
@@ -725,7 +734,7 @@ tbody tr:hover { background: var(--surface-soft); }
         <div>
           <div class="panel-head">
             <span class="panel-title">Agent / 渠道分布</span>
-            <span class="panel-sub">AGY · Orca · Claude · Codex</span>
+            <span class="panel-sub">AGY · Claude · Codex · Pi · Gemini · OpenCode · Cline</span>
           </div>
           <div class="bar-list" id="channelBars"></div>
         </div>
@@ -989,9 +998,9 @@ tbody tr:hover { background: var(--surface-soft); }
   </section>
 
   <div class="footer-note">
-    <span>数据源：Antigravity（<code>~/.gemini/antigravity*</code> + Orca <code>agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）· Pi（<code>~/.pi/agent/sessions</code>）</span>
+    <span>数据源：Antigravity / Orca · Claude Code · Codex · Pi · Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline</span>
     <span>
-      <b id="footerVer">AgentPulse v0.4.0</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.5.0</b> · MIT ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -1072,6 +1081,9 @@ const SOURCE_META = {
   "codex-orca": { name: "Codex Orca", color: "#0d9488" },
   "pi": { name: "Pi", color: "#ec4899" },
   "pi-orca": { name: "Pi Orca", color: "#c026d3" },
+  "gemini-cli": { name: "Gemini CLI", color: "#0284c7" },
+  "opencode": { name: "OpenCode", color: "#6366f1" },
+  "cline": { name: "Cline", color: "#14b8a6" },
 };
 
 const METRIC_META = {

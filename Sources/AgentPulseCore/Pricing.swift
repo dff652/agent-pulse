@@ -50,19 +50,32 @@ public final class PricingCatalog {
         ("gemini-3.5-flash-lite", ModelPrice(inputPerMillion: 0.10, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.10, outputPerMillion: 0.40, contextWindow: 1_048_576)),
         ("gemini-3", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
         ("gemini-2.5-pro", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
+        ("gemini-2.5-flash-lite", ModelPrice(inputPerMillion: 0.10, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.10, outputPerMillion: 0.40, contextWindow: 1_048_576)),
         ("gemini-2.5-flash", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 2.50, contextWindow: 1_000_000)),
+        ("gemini-2.0-flash", ModelPrice(inputPerMillion: 0.10, cacheReadPerMillion: 0.025, cacheWritePerMillion: 0.10, outputPerMillion: 0.40, contextWindow: 1_048_576)),
         ("gemini", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 1_000_000)),
 
         ("claude-opus", ModelPrice(inputPerMillion: 15.00, cacheReadPerMillion: 1.50, cacheWritePerMillion: 18.75, outputPerMillion: 75.00, contextWindow: 200_000)),
         ("claude-sonnet", ModelPrice(inputPerMillion: 3.00, cacheReadPerMillion: 0.30, cacheWritePerMillion: 3.75, outputPerMillion: 15.00, contextWindow: 200_000)),
+        ("claude-haiku-4-5", ModelPrice(inputPerMillion: 1.00, cacheReadPerMillion: 0.10, cacheWritePerMillion: 1.25, outputPerMillion: 5.00, contextWindow: 200_000)),
         ("claude-haiku", ModelPrice(inputPerMillion: 0.80, cacheReadPerMillion: 0.08, cacheWritePerMillion: 1.00, outputPerMillion: 4.00, contextWindow: 200_000)),
         ("claude", ModelPrice(inputPerMillion: 3.00, cacheReadPerMillion: 0.30, cacheWritePerMillion: 3.75, outputPerMillion: 15.00, contextWindow: 200_000)),
 
         ("gpt-6", ModelPrice(inputPerMillion: 2.50, cacheReadPerMillion: 0.25, cacheWritePerMillion: 2.50, outputPerMillion: 15.00, contextWindow: 258_400)),
         ("gpt-5", ModelPrice(inputPerMillion: 1.25, cacheReadPerMillion: 0.125, cacheWritePerMillion: 1.25, outputPerMillion: 10.00, contextWindow: 256_000)),
+        ("gpt-4.1-mini", ModelPrice(inputPerMillion: 0.40, cacheReadPerMillion: 0.10, cacheWritePerMillion: 0.40, outputPerMillion: 1.60, contextWindow: 1_047_576)),
+        ("gpt-4.1", ModelPrice(inputPerMillion: 2.00, cacheReadPerMillion: 0.50, cacheWritePerMillion: 2.00, outputPerMillion: 8.00, contextWindow: 1_047_576)),
+        ("gpt-4o", ModelPrice(inputPerMillion: 2.50, cacheReadPerMillion: 1.25, cacheWritePerMillion: 2.50, outputPerMillion: 10.00, contextWindow: 128_000)),
         ("o3", ModelPrice(inputPerMillion: 2.00, cacheReadPerMillion: 0.50, cacheWritePerMillion: 2.00, outputPerMillion: 8.00, contextWindow: 200_000)),
         ("o4-mini", ModelPrice(inputPerMillion: 1.10, cacheReadPerMillion: 0.275, cacheWritePerMillion: 1.10, outputPerMillion: 4.40, contextWindow: 200_000)),
         ("codex", ModelPrice(inputPerMillion: 2.00, cacheReadPerMillion: 0.20, cacheWritePerMillion: 2.00, outputPerMillion: 10.00, contextWindow: 256_000)),
+
+        ("deepseek-r1", ModelPrice(inputPerMillion: 0.55, cacheReadPerMillion: 0.14, cacheWritePerMillion: 0.55, outputPerMillion: 2.19, contextWindow: 128_000)),
+        ("deepseek-reasoner", ModelPrice(inputPerMillion: 0.55, cacheReadPerMillion: 0.14, cacheWritePerMillion: 0.55, outputPerMillion: 2.19, contextWindow: 128_000)),
+        ("deepseek-chat", ModelPrice(inputPerMillion: 0.27, cacheReadPerMillion: 0.07, cacheWritePerMillion: 0.27, outputPerMillion: 1.10, contextWindow: 128_000)),
+        ("deepseek-v3", ModelPrice(inputPerMillion: 0.27, cacheReadPerMillion: 0.07, cacheWritePerMillion: 0.27, outputPerMillion: 1.10, contextWindow: 128_000)),
+        ("qwen", ModelPrice(inputPerMillion: 0.30, cacheReadPerMillion: 0.03, cacheWritePerMillion: 0.30, outputPerMillion: 1.20, contextWindow: 131_072)),
+        ("grok", ModelPrice(inputPerMillion: 3.00, cacheReadPerMillion: 0.75, cacheWritePerMillion: 3.00, outputPerMillion: 15.00, contextWindow: 131_072)),
     ]
 
     public static let fallbackPrice = ModelPrice(
@@ -139,9 +152,19 @@ public final class PricingCatalog {
 
     public static func normalizeModelName(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["google/models/", "models/", "google-ai-ultra/", "google-ai-pro/", "google/", "anthropic/", "openai/"] {
-            if s.hasPrefix(prefix) {
-                s = String(s.dropFirst(prefix.count))
+        let prefixes = [
+            "openrouter/", "google/models/", "models/", "google-ai-ultra/", "google-ai-pro/",
+            "google-vertex/", "google/", "anthropic/", "openai/", "x-ai/", "deepseek/",
+            "qwen/", "amazon-bedrock/", "bedrock/", "github-copilot/",
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            for prefix in prefixes {
+                if s.hasPrefix(prefix) {
+                    s = String(s.dropFirst(prefix.count))
+                    changed = true
+                }
             }
         }
         return s.isEmpty ? "unknown" : s

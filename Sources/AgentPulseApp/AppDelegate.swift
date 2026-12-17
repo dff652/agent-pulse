@@ -303,12 +303,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         let selectedPopSrc = popoverSource
         let selectedPopHost = popoverHost
+        let todayAllSources = Array(Set(todayAllSnap.bySource.map { $0.name } + todayAllSnap.billingWindows.window7d.stats.sources))
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.updateStatusBarTitle(todayAllSnap)
             self.popoverVC.update(
                 with: popoverSnap,
                 agentAllHostsSummary: popoverAgentAllHostsSnap.byHost,
+                todayAllSources: todayAllSources,
                 selectedSource: selectedPopSrc,
                 selectedHost: selectedPopHost
             )

@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.4.0"
+    public static let version = "0.5.0"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
@@ -31,6 +31,9 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
     case codexOrca = "codex-orca"
     case pi = "pi"
     case piOrca = "pi-orca"
+    case geminiCli = "gemini-cli"
+    case openCode = "opencode"
+    case cline = "cline"
 
     public var displayName: String {
         switch self {
@@ -44,6 +47,9 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
         case .codexOrca: return "Codex Orca"
         case .pi: return "Pi"
         case .piOrca: return "Pi Orca"
+        case .geminiCli: return "Gemini CLI"
+        case .openCode: return "OpenCode"
+        case .cline: return "Cline"
         }
     }
 
@@ -53,13 +59,16 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
         case .claudeCode, .claudeOrca: return "claude"
         case .codex, .codexOrca: return "codex"
         case .pi, .piOrca: return "pi"
+        case .geminiCli: return "gemini-cli"
+        case .openCode: return "opencode"
+        case .cline: return "cline"
         }
     }
 
     public var host: AgentHost {
         switch self {
         case .agyOrca, .claudeOrca, .codexOrca, .piOrca: return .orca
-        case .agyApp, .agyCli, .agyIde, .claudeCode, .codex, .pi: return .native
+        case .agyApp, .agyCli, .agyIde, .claudeCode, .codex, .pi, .geminiCli, .openCode, .cline: return .native
         }
     }
 }

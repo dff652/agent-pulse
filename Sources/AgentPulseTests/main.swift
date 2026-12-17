@@ -850,5 +850,198 @@ do {
     }
 }
 
+// 11. Test Feature 4: Gemini CLI, OpenCode (SQLite + legacy JSON dedup), Cline, new Pricing rules, watch dirs & filters
+do {
+    // 11a. Pricing normalization & new default rules
+    expect(PricingCatalog.normalizeModelName("openrouter/deepseek/deepseek-r1") == "deepseek-r1", "Strip openrouter/deepseek/ prefixes")
+    expect(PricingCatalog.normalizeModelName("amazon-bedrock/anthropic/claude-haiku-4-5") == "claude-haiku-4-5", "Strip amazon-bedrock/anthropic/ prefixes")
+    expect(PricingCatalog.normalizeModelName("github-copilot/gpt-4.1-mini") == "gpt-4.1-mini", "Strip github-copilot/ prefix")
+    expect(PricingCatalog.normalizeModelName("x-ai/grok-3") == "grok-3", "Strip x-ai/ prefix")
+
+    let tmpP = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmpP) }
+    let cat = PricingCatalog(configURL: tmpP.appendingPathComponent("pricing.json"))
+    expect(abs(cat.price(for: "gemini-2.5-flash-lite-preview").inputPerMillion - 0.10) < 0.001, "gemini-2.5-flash-lite pricing matched before gemini-2.5-flash")
+    expect(abs(cat.price(for: "gemini-2.0-flash").cacheReadPerMillion - 0.025) < 0.001, "gemini-2.0-flash pricing")
+    expect(abs(cat.price(for: "claude-haiku-4-5-20251001").inputPerMillion - 1.00) < 0.001, "claude-haiku-4-5 pricing matched before claude-haiku")
+    expect(abs(cat.price(for: "gpt-4.1-mini").inputPerMillion - 0.40) < 0.001 && abs(cat.price(for: "gpt-4.1").inputPerMillion - 2.00) < 0.001, "gpt-4.1-mini vs gpt-4.1 pricing")
+    expect(abs(cat.price(for: "gpt-4o-2024-11-20").outputPerMillion - 10.00) < 0.001, "gpt-4o pricing")
+    expect(abs(cat.price(for: "openrouter/deepseek/deepseek-r1").outputPerMillion - 2.19) < 0.001, "deepseek-r1 pricing")
+    expect(abs(cat.price(for: "deepseek-chat").inputPerMillion - 0.27) < 0.001, "deepseek-chat pricing")
+    expect(abs(cat.price(for: "qwen/qwen-2.5-coder-32b").outputPerMillion - 1.20) < 0.001, "qwen pricing")
+    expect(abs(cat.price(for: "x-ai/grok-3").outputPerMillion - 15.00) < 0.001, "grok pricing")
+
+    // 11b. End-to-end TelemetryStore with Gemini CLI (.json + .jsonl), OpenCode (opencode.db + legacy JSON overlap), and Cline
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let now = Calendar.current.date(bySettingHour: 15, minute: 0, second: 0, of: Date())!
+    let iso = ISO8601DateFormatter()
+    let t1 = iso.string(from: now.addingTimeInterval(-120))
+    let t2 = iso.string(from: now.addingTimeInterval(-60))
+    let tsMs1 = Int64((now.addingTimeInterval(-120).timeIntervalSince1970 * 1000.0).rounded())
+    let tsMs2 = Int64((now.addingTimeInterval(-60).timeIntervalSince1970 * 1000.0).rounded())
+
+    // --- Seed Gemini CLI: projects.json + session-*.json + session-*.jsonl ---
+    let geminiRoot = tmp.appendingPathComponent(".gemini")
+    let geminiChats = geminiRoot.appendingPathComponent("tmp/hash_demo_1/chats")
+    try FileManager.default.createDirectory(at: geminiChats, withIntermediateDirectories: true)
+    try #"{"projects":{"hash_demo_1":"/Users/test/gemini-proj"}}"#
+        .write(to: geminiRoot.appendingPathComponent("projects.json"), atomically: true, encoding: .utf8)
+
+    let geminiSessionJSON = """
+    {
+      "sessionId": "gem-sess-1",
+      "projectHash": "hash_demo_1",
+      "startTime": "\(t1)",
+      "lastUpdated": "\(t1)",
+      "messages": [
+        { "id": "u1", "timestamp": "\(t1)", "type": "user", "content": "Refactor auth middleware" },
+        { "id": "g1", "timestamp": "\(t1)", "type": "gemini", "model": "gemini-3.1-pro-preview",
+          "tokens": { "input": 20000, "output": 100, "cached": 15000, "thoughts": 400, "tool": 200, "total": 20700 },
+          "toolCalls": [{ "id": "tc1", "name": "read_file" }, { "id": "tc2", "name": "edit_file" }] }
+      ]
+    }
+    """
+    try geminiSessionJSON.write(to: geminiChats.appendingPathComponent("session-2026-12-17.json"), atomically: true, encoding: .utf8)
+
+    // Also test incremental Gemini CLI .jsonl format WITHOUT inline projectHash (must resolve from path via projects.json!)
+    let geminiJsonl = [
+        #"{"sessionId":"gem-sess-2","id":"u2","timestamp":"\#(t2)","type":"user","content":"Check CI workflow"}"#,
+        #"{"sessionId":"gem-sess-2","id":"g2","timestamp":"\#(t2)","type":"gemini","model":"gemini-2.5-flash-lite","tokens":{"input":4000,"output":200,"cached":3000,"thoughts":100,"tool":0,"total":4300}}"#,
+    ].joined(separator: "\n") + "\n"
+    try geminiJsonl.write(to: geminiChats.appendingPathComponent("session-2026-12-17-b.jsonl"), atomically: true, encoding: .utf8)
+
+    // --- Seed OpenCode: BOTH legacy JSON AND opencode.db sharing msg_shared (zero dupes!) + msg_db_only ---
+    let ocRoot = tmp.appendingPathComponent(".local/share/opencode")
+    let ocMsgDir = ocRoot.appendingPathComponent("storage/message/ses_oc1")
+    let ocSessDir = ocRoot.appendingPathComponent("storage/session/proj1")
+    let ocPartDir = ocRoot.appendingPathComponent("storage/part/msg_shared")
+    try FileManager.default.createDirectory(at: ocMsgDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: ocSessDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: ocPartDir, withIntermediateDirectories: true)
+
+    try #"{"id":"ses_oc1","directory":"/Users/test/opencode-app","title":"Build OpenCode parser"}"#
+        .write(to: ocSessDir.appendingPathComponent("ses_oc1.json"), atomically: true, encoding: .utf8)
+    try #"{"id":"prt_1","type":"tool","tool":"bash"}"#
+        .write(to: ocPartDir.appendingPathComponent("prt_1.json"), atomically: true, encoding: .utf8)
+
+    let ocSharedMsg = """
+    {"id":"msg_shared","sessionID":"ses_oc1","role":"assistant","time":{"created":\(tsMs1 - 5000),"completed":\(tsMs1)},"modelID":"deepseek/deepseek-r1","providerID":"openrouter","tokens":{"input":1000,"output":300,"reasoning":200,"cache":{"read":4000,"write":500}}}
+    """
+    try ocSharedMsg.write(to: ocMsgDir.appendingPathComponent("msg_shared.json"), atomically: true, encoding: .utf8)
+
+    let ocDbOnlyMsg = """
+    {"id":"msg_db_only","sessionID":"ses_oc1","role":"assistant","time":{"created":\(tsMs2 - 4000),"completed":\(tsMs2)},"modelID":"claude-sonnet-4-20250514","providerID":"anthropic","tokens":{"input":2000,"output":400,"reasoning":100,"cache":{"read":6000,"write":0}}}
+    """
+    let ocDbPath = ocRoot.appendingPathComponent("opencode.db").path
+    var ocDb: OpaquePointer?
+    if sqlite3_open(ocDbPath, &ocDb) == SQLITE_OK, let h = ocDb {
+        sqlite3_exec(h, "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);", nil, nil, nil)
+        sqlite3_exec(h, "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);", nil, nil, nil)
+        sqlite3_exec(h, "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT);", nil, nil, nil)
+        sqlite3_exec(h, "INSERT INTO session VALUES ('ses_oc1','p1',NULL,'/Users/test/opencode-app','Build OpenCode parser',\(tsMs1),\(tsMs2));", nil, nil, nil)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(h, "INSERT INTO message VALUES (?, 'ses_oc1', ?, ?, ?);", -1, &stmt, nil) == SQLITE_OK, let st = stmt {
+            for (mid, t, json) in [("msg_shared", tsMs1, ocSharedMsg), ("msg_db_only", tsMs2, ocDbOnlyMsg)] {
+                sqlite3_reset(st)
+                sqlite3_bind_text(st, 1, mid, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                sqlite3_bind_int64(st, 2, t)
+                sqlite3_bind_int64(st, 3, t)
+                sqlite3_bind_text(st, 4, json, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                sqlite3_step(st)
+            }
+            sqlite3_finalize(st)
+        }
+        sqlite3_exec(h, #"INSERT INTO part VALUES ('prt_1','msg_shared','ses_oc1','{"type":"tool","tool":"bash"}');"#, nil, nil, nil)
+        sqlite3_exec(h, #"INSERT INTO part VALUES ('prt_2','msg_db_only','ses_oc1','{"type":"tool","tool":"edit"}');"#, nil, nil, nil)
+        sqlite3_close(h)
+    }
+
+    // --- Seed Cline: Cursor globalStorage task with ui_messages.json + task_metadata.json ---
+    let clineTaskDir = tmp.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks/task_cline_1")
+    try FileManager.default.createDirectory(at: clineTaskDir, withIntermediateDirectories: true)
+
+    let clineMeta = """
+    {
+      "model_usage": [
+        { "ts": \(tsMs1 - 1000), "model_id": "claude-3-5-sonnet-20241022", "model_provider_id": "anthropic", "mode": "act" },
+        { "ts": \(tsMs2 - 1000), "model_id": "openrouter/x-ai/grok-3", "model_provider_id": "openrouter", "mode": "act" }
+      ],
+      "files_in_context": [{ "path": "/Users/test/cline-web/src/App.tsx" }]
+    }
+    """
+    try clineMeta.write(to: clineTaskDir.appendingPathComponent("task_metadata.json"), atomically: true, encoding: .utf8)
+
+    let clineUI = """
+    [
+      { "ts": \(tsMs1 - 2000), "type": "say", "say": "text", "text": "Fix checkout button alignment" },
+      { "ts": \(tsMs1), "type": "say", "say": "api_req_started", "text": "{\\"request\\":\\"Current Working Directory (/Users/test/cline-web)\\",\\"tokensIn\\":1500,\\"tokensOut\\":300,\\"cacheWrites\\":100,\\"cacheReads\\":8000,\\"cost\\":0.02}" },
+      { "ts": \(tsMs1 + 500), "type": "say", "say": "tool", "text": "{\\"tool\\":\\"readFile\\"}" },
+      { "ts": \(tsMs1 + 800), "type": "ask", "ask": "command", "text": "npm test" },
+      { "ts": \(tsMs2 - 500), "type": "say", "say": "api_req_started", "text": "{\\"tokensIn\\":0,\\"tokensOut\\":0,\\"cacheWrites\\":0,\\"cacheReads\\":0}" },
+      { "ts": \(tsMs2), "type": "say", "say": "api_req_started", "text": "{\\"tokensIn\\":1000,\\"tokensOut\\":500,\\"cacheWrites\\":0,\\"cacheReads\\":4000,\\"reasoningTokens\\":200}" }
+    ]
+    """
+    try clineUI.write(to: clineTaskDir.appendingPathComponent("ui_messages.json"), atomically: true, encoding: .utf8)
+
+    let paths = TelemetryPaths.defaultHome(tmp)
+    let watchDirs = paths.existingWatchDirectories()
+    expect(watchDirs.contains(paths.geminiCliTmpRoot.path), "Watch dirs include ~/.gemini/tmp")
+    expect(watchDirs.contains(paths.openCodeDataRoot.path), "Watch dirs include OpenCode data root")
+    expect(watchDirs.contains(clineTaskDir.deletingLastPathComponent().path), "Watch dirs include Cursor Cline tasks root")
+
+    let store = TelemetryStore(
+        paths: paths,
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    )
+    _ = store.refreshIncremental()
+
+    // Verify Gemini CLI (.json + .jsonl)
+    let gemSnap = store.snapshot(range: .today, sourceFilter: "gemini-cli", hostFilter: "native", now: now)
+    expect(gemSnap.overall.reqs == 2 && gemSnap.overall.sessions == 2, "Gemini CLI parsed 2 turns across .json + .jsonl, got reqs=\(gemSnap.overall.reqs) sess=\(gemSnap.overall.sessions)")
+    // .json: uncached=(20000-15000)+200=5200, cached=15000, output=100+400=500, reas=400, total=20700
+    // .jsonl: uncached=(4000-3000)+0=1000, cached=3000, output=200+100=300, reas=100, total=4300
+    expect(gemSnap.overall.input == 6_200 && gemSnap.overall.cacheRead == 18_000 && gemSnap.overall.output == 800 && gemSnap.overall.reasoning == 500 && gemSnap.overall.total == 25_000,
+           "Gemini CLI invariant exact: input=6200, cached=18000, output=800, reasoning=500, total=25000")
+    expect(gemSnap.byProject.count == 1 && gemSnap.byProject.first?.name == "gemini-proj" && gemSnap.byProject.first?.stats.reqs == 2,
+           "Gemini CLI resolves projectHash from path even when .jsonl omits inline projectHash, got \(gemSnap.byProject)")
+    expect(gemSnap.sessionsList.first(where: { $0.conversationId == "gem-sess-2" })?.project == "gemini-proj",
+           "Gemini CLI .jsonl session without inline projectHash resolves project == 'gemini-proj'")
+    expect(gemSnap.sessionsList.contains { $0.title == "Refactor auth middleware" } && gemSnap.sessionsList.contains { $0.title == "Check CI workflow" },
+           "Gemini CLI titles extracted for both .json and .jsonl sessions")
+    expect(gemSnap.topTools.count == 2 && gemSnap.overall.toolCalls == 2, "Gemini CLI extracted 2 tool calls")
+
+    // Verify OpenCode (SQLite + legacy JSON overlap -> strictly 2 unique turns, NO duplicate for msg_shared!)
+    let ocSnap = store.snapshot(range: .today, sourceFilter: "opencode", hostFilter: "native", now: now)
+    expect(ocSnap.overall.reqs == 2, "OpenCode deduplicates SQLite + legacy JSON to exactly 2 turns, got \(ocSnap.overall.reqs)")
+    // msg_shared: in=1000, cr=4000, cw=500, out=300+200=500, reas=200 (total=6000, dur=5s)
+    // msg_db_only: in=2000, cr=6000, cw=0, out=400+100=500, reas=100 (total=8500, dur=4s)
+    expect(ocSnap.overall.total == 14_500 && ocSnap.overall.output == 1_000 && ocSnap.overall.reasoning == 300,
+           "OpenCode separate reasoning added cleanly: total=14500, output=1000, reasoning=300, got tot=\(ocSnap.overall.total) out=\(ocSnap.overall.output) reas=\(ocSnap.overall.reasoning)")
+    expect(ocSnap.overall.timedReqs == 2 && ocSnap.overall.avgOutputTokPerSec > 100.0, "OpenCode computes durationSec from time.completed - time.created")
+    expect(ocSnap.byProject.first?.name == "opencode-app", "OpenCode project from session.directory")
+    expect(ocSnap.overall.toolCalls == 2, "OpenCode extracted 2 tool calls from part table")
+
+    // Verify Cline (skips 0-token entry, timestamp-matches model changes, extracts tools & project)
+    let clSnap = store.snapshot(range: .today, sourceFilter: "cline", hostFilter: "native", now: now)
+    expect(clSnap.overall.reqs == 2, "Cline parsed 2 non-zero api_req_started turns (skipped 0-token), got \(clSnap.overall.reqs)")
+    expect(clSnap.overall.input == 2_500 && clSnap.overall.cacheRead == 12_000 && clSnap.overall.cacheWrite == 100 && clSnap.overall.output == 800 && clSnap.overall.reasoning == 200 && clSnap.overall.total == 15_400,
+           "Cline token counts exact: total=15400, reasoning=200")
+    expect(clSnap.byProject.first?.name == "cline-web", "Cline project extracted from CWD/context")
+    expect(clSnap.sessionsList.first?.title == "Fix checkout button alignment", "Cline title from first say=text")
+    let clModels = Set(clSnap.byModel.map { $0.name })
+    expect(clModels == Set(["claude-3-5-sonnet-20241022", "grok-3"]), "Cline timestamp-matched both models (and normalized openrouter/x-ai/grok-3), got \(clModels)")
+    expect(clSnap.overall.toolCalls == 2, "Cline extracted readFile + execute_command tools")
+
+    // Verify all 3 appear together under hostFilter=native and are excluded under hostFilter=orca
+    let allNative = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "native", now: now)
+    expect(allNative.overall.reqs == 6 && Set(allNative.bySource.map { $0.name }) == Set(["gemini-cli", "opencode", "cline"]),
+           "All 3 new sources aggregate under hostFilter=native (6 reqs)")
+    expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
+           "All 3 new sources excluded under hostFilter=orca")
+    expect(AppInfo.version == "0.5.0", "AppInfo.version bumped to 0.5.0")
+}
+
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

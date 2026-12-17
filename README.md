@@ -12,25 +12,28 @@
 - **Claude Code**：`~/.claude/projects/**/*.jsonl`（按 `message.id` 去重多内容块记录并合并工具调用；自动识别原生端与 Orca 派发会话）
 - **Codex**：`~/.codex/sessions/**/*.jsonl`（精确扣除 `cached_input_tokens` 并按 `total_token_usage` 去重；依据 `session_meta.originator` 精确区分 `Codex` 原生端与 `Codex Orca`）
 - **Pi**：`~/.pi/agent/sessions/**/*.jsonl`（覆盖本机 CLI 与 Orca 内置 Pi 会话，原生解析 `durationMs` 生成速率、`models-store.json` 上下文窗口，并只读关联 Orca `agent-session-domain.db` 识别 `Pi Orca`）
+- **Gemini CLI**：`~/.gemini/tmp/*/chats/session-*.{json,jsonl}`（解析 `tokens.cached` 扣除、`tokens.thoughts` 思考推理拆分、`toolCalls` 与 `~/.gemini/projects.json` 工程映射）
+- **OpenCode**：`~/.local/share/opencode/opencode.db`（支持 `$XDG_DATA_HOME/opencode` 与旧版 `storage/message/**/*.json`，统一 `dedupKey` 迁移零重复，解析独立 `reasoning` 与 `time.completed - time.created` 耗时）
+- **Cline**：`~/Library/Application Support/{Code,Code - Insiders,Cursor,Windsurf,Antigravity}/User/globalStorage/saoudrizwan.claude-dev/tasks/*/` 与 `~/.cline/data/tasks/*/`（解析 `ui_messages.json`、`task_metadata.json` 按时间戳匹配模型切换与工具调用）
 
 ## 核心特性
 
 1. **Agent × 宿主（Host）双维度正交监控**：
-   - 第一维按 **Agent 引擎**互斥划分：`全部` / `AGY` / `Claude` / `Codex` / `Pi`；第二维按 **启动入口/宿主**划分：`全入口` / `原生端` / `Orca`，支持任意交叉筛选（例如一键查看 Orca 下全部 4 家 Agent 汇总，或对比 `Codex` 原生端与 `Codex Orca`）。
-   - 全端 Badge 统一规范命名（`AGY App` / `AGY Orca` / `AGY CLI` / `AGY IDE` / `Claude` / `Claude Orca` / `Codex` / `Codex Orca` / `Pi` / `Pi Orca`），消除裸 `App` / 裸 `Orca` 歧义。
-2. **真实模型生成速率（`tok/s`）+ 首字延迟（`TTFT`）+ 负载 `TPM`**：
-   - 基于 macOS `FSEvents` + 文件增量尾追 + 只读增量解析 Antigravity/Orca `conversations/*.db`（纳秒级请求起止与首字时间戳）、Codex/Claude 事件耗时与 Pi 原生 `durationMs`，1–2 秒实时刷新。
+   - 第一维按 **Agent 引擎**互斥划分：`全部` / `AGY` / `Claude` / `Codex` / `Pi` / `Gemini CLI` / `OpenCode` / `Cline`（菜单栏弹窗默认展示 5 项，检测到 Gemini/OpenCode/Cline 活跃时自动动态展开）；第二维按 **启动入口/宿主**划分：`全入口` / `原生端` / `Orca`，支持任意交叉筛选。
+   - 全端 Badge 统一规范命名（`AGY App` / `AGY Orca` / `AGY CLI` / `AGY IDE` / `Claude` / `Claude Orca` / `Codex` / `Codex Orca` / `Pi` / `Pi Orca` / `Gemini CLI` / `OpenCode` / `Cline`）。
+2. **5h / 7d 滚动计费窗口（Rolling Billing Blocks）**：
+   - 锚定当前时间 `now` 独立计算 **近 5 小时** 与 **近 7 天** 滚动吞吐、请求数、缓存命中率、等效成本、逐小时/逐日迷你趋势条，以及窗口内最早记录滑出回落倒计时（`Xh Ym` / `Xd Yh`）。
+   - 支持 CLI `-r 5h` 与主大盘 `近 5 小时` 快捷切换，菜单栏弹窗内置紧凑双栏 5h/7d 滚动窗。
+3. **思考 / 推理 Token 精细拆分（Thinking / Reasoning Tokens）**：
+   - 统一保持 `outputTokens = visible + reasoning` 口径（`totalTokens` 与费用零重复计算）：零依赖解码 Antigravity/Orca `conversations/*.db` Protobuf `9.9` 字段，解析 Codex `reasoning_output_tokens`、Claude `output_tokens_details.thinking_tokens`、Pi `usage.reasoning`、Gemini CLI `tokens.thoughts` 与 OpenCode `tokens.reasoning`。
+   - 全端展示思考量与占总输出比例（主大盘 KPI / 折线指标胶囊 / 工程·模型·会话明细表 / 逐轮下钻 / 菜单栏弹窗 4 色缓存与思考条 / CSV `reasoning_tokens` 列 / CLI）。
+4. **GitHub 风格近 16 周每日消耗热力图**：
+   - 按自然周（周一至周日）对齐最近 16 周每日消耗，自动按四分位 / 幂次映射 0–4 级强度色阶（适配明暗双主题），展示活跃天数、当前连续/最长连续天数与单日峰值；点击任意日期方块直接下钻当日 24 小时分时视图。
+5. **真实模型生成速率（`tok/s`）+ 首字延迟（`TTFT`）+ 负载 `TPM`**：
+   - 基于 macOS `FSEvents` + 文件增量尾追 + 只读增量解析 Antigravity/Orca `conversations/*.db`（纳秒级请求起止与首字时间戳）、Codex/Claude 事件耗时、Pi `durationMs` 与 OpenCode 请求耗时，1–2 秒实时刷新。
    - **主显真实模型输出速率**（`Σ output_tokens ÷ Σ 请求耗时`，单位 `tok/s`）与 **真实首字延迟 TTFT**（`s`），小号副行保留**总 TPM / 有效 TPM / RPM** 负载指标。
-   - 菜单栏弹窗支持 Agent × 入口双维切换、原生/Orca 实时占比、15 分钟迷你脉冲图、3 色缓存健康条，关闭主窗口后自动常驻菜单栏。
-3. **智能预警降噪（活跃 vs 历史）**：
-   - 自动拆分**当前活跃预警**（默认仅统计近 30 分钟内仍在运行的会话，仅由活跃预警驱动顶部红点）与**历史预警归档**。
-   - 支持单条预警一键「忽略 / 静音」与一键恢复，无工作区会话自动回退展示会话标题，并自动剥离 Orca 派发任务与历史续聊前缀。
-4. **自定义日期区间 & 会话逐轮下钻**：
-   - 内置日期区间选择器（支持起止日期与昨日/本周/上周/近 14 天/本月快捷预设）。
-   - 点击任意会话或预警，展开逐轮上下文增长曲线与缓存命中率曲线（标出断崖轮次）及工具调用明细。
-5. **图形化偏好设置 & 模型单价编辑器**：
-   - 支持 **开机自动启动**（原生 `SMAppService.mainApp`）、自定义菜单栏显示模式（今日吞吐 / 等效费用 / 实时 TPM / 输出速率 / 仅图标）、预警阈值调整。
-   - 内置可视化模型单价表（持久化至 `~/.config/agent-pulse/pricing.json`，保存即时重算费用与缓存节省），支持一键导出 UTF-8 CSV / JSON。
+6. **智能预警降噪、自定义日期区间 & 可视化设置**：
+   - 拆分**活跃预警**（默认近 30 分钟，仅由此驱动红点）与**历史预警归档**，支持单条静音与恢复；内置自定义日期区间选择、会话逐轮上下文/缓存断崖下钻、`SMAppService` 开机自启、可视化模型单价编辑器与 UTF-8 CSV / JSON 导出。
 
 ## 构建与安装（macOS 13+, Swift 5.10+）
 
@@ -45,10 +48,10 @@ bash scripts/install.sh
 ## CLI 常用命令
 
 ```bash
-agent-pulse                                       # 今日全渠道汇总
-agent-pulse -r 7d                                 # 近 7 天汇总（支持 today / 7d / 30d / all）
-agent-pulse --from 2026-12-01 --to 2026-12-16     # 自定义日期区间汇总
-agent-pulse -s agy -H orca                        # 双维度筛选：Agent（all/agy/claude/codex/pi）× 宿主（all/native/orca）
+agent-pulse                                       # 今日全渠道汇总（含 5h/7d 滚动窗与思考占比）
+agent-pulse -r 5h                                 # 近 5 小时滚动计费窗口汇总（支持 5h / today / 7d / 30d / all）
+agent-pulse --from 2026-12-01 --to 2026-12-17     # 自定义日期区间汇总
+agent-pulse -s agy -H orca                        # 双维度筛选：Agent（all/agy/claude/codex/pi/gemini-cli/opencode/cline）× 宿主（all/native/orca）
 agent-pulse -H orca                               # 查看 Orca 全部 Agent（AGY + Codex + Claude + Pi）汇总
 agent-pulse live                                  # 终端 2 秒实时速率监控（真实 tok/s / TTFT / TPM / RPM）
 agent-pulse drilldown <session-id>                # 查看单个会话逐轮上下文与缓存命中曲线
@@ -61,5 +64,5 @@ agent-pulse --version                             # 查看版本与仓库信息
 
 ## 项目文档
 
-- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.4.0` 版本演进记录
-- [开发日志与踩坑复盘（docs/DEVLOG.md）](docs/DEVLOG.md) — 完整开发进展、架构决策、11 项核心踩坑与解决方案记录
+- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.5.0` 版本演进记录
+- [开发日志与踩坑复盘（docs/DEVLOG.md）](docs/DEVLOG.md) — 完整开发进展、架构决策、核心踩坑与解决方案记录

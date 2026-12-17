@@ -11,9 +11,30 @@ public struct TelemetryPaths {
     public var claudeProjectsRoot: URL
     public var codexSessionsRoot: URL
     public var piAgentRoot: URL
+    public var geminiCliTmpRoot: URL
+    public var geminiCliProjectsFile: URL
+    public var openCodeDataRoot: URL
+    public var clineTaskRoots: [URL]
 
     public static func defaultHome(_ home: URL = FileManager.default.homeDirectoryForCurrentUser) -> TelemetryPaths {
-        TelemetryPaths(
+        let isRealHome = home.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        let openCodeRoot: URL = {
+            if isRealHome,
+               let xdg = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !xdg.isEmpty {
+                return URL(fileURLWithPath: xdg).appendingPathComponent("opencode")
+            }
+            return home.appendingPathComponent(".local/share/opencode")
+        }()
+        let clineRoots: [URL] = [
+            home.appendingPathComponent("Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks"),
+            home.appendingPathComponent("Library/Application Support/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks"),
+            home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks"),
+            home.appendingPathComponent("Library/Application Support/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks"),
+            home.appendingPathComponent("Library/Application Support/Antigravity/User/globalStorage/saoudrizwan.claude-dev/tasks"),
+            home.appendingPathComponent(".cline/data/tasks"),
+        ]
+        return TelemetryPaths(
             agyAppRoot: home.appendingPathComponent(".gemini/antigravity"),
             agyCliRoot: home.appendingPathComponent(".gemini/antigravity-cli"),
             agyIdeRoot: home.appendingPathComponent(".gemini/antigravity-ide"),
@@ -21,13 +42,17 @@ public struct TelemetryPaths {
             orcaDomainDbURL: home.appendingPathComponent("Library/Application Support/orca/agent-session-domain.db"),
             claudeProjectsRoot: home.appendingPathComponent(".claude/projects"),
             codexSessionsRoot: home.appendingPathComponent(".codex/sessions"),
-            piAgentRoot: home.appendingPathComponent(".pi/agent")
+            piAgentRoot: home.appendingPathComponent(".pi/agent"),
+            geminiCliTmpRoot: home.appendingPathComponent(".gemini/tmp"),
+            geminiCliProjectsFile: home.appendingPathComponent(".gemini/projects.json"),
+            openCodeDataRoot: openCodeRoot,
+            clineTaskRoots: clineRoots
         )
     }
 
     public func existingWatchDirectories() -> [String] {
         let fm = FileManager.default
-        let candidates: [URL] = [
+        var candidates: [URL] = [
             agyAppRoot.appendingPathComponent("brain"),
             agyAppRoot.appendingPathComponent("conversations"),
             agyCliRoot.appendingPathComponent("brain"),
@@ -38,7 +63,10 @@ public struct TelemetryPaths {
             claudeProjectsRoot,
             codexSessionsRoot,
             piAgentRoot.appendingPathComponent("sessions"),
+            geminiCliTmpRoot,
+            openCodeDataRoot,
         ]
+        candidates.append(contentsOf: clineTaskRoots)
         return candidates.filter { fm.fileExists(atPath: $0.path) }.map { $0.path }
     }
 }
@@ -62,6 +90,10 @@ public final class TelemetryStore {
     private var piModelsStoreMtime: TimeInterval = 0
     private var orcaDomainDbMtime: TimeInterval = 0
     private var orcaPiSessionPaths: Set<String> = []
+    private var jsonFileSignatures: [String: (mtime: TimeInterval, size: UInt64)] = [:]
+    private var geminiProjectsMtime: TimeInterval = 0
+    private var geminiProjectMap: [String: String] = [:]
+    private var openCodeDbMtime: TimeInterval = 0
     private var orcaSessionDirCount: Int = 0
     private var lastScanDurationMs: Int = 0
 
@@ -185,10 +217,69 @@ public final class TelemetryStore {
             }
         }
 
+        // 6. Discover Gemini CLI sessions (~/.gemini/tmp/<projectHash>/chats/session-*.{json,jsonl})
+        var geminiJsonFiles: [(path: String, fallbackCid: String, projHash: String)] = []
+        if let projDirs = try? fm.contentsOfDirectory(at: paths.geminiCliTmpRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for projDir in projDirs {
+                let projHash = projDir.lastPathComponent
+                let chatsDir = projDir.appendingPathComponent("chats")
+                if let chatFiles = try? fm.contentsOfDirectory(at: chatsDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+                    for f in chatFiles {
+                        let name = f.lastPathComponent
+                        guard name.hasPrefix("session-") else { continue }
+                        let cid = f.deletingPathExtension().lastPathComponent
+                        if f.pathExtension == "json" {
+                            geminiJsonFiles.append((f.path, cid, projHash))
+                        } else if f.pathExtension == "jsonl" {
+                            newlyDiscoveredFiles.append((f.path, .geminiCli, cid, nil))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Discover OpenCode legacy JSON messages (~/.local/share/opencode/storage/message/<sessionId>/<msgId>.json)
+        var openCodeLegacyFiles: [(path: String, sessionId: String, msgId: String)] = []
+        let ocMsgRoot = paths.openCodeDataRoot.appendingPathComponent("storage/message")
+        if fm.fileExists(atPath: ocMsgRoot.path),
+           let enumerator = fm.enumerator(at: ocMsgRoot, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumerator {
+                if fileURL.pathExtension == "json" {
+                    let msgId = fileURL.deletingPathExtension().lastPathComponent
+                    let sessionId = fileURL.deletingLastPathComponent().lastPathComponent
+                    openCodeLegacyFiles.append((fileURL.path, sessionId, msgId))
+                }
+            }
+        }
+
+        // 8. Discover Cline task directories (VS Code / Cursor / Windsurf / Antigravity / ~/.cline)
+        var clineTasks: [(taskId: String, uiPath: String, metaPath: String?)] = []
+        for root in paths.clineTaskRoots {
+            guard let taskDirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+                continue
+            }
+            for taskDir in taskDirs {
+                let uiPath = taskDir.appendingPathComponent("ui_messages.json").path
+                guard fm.fileExists(atPath: uiPath) else { continue }
+                let metaCandidate = taskDir.appendingPathComponent("task_metadata.json").path
+                let metaPath = fm.fileExists(atPath: metaCandidate) ? metaCandidate : nil
+                clineTasks.append((taskDir.lastPathComponent, uiPath, metaPath))
+            }
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
         self.orcaSessionDirCount = orcaDirs
+
+        // Refresh Gemini CLI projects.json hash -> workspace path mapping when changed
+        if fm.fileExists(atPath: paths.geminiCliProjectsFile.path) {
+            let mtime = (try? fm.attributesOfItem(atPath: paths.geminiCliProjectsFile.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if geminiProjectsMtime != mtime {
+                geminiProjectsMtime = mtime
+                loadGeminiProjectsLocked(url: paths.geminiCliProjectsFile)
+            }
+        }
 
         // Refresh Pi models-store.json context windows when changed
         let piModelsURL = paths.piAgentRoot.appendingPathComponent("models-store.json")
@@ -245,9 +336,23 @@ public final class TelemetryStore {
                 if cursor.source == .pi && isOrcaPiSessionPath(item.path) {
                     cursor.source = .piOrca
                 }
+                if cursor.source == .geminiCli && cursor.project == "(无工作区)" {
+                    let projHash = URL(fileURLWithPath: item.path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                    if let mapped = geminiProjectMap[projHash], !mapped.isEmpty {
+                        cursor.project = extractProjectName(from: mapped)
+                    }
+                }
             } else {
                 let m = dbMeta[item.cid]
-                let defaultProj = item.source.family == "claude" ? inferClaudeProjectFromPath(item.path) : "(无工作区)"
+                let defaultProj: String
+                if item.source.family == "claude" {
+                    defaultProj = inferClaudeProjectFromPath(item.path)
+                } else if item.source == .geminiCli {
+                    let projHash = URL(fileURLWithPath: item.path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                    defaultProj = geminiProjectMap[projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
+                } else {
+                    defaultProj = "(无工作区)"
+                }
                 var initialSource = item.source
                 if initialSource == .pi && isOrcaPiSessionPath(item.path) {
                     initialSource = .piOrca
@@ -273,6 +378,8 @@ public final class TelemetryStore {
                     parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
                 case "pi":
                     parsed = LogParsers.parsePiLines(lines, cursor: &cursor, modelContextWindows: piModelContextWindows)
+                case "gemini-cli":
+                    parsed = LogParsers.parseGeminiCliLines(lines, cursor: &cursor, projectMap: geminiProjectMap)
                 default:
                     parsed = []
                 }
@@ -335,6 +442,95 @@ public final class TelemetryStore {
             }
         }
 
+        // Process Gemini CLI monolithic session-*.json files (mtime/size cached)
+        for gItem in geminiJsonFiles {
+            guard let attrs = try? fm.attributesOfItem(atPath: gItem.path) else { continue }
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            if let cutoff = minMtime, jsonFileSignatures[gItem.path] == nil, mtime < cutoff { continue }
+            if let prev = jsonFileSignatures[gItem.path], prev.mtime == mtime && prev.size == size { continue }
+            jsonFileSignatures[gItem.path] = (mtime, size)
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: gItem.path)) else { continue }
+            let defaultProj = geminiProjectMap[gItem.projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
+            let recs = LogParsers.parseGeminiCliSessionJSON(
+                data,
+                fallbackSessionId: gItem.fallbackCid,
+                projectMap: geminiProjectMap,
+                defaultProject: defaultProj
+            )
+            for rec in recs {
+                turnsByKey[rec.dedupKey] = rec
+                updatedTurns += 1
+            }
+        }
+
+        // Process OpenCode legacy JSON files (mtime/size cached) BEFORE opencode.db so SQLite is authoritative on overlap
+        if !openCodeLegacyFiles.isEmpty {
+            let ocSessionMeta = loadOpenCodeLegacySessionsLocked()
+            for ocItem in openCodeLegacyFiles {
+                guard let attrs = try? fm.attributesOfItem(atPath: ocItem.path) else { continue }
+                let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                if let cutoff = minMtime, jsonFileSignatures[ocItem.path] == nil, mtime < cutoff { continue }
+                if let prev = jsonFileSignatures[ocItem.path], prev.mtime == mtime && prev.size == size { continue }
+                jsonFileSignatures[ocItem.path] = (mtime, size)
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: ocItem.path)),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let sMeta = ocSessionMeta[ocItem.sessionId]
+                let tools = loadOpenCodeLegacyPartsToolsLocked(msgId: ocItem.msgId)
+                if let rec = LogParsers.parseOpenCodeMessageJSON(
+                    obj,
+                    fallbackSessionId: ocItem.sessionId,
+                    fallbackMsgId: ocItem.msgId,
+                    project: sMeta?.project ?? "(无工作区)",
+                    title: sMeta?.title ?? String(ocItem.sessionId.prefix(8)),
+                    toolNames: tools,
+                    fallbackTimestampSec: mtime > 0 ? mtime : nil
+                ) {
+                    turnsByKey[rec.dedupKey] = rec
+                    updatedTurns += 1
+                }
+            }
+        }
+
+        // Process OpenCode primary SQLite database (~/.local/share/opencode/opencode.db, strictly read-only)
+        let ocDbPath = paths.openCodeDataRoot.appendingPathComponent("opencode.db").path
+        if fm.fileExists(atPath: ocDbPath) {
+            let dbMtime = (try? fm.attributesOfItem(atPath: ocDbPath)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let walMtime = (try? fm.attributesOfItem(atPath: ocDbPath + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let effectiveMtime = max(dbMtime, walMtime)
+            if openCodeDbMtime != effectiveMtime {
+                let loaded = loadOpenCodeDatabaseLocked(dbPath: ocDbPath)
+                openCodeDbMtime = effectiveMtime
+                updatedTurns += loaded
+            }
+        }
+
+        // Process Cline task directories (ui_messages.json + task_metadata.json, mtime/size cached)
+        for task in clineTasks {
+            guard let uiAttrs = try? fm.attributesOfItem(atPath: task.uiPath) else { continue }
+            let uiMtime = (uiAttrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let uiSize = (uiAttrs[.size] as? NSNumber)?.uint64Value ?? 0
+            var metaMtime: TimeInterval = 0
+            var metaSize: UInt64 = 0
+            if let mp = task.metaPath, let mAttrs = try? fm.attributesOfItem(atPath: mp) {
+                metaMtime = (mAttrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                metaSize = (mAttrs[.size] as? NSNumber)?.uint64Value ?? 0
+            }
+            let combinedMtime = max(uiMtime, metaMtime)
+            let combinedSize = uiSize &+ metaSize
+            if let cutoff = minMtime, jsonFileSignatures[task.uiPath] == nil, combinedMtime < cutoff { continue }
+            if let prev = jsonFileSignatures[task.uiPath], prev.mtime == combinedMtime && prev.size == combinedSize { continue }
+            jsonFileSignatures[task.uiPath] = (combinedMtime, combinedSize)
+            guard let uiData = try? Data(contentsOf: URL(fileURLWithPath: task.uiPath)) else { continue }
+            let metaData = task.metaPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+            let recs = LogParsers.parseClineTask(taskId: task.taskId, uiMessagesData: uiData, taskMetadataData: metaData)
+            for rec in recs {
+                turnsByKey[rec.dedupKey] = rec
+                updatedTurns += 1
+            }
+        }
+
         self.lastScanDurationMs = max(1, Int((Date().timeIntervalSince(t0) * 1000.0).rounded()))
         return updatedTurns
     }
@@ -372,6 +568,164 @@ public final class TelemetryStore {
         if !windows.isEmpty {
             self.piModelContextWindows = windows
         }
+    }
+
+    private func loadGeminiProjectsLocked(url: URL) {
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        var map: [String: String] = [:]
+        let table = (root["projects"] as? [String: Any]) ?? root
+        for (k, v) in table {
+            if let s = v as? String, !s.isEmpty {
+                if k.hasPrefix("/") && !s.hasPrefix("/") {
+                    map[s] = k
+                } else {
+                    map[k] = s
+                }
+            }
+        }
+        if !map.isEmpty {
+            self.geminiProjectMap = map
+        }
+    }
+
+    private func loadOpenCodeLegacySessionsLocked() -> [String: (project: String, title: String)] {
+        let fm = FileManager.default
+        let sessRoot = paths.openCodeDataRoot.appendingPathComponent("storage/session")
+        guard fm.fileExists(atPath: sessRoot.path),
+              let enumerator = fm.enumerator(at: sessRoot, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+            return [:]
+        }
+        var out: [String: (project: String, title: String)] = [:]
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: fileURL),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let sid = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.deletingPathExtension().lastPathComponent
+            let proj = extractProjectName(from: obj["directory"] as? String)
+            let rawTitle = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            out[sid] = (proj, rawTitle.isEmpty ? String(sid.prefix(8)) : rawTitle)
+        }
+        return out
+    }
+
+    private func loadOpenCodeLegacyPartsToolsLocked(msgId: String) -> [String] {
+        let fm = FileManager.default
+        let partDir = paths.openCodeDataRoot.appendingPathComponent("storage/part").appendingPathComponent(msgId)
+        guard let files = try? fm.contentsOfDirectory(at: partDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        var tools: [String] = []
+        for f in files where f.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: f),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["type"] as? String) == "tool",
+                  let name = obj["tool"] as? String, !name.isEmpty else { continue }
+            tools.append(name)
+        }
+        return tools
+    }
+
+    /// Reads OpenCode's `opencode.db` strictly read-only (`?mode=ro`, fallback `?mode=ro&immutable=1`).
+    private func loadOpenCodeDatabaseLocked(dbPath: String) -> Int {
+        guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return 0
+        }
+        let uris = [
+            "file:\(encoded)?mode=ro",
+            "file:\(encoded)?mode=ro&immutable=1",
+        ]
+        for uri in uris {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+                  let handle = db else {
+                if let handle = db { sqlite3_close(handle) }
+                continue
+            }
+            defer { sqlite3_close(handle) }
+            sqlite3_busy_timeout(handle, 120)
+
+            // 1. Load session directory & title metadata
+            var sessMeta: [String: (project: String, title: String)] = [:]
+            var sStmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, "SELECT id, COALESCE(directory, ''), COALESCE(title, '') FROM session", -1, &sStmt, nil) == SQLITE_OK,
+               let q = sStmt {
+                defer { sqlite3_finalize(q) }
+                while sqlite3_step(q) == SQLITE_ROW {
+                    guard let idPtr = sqlite3_column_text(q, 0) else { continue }
+                    let sid = String(cString: idPtr)
+                    let dir = sqlite3_column_text(q, 1).map { String(cString: $0) } ?? ""
+                    let title = sqlite3_column_text(q, 2).map { String(cString: $0) } ?? ""
+                    sessMeta[sid] = (extractProjectName(from: dir), title.isEmpty ? String(sid.prefix(8)) : title)
+                }
+            }
+
+            // 2. Load tool call names per message from `part` table
+            var toolsByMsg: [String: [String]] = [:]
+            var pStmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, "SELECT message_id, data FROM part WHERE data LIKE '%\"tool\"%'", -1, &pStmt, nil) == SQLITE_OK,
+               let q = pStmt {
+                defer { sqlite3_finalize(q) }
+                while sqlite3_step(q) == SQLITE_ROW {
+                    guard let midPtr = sqlite3_column_text(q, 0),
+                          let dataPtr = sqlite3_column_text(q, 1) else { continue }
+                    let mid = String(cString: midPtr)
+                    let raw = String(cString: dataPtr)
+                    guard let d = raw.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                          (obj["type"] as? String) == "tool",
+                          let toolName = obj["tool"] as? String, !toolName.isEmpty else { continue }
+                    toolsByMsg[mid, default: []].append(toolName)
+                }
+            }
+
+            // 3. Load assistant messages from `message` table
+            var mStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, "SELECT id, session_id, time_created, data FROM message ORDER BY time_created ASC", -1, &mStmt, nil) == SQLITE_OK,
+                  let mQuery = mStmt else {
+                continue
+            }
+            defer { sqlite3_finalize(mQuery) }
+
+            var stepBySess: [String: Int] = [:]
+            var loaded = 0
+            var stepRc: Int32 = SQLITE_ROW
+            while true {
+                stepRc = sqlite3_step(mQuery)
+                if stepRc != SQLITE_ROW { break }
+                guard let midPtr = sqlite3_column_text(mQuery, 0),
+                      let sidPtr = sqlite3_column_text(mQuery, 1),
+                      let dataPtr = sqlite3_column_text(mQuery, 3) else { continue }
+                let mid = String(cString: midPtr)
+                let sid = String(cString: sidPtr)
+                let rawTime = sqlite3_column_int64(mQuery, 2)
+                let fallbackTs: TimeInterval? = rawTime > 0 ? (rawTime > 1_000_000_000_000 ? Double(rawTime) / 1000.0 : Double(rawTime)) : nil
+                let rawJson = String(cString: dataPtr)
+                guard let d = rawJson.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                let step = (stepBySess[sid] ?? 0) + 1
+                let meta = sessMeta[sid]
+                if let rec = LogParsers.parseOpenCodeMessageJSON(
+                    obj,
+                    fallbackSessionId: sid,
+                    fallbackMsgId: mid,
+                    project: meta?.project ?? "(无工作区)",
+                    title: meta?.title ?? String(sid.prefix(8)),
+                    toolNames: toolsByMsg[mid] ?? [],
+                    stepIndex: step,
+                    fallbackTimestampSec: fallbackTs
+                ) {
+                    stepBySess[sid] = step
+                    turnsByKey[rec.dedupKey] = rec
+                    loaded += 1
+                }
+            }
+            if stepRc == SQLITE_DONE {
+                return loaded
+            }
+        }
+        return 0
     }
 
     /// Reads Orca's `agent-session-domain.db` strictly read-only to identify Pi session JSONL files launched by Orca.
@@ -625,7 +979,7 @@ public final class TelemetryStore {
     ) -> DashboardPayload {
         lock.lock()
         let allTurns = Array(turnsByKey.values)
-        let tracked = fileCursors.count
+        let tracked = fileCursors.count + jsonFileSignatures.count + (openCodeDbMtime > 0 ? 1 : 0)
         let orcaDirs = orcaSessionDirCount
         let scanMs = lastScanDurationMs
         lock.unlock()
@@ -1458,6 +1812,9 @@ public final class TelemetryStore {
         case "claude": agentOk = (src.family == "claude")
         case "codex": agentOk = (src.family == "codex")
         case "pi": agentOk = (src.family == "pi")
+        case "gemini", "gemini-cli": agentOk = (src == .geminiCli)
+        case "opencode": agentOk = (src == .openCode)
+        case "cline": agentOk = (src == .cline)
         case "orca": agentOk = (src.host == .orca)
         case "native": agentOk = (src.host == .native)
         case "app", "agy-app": agentOk = (src == .agyApp)

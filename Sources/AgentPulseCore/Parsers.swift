@@ -102,6 +102,8 @@ public struct FileCursor {
     public var codexStepCounter: Int = 0
     // Pi rolling state
     public var piStepCounter: Int = 0
+    // Gemini CLI JSONL rolling state
+    public var geminiStepCounter: Int = 0
     // Per-turn timing trackers (Codex & Claude)
     public var lastRequestStartTs: TimeInterval? = nil
     public var firstItemStartTs: TimeInterval? = nil
@@ -123,6 +125,7 @@ public struct FileCursor {
         codexPendingTools.removeAll()
         codexStepCounter = 0
         piStepCounter = 0
+        geminiStepCounter = 0
         lastRequestStartTs = nil
         firstItemStartTs = nil
     }
@@ -704,7 +707,440 @@ public enum LogParsers {
         return out
     }
 
-    /// Zero-dependency read-only protobuf wire parser for Antigravity/Orca `steps.metadata`.
+    // MARK: - Gemini CLI (`~/.gemini/tmp/<projectHash>/chats/session-*.{json,jsonl}`)
+
+    /// Parses a monolithic Gemini CLI `session-*.json` file.
+    /// Invariant: `tokens.input` includes `tokens.cached`, while `tokens.thoughts` is separate from `tokens.output`
+    /// -> `inputTokens = max(0, input - cached) + tool`, `cacheReadTokens = cached`,
+    /// `reasoningTokens = thoughts`, `outputTokens = output + thoughts` (unless `total` indicates already bundled).
+    public static func parseGeminiCliSessionJSON(
+        _ data: Data,
+        fallbackSessionId: String,
+        projectMap: [String: String] = [:],
+        defaultProject: String = "(无工作区)"
+    ) -> [TurnRecord] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let messages = root["messages"] as? [[String: Any]] else {
+            return []
+        }
+        let sessionId = (root["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackSessionId
+        let projHash = (root["projectHash"] as? String) ?? ""
+        let resolvedProject: String = {
+            if !projHash.isEmpty, let mapped = projectMap[projHash], !mapped.isEmpty {
+                return extractProjectName(from: mapped)
+            }
+            return defaultProject
+        }()
+        let fallbackTs = TimestampParser.parse(root["lastUpdated"] as? String)
+            ?? TimestampParser.parse(root["startTime"] as? String)
+
+        var title = String(sessionId.prefix(8))
+        for msg in messages {
+            if (msg["type"] as? String) == "user" {
+                let raw = extractGeminiMessageText(msg["content"])
+                let clean = cleanTitle(raw)
+                if !clean.isEmpty {
+                    title = clean
+                    break
+                }
+            }
+        }
+
+        var out: [TurnRecord] = []
+        var stepIdx = 0
+        for msg in messages {
+            stepIdx += 1
+            if let rec = parseGeminiMessageObject(
+                msg,
+                sessionId: sessionId,
+                stepIndex: stepIdx,
+                project: resolvedProject,
+                title: title,
+                fallbackTs: fallbackTs
+            ) {
+                out.append(rec)
+            }
+        }
+        return out
+    }
+
+    /// Parses newly appended lines for Gemini CLI `session-*.jsonl` files.
+    public static func parseGeminiCliLines(
+        _ lines: [Data],
+        cursor: inout FileCursor,
+        projectMap: [String: String] = [:]
+    ) -> [TurnRecord] {
+        var out: [TurnRecord] = []
+        for lineData in lines {
+            guard let msg = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            if let sid = msg["sessionId"] as? String, !sid.isEmpty {
+                if cursor.title == String(cursor.conversationId.prefix(8)) { cursor.title = "" }
+                cursor.conversationId = sid
+            }
+            if let ph = msg["projectHash"] as? String, !ph.isEmpty, let mapped = projectMap[ph], !mapped.isEmpty {
+                cursor.project = extractProjectName(from: mapped)
+            }
+            let mType = msg["type"] as? String ?? ""
+            if mType == "user" {
+                if cursor.title.isEmpty || cursor.title == String(cursor.conversationId.prefix(8)) {
+                    let clean = cleanTitle(extractGeminiMessageText(msg["content"]))
+                    if !clean.isEmpty { cursor.title = clean }
+                }
+                continue
+            }
+            cursor.geminiStepCounter += 1
+            let title = cursor.title.isEmpty ? String(cursor.conversationId.prefix(8)) : cursor.title
+            if let rec = parseGeminiMessageObject(
+                msg,
+                sessionId: cursor.conversationId,
+                stepIndex: cursor.geminiStepCounter,
+                project: cursor.project,
+                title: title,
+                fallbackTs: nil
+            ) {
+                out.append(rec)
+            }
+        }
+        return out
+    }
+
+    private static func extractGeminiMessageText(_ content: Any?) -> String {
+        if let s = content as? String { return s }
+        if let arr = content as? [[String: Any]] {
+            return arr.compactMap { $0["text"] as? String }.joined(separator: " ")
+        }
+        return ""
+    }
+
+    private static func parseGeminiMessageObject(
+        _ msg: [String: Any],
+        sessionId: String,
+        stepIndex: Int,
+        project: String,
+        title: String,
+        fallbackTs: TimeInterval?
+    ) -> TurnRecord? {
+        let mType = (msg["type"] as? String) ?? ""
+        guard mType == "gemini" || mType == "assistant" else { return nil }
+        guard let tokens = msg["tokens"] as? [String: Any] else { return nil }
+
+        let rawIn = max(0, int64Val(tokens["input"]))
+        let cached = max(0, int64Val(tokens["cached"]))
+        let toolTok = max(0, int64Val(tokens["tool"]))
+        let rawOut = max(0, int64Val(tokens["output"]))
+        let thoughts = max(0, int64Val(tokens["thoughts"]))
+        let reportedTotal = int64Val(tokens["total"])
+
+        let uncachedIn = max(0, rawIn - cached) + toolTok
+        let outTok: Int64
+        let reasTok: Int64
+        if reportedTotal > 0 && (rawIn + rawOut + toolTok == reportedTotal) && thoughts <= rawOut {
+            outTok = rawOut
+            reasTok = thoughts
+        } else {
+            reasTok = thoughts
+            outTok = rawOut + thoughts
+        }
+        if uncachedIn == 0 && cached == 0 && outTok == 0 { return nil }
+
+        guard let ts = TimestampParser.parse(msg["timestamp"] as? String) ?? fallbackTs else {
+            return nil
+        }
+        let model = PricingCatalog.normalizeModelName((msg["model"] as? String) ?? "gemini-2.5-pro")
+        var tools: [String] = []
+        if let arr = msg["toolCalls"] as? [[String: Any]] {
+            tools.reserveCapacity(arr.count)
+            for tc in arr {
+                if let name = tc["name"] as? String, !name.isEmpty {
+                    tools.append(name)
+                }
+            }
+        }
+        let msgId = (msg["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(stepIndex)"
+        return TurnRecord(
+            dedupKey: "gemini:\(sessionId):\(msgId)",
+            conversationId: sessionId,
+            stepIndex: stepIndex,
+            timestamp: ts,
+            source: .geminiCli,
+            model: model,
+            project: project,
+            title: title,
+            inputTokens: uncachedIn,
+            cacheReadTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: outTok,
+            reasoningTokens: reasTok,
+            toolNames: tools,
+            contextWindow: nil
+        )
+    }
+
+    // MARK: - OpenCode (`opencode.db` SQLite + legacy `storage/message/**/*.json`)
+
+    /// Parses an OpenCode assistant message JSON object (shared by `opencode.db` `message.data` and legacy JSON files).
+    /// Unified `dedupKey = "opencode:\(sessionId):\(msgId)"` ensures zero duplicates across SQLite & legacy JSON.
+    public static func parseOpenCodeMessageJSON(
+        _ obj: [String: Any],
+        fallbackSessionId: String,
+        fallbackMsgId: String,
+        project: String,
+        title: String,
+        toolNames: [String] = [],
+        stepIndex: Int = 1,
+        fallbackTimestampSec: TimeInterval? = nil
+    ) -> TurnRecord? {
+        guard (obj["role"] as? String) == "assistant" else { return nil }
+        guard let tokens = obj["tokens"] as? [String: Any] else { return nil }
+
+        let inTok = max(0, int64Val(tokens["input"]))
+        let cache = tokens["cache"] as? [String: Any]
+        let cacheRead = max(0, int64Val(cache?["read"]))
+        let cacheWrite = max(0, int64Val(cache?["write"]))
+        let rawOut = max(0, int64Val(tokens["output"]))
+        let rawReas = max(0, int64Val(tokens["reasoning"]))
+        let reportedTotal = int64Val(tokens["total"])
+
+        let outTok: Int64
+        let reasTok: Int64
+        if reportedTotal > 0 && (inTok + rawOut + cacheRead + cacheWrite == reportedTotal) && rawReas <= rawOut {
+            outTok = rawOut
+            reasTok = rawReas
+        } else {
+            reasTok = rawReas
+            outTok = rawOut + rawReas
+        }
+        if inTok == 0 && cacheRead == 0 && cacheWrite == 0 && outTok == 0 { return nil }
+
+        let sessionId = (obj["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackSessionId
+        let msgId = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackMsgId
+
+        let timeObj = obj["time"] as? [String: Any]
+        let createdSec = epochSeconds(timeObj?["created"]) ?? epochSeconds(obj["timestamp"])
+        let completedSec = epochSeconds(timeObj?["completed"])
+        guard let ts = completedSec ?? createdSec ?? fallbackTimestampSec else { return nil }
+
+        var durSec: Double? = nil
+        if let c0 = createdSec, let c1 = completedSec, c1 > c0 {
+            let d = c1 - c0
+            if d >= 0.05 && d <= 600.0 { durSec = d }
+        }
+
+        let modelDict = obj["model"] as? [String: Any]
+        let rawModel = (obj["modelID"] as? String)
+            ?? (modelDict?["modelID"] as? String)
+            ?? (obj["model"] as? String)
+            ?? "opencode"
+        let model = PricingCatalog.normalizeModelName(rawModel.isEmpty ? "opencode" : rawModel)
+        let resolvedTitle = title.isEmpty ? String(sessionId.prefix(8)) : title
+
+        return TurnRecord(
+            dedupKey: "opencode:\(sessionId):\(msgId)",
+            conversationId: sessionId,
+            stepIndex: stepIndex,
+            timestamp: ts,
+            source: .openCode,
+            model: model,
+            project: project.isEmpty ? "(无工作区)" : project,
+            title: resolvedTitle,
+            inputTokens: inTok,
+            cacheReadTokens: cacheRead,
+            cacheWriteTokens: cacheWrite,
+            outputTokens: outTok,
+            reasoningTokens: reasTok,
+            toolNames: toolNames,
+            contextWindow: nil,
+            durationSec: durSec
+        )
+    }
+
+    // MARK: - Cline (`ui_messages.json` + `task_metadata.json`)
+
+    /// Parses a Cline task directory (`ui_messages.json` + optional `task_metadata.json`).
+    /// `dedupKey = "cline:\(taskId):\(tsMs)"` is stable across full-file rewrites and IDE symlinks.
+    public static func parseClineTask(
+        taskId: String,
+        uiMessagesData: Data,
+        taskMetadataData: Data?
+    ) -> [TurnRecord] {
+        guard let entries = try? JSONSerialization.jsonObject(with: uiMessagesData) as? [[String: Any]] else {
+            return []
+        }
+
+        var modelTimeline: [(tsMs: Int64, model: String)] = []
+        var fallbackContextProject = "(无工作区)"
+        var project = "(无工作区)"
+        if let metaData = taskMetadataData,
+           let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] {
+            if let usages = meta["model_usage"] as? [[String: Any]] {
+                for u in usages {
+                    guard let mid = u["model_id"] as? String, !mid.isEmpty else { continue }
+                    let rawTs = int64Val(u["ts"])
+                    let tsMs = (rawTs > 0 && rawTs < 1_000_000_000_000) ? rawTs * 1000 : rawTs
+                    modelTimeline.append((tsMs, PricingCatalog.normalizeModelName(mid)))
+                }
+                modelTimeline.sort { $0.tsMs < $1.tsMs }
+            }
+            if let files = meta["files_in_context"] as? [[String: Any]] {
+                for f in files {
+                    if let p = f["path"] as? String, !p.isEmpty {
+                        let candidate = inferProjectFromFilePath(p)
+                        if candidate != "(无工作区)" {
+                            fallbackContextProject = candidate
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        var title = String(taskId.prefix(8))
+        for entry in entries {
+            if (entry["type"] as? String) == "say",
+               (entry["say"] as? String) == "text",
+               let txt = entry["text"] as? String {
+                let clean = cleanTitle(txt)
+                if !clean.isEmpty {
+                    title = clean
+                    break
+                }
+            }
+        }
+
+        var out: [TurnRecord] = []
+        var stepIdx = 0
+
+        for entry in entries {
+            let eType = entry["type"] as? String ?? ""
+            let say = entry["say"] as? String ?? ""
+            let ask = entry["ask"] as? String ?? ""
+
+            if eType == "say" && say == "api_req_started" {
+                let rawTs = int64Val(entry["ts"])
+                guard rawTs > 0 else { continue }
+                let tsMs = rawTs < 1_000_000_000_000 ? rawTs * 1000 : rawTs
+                let tsSec = Double(tsMs) / 1000.0
+
+                let infoObj: [String: Any]?
+                if let dict = entry["text"] as? [String: Any] {
+                    infoObj = dict
+                } else if let textStr = entry["text"] as? String,
+                          let textData = textStr.data(using: .utf8) {
+                    infoObj = try? JSONSerialization.jsonObject(with: textData) as? [String: Any]
+                } else {
+                    infoObj = nil
+                }
+                guard let info = infoObj else { continue }
+
+                if project == "(无工作区)", let reqText = info["request"] as? String {
+                    if let cwdProj = extractClineCwdProject(from: reqText) {
+                        project = cwdProj
+                    }
+                }
+
+                let inTok = max(0, int64Val(info["tokensIn"]))
+                let outTok = max(0, int64Val(info["tokensOut"]))
+                let cacheRead = max(0, int64Val(info["cacheReads"]))
+                let cacheWrite = max(0, int64Val(info["cacheWrites"]))
+                if inTok == 0 && outTok == 0 && cacheRead == 0 && cacheWrite == 0 { continue }
+
+                let rawReas = max(int64Val(info["reasoningTokens"]), int64Val(info["thoughtsTokens"]))
+                let reasTok = min(max(0, rawReas), outTok)
+
+                let resolvedModel: String = {
+                    if let matched = modelTimeline.last(where: { $0.tsMs <= tsMs }) {
+                        return matched.model
+                    }
+                    return modelTimeline.first?.model ?? "cline-unknown"
+                }()
+
+                stepIdx += 1
+                out.append(TurnRecord(
+                    dedupKey: "cline:\(taskId):\(tsMs)",
+                    conversationId: taskId,
+                    stepIndex: stepIdx,
+                    timestamp: tsSec,
+                    source: .cline,
+                    model: resolvedModel,
+                    project: project,
+                    title: title,
+                    inputTokens: inTok,
+                    cacheReadTokens: cacheRead,
+                    cacheWriteTokens: cacheWrite,
+                    outputTokens: outTok,
+                    reasoningTokens: reasTok,
+                    toolNames: [],
+                    contextWindow: nil
+                ))
+            } else if !out.isEmpty {
+                // Attach tool/command calls to the most recent api_req_started turn
+                if (eType == "say" && say == "tool") || (eType == "ask" && ask == "tool") {
+                    if let textStr = entry["text"] as? String,
+                       let textData = textStr.data(using: .utf8),
+                       let tObj = try? JSONSerialization.jsonObject(with: textData) as? [String: Any],
+                       let toolName = tObj["tool"] as? String, !toolName.isEmpty {
+                        out[out.count - 1].toolNames.append(toolName)
+                    }
+                } else if eType == "ask" && ask == "command" {
+                    out[out.count - 1].toolNames.append("execute_command")
+                }
+            }
+        }
+
+        // Prefer CWD project discovered in requests; fall back to files_in_context if absent
+        let resolvedProject = (project != "(无工作区)") ? project : fallbackContextProject
+        if resolvedProject != "(无工作区)" {
+            for idx in out.indices where out[idx].project == "(无工作区)" {
+                out[idx].project = resolvedProject
+            }
+        }
+        return out
+    }
+
+    private static func epochSeconds(_ any: Any?) -> TimeInterval? {
+        if let n = any as? NSNumber {
+            let v = n.doubleValue
+            guard v > 0 else { return nil }
+            return v > 1_000_000_000_000.0 ? (v / 1000.0) : v
+        }
+        if let s = any as? String {
+            return TimestampParser.parse(s)
+        }
+        return nil
+    }
+
+    private static func extractClineCwdProject(from req: String) -> String? {
+        guard let range = req.range(of: "Current Working Directory") else { return nil }
+        let tail = String(req[range.upperBound...].prefix(260))
+        if let firstLine = tail.split(whereSeparator: { $0.isNewline }).first {
+            let line = String(firstLine)
+            if let open = line.firstIndex(of: "("), let close = line[open...].firstIndex(of: ")") {
+                let inside = String(line[line.index(after: open)..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if inside.hasPrefix("/") {
+                    let name = extractProjectName(from: inside)
+                    if name != "(无工作区)" { return name }
+                }
+            }
+            if let colon = line.firstIndex(of: ":") {
+                let after = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if after.hasPrefix("/") {
+                    let name = extractProjectName(from: after)
+                    if name != "(无工作区)" { return name }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func inferProjectFromFilePath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return "(无工作区)" }
+        let url = URL(fileURLWithPath: trimmed)
+        let dir = url.pathExtension.isEmpty ? url : url.deletingLastPathComponent()
+        return extractProjectName(from: dir.path)
+    }
     /// Extracts nanosecond timestamps (field 1 start, field 6 first token, field 7 completed)
     /// and token usage thinking/reasoning tokens (field 9 -> subfield 9.9).
     public static func parseAntigravityStepMetadataTiming(_ data: Data) -> StepTiming? {

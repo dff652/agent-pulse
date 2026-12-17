@@ -2,6 +2,27 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.5.0] - 2026-12-17
+
+### Added
+- **5h / 7d 滚动计费窗口（Rolling Billing Blocks）**：
+  - 在 `DashboardPayload` 新增独立于日历区间的 `billing_windows`（`window_5h` 与 `window_7d`），按当前 `sourceFilter` × `hostFilter` 实时统计吞吐、请求、缓存命中、等效成本、最早记录时间 `oldest_turn_at`、配额滑出回落倒计时 `resets_in_sec` 以及 5 小时 / 7 天迷你趋势桶。
+  - 新增 `TimeRange.fiveHours = "5h"`，支持 CLI `-r 5h` 与主大盘 `近 5 小时` 切换；菜单栏弹窗新增紧凑双栏 5h/7d 滚动窗（高度升级至 `416×668` 零裁切）；主大盘总览新增双列 Billing Block 卡片；CLI 默认汇总新增 `滚动窗: 5h ... | 7d ...` 一行摘要。
+- **思考 / 推理 Token 拆分（Thinking / Reasoning Tokens）**：
+  - 在 `TurnRecord` 新增 `reasoningTokens`（严格保持 `outputTokens = visible + reasoning`，`totalTokens` 与费用零重复计算），在 `BucketStats` 新增 `reasoning` / `reasoning_pct`，在 `SessionSummaryRow` / `TurnDetailRow` 新增 `reasoning`，并在 CSV 导出新增 `reasoning_tokens` 列。
+  - 扩展零依赖 Protobuf 解析器解码 Antigravity/Orca `steps.metadata` 字段 `9.9`（`thinking_tokens`），同步接入 Codex `reasoning_output_tokens`（兼容 `last_usage_includes_reasoning`）、Claude Code `output_tokens_details.thinking_tokens`（多块 `max` 合并）与 Pi `usage.reasoning`。
+  - 主大盘总览 KPI、Billing Block、分时/分日图表指标胶囊（`思考推理`）、工程/模型/会话明细表、逐轮下钻、菜单栏弹窗 4 色进度条/图例以及 CLI 汇总/下钻全面展示思考量与占比。
+- **GitHub 风格近 16 周每日消耗热力图**：
+  - 在 `DashboardPayload` 新增自然周（周一至周日）对齐的 `heatmap`（`days`、`active_days`、`current_streak_days`、`longest_streak_days`、`peak_date`、`peak_total`、`total_tokens`），按四分位 / 幂次映射 0–4 级强度。
+  - 主大盘总览新增支持明暗双主题的「每日消耗热力图（近 16 周）」卡片，支持悬停提示（日期、吞吐、请求、思考、等效成本）与点击任意日期直达当日 24 小时分时视图。
+- **新增 3 个本地 Agent 数据源（Gemini CLI、OpenCode、Cline）与定价规则扩展**：
+  - **Gemini CLI**（`gemini-cli`）：增量解析 `~/.gemini/tmp/*/chats/session-*.{json,jsonl}` 与 `~/.gemini/projects.json` 映射，精确扣除 `tokens.cached` 并归入 `tokens.thoughts` 思考推理。
+  - **OpenCode**（`opencode`）：纯只读支持 `~/.local/share/opencode/opencode.db`（尊重 `$XDG_DATA_HOME`，WAL 实时读取）与旧版 `storage/message/**/*.json`，以统一 `opencode:<sessionId>:<msgId>` 保证迁移前后零重复。
+  - **Cline**（`cline`）：覆盖 VS Code / Insiders / Cursor / Windsurf / Antigravity 及 `~/.cline` 任务目录，解析 `ui_messages.json` + `task_metadata.json`（按时间戳匹配模型切换、提取工具与 CWD 工程名）。
+  - `PricingCatalog` 扩展多路由商前缀规范化（`openrouter/`、`x-ai/`、`deepseek/`、`qwen/`、`google-vertex/`、`amazon-bedrock/`、`github-copilot/`）并内置 `gemini-2.5-flash-lite`、`gemini-2.0-flash`、`claude-haiku-4-5`、`gpt-4.1(-mini)`、`gpt-4o`、`deepseek-r1/chat/v3`、`qwen`、`grok` 默认单价。
+  - 菜单栏弹窗默认保持 5 项 Agent 标签，仅当检测到 `Gemini` / `OpenCode` / `Cline` 活跃时动态追加，避免 416px 弹窗拥挤。
+- **单测扩展**：单元测试从 106 项扩展至 **208 项全通过**（覆盖 5h/7d 滚动窗、全渠道思考 Token 与 Protobuf `9.9`、16 周热力图、Gemini CLI / OpenCode SQLite+JSON 去重 / Cline 解析与新定价规则）。
+
 ## [v0.4.0] - 2026-12-17
 
 ### Added

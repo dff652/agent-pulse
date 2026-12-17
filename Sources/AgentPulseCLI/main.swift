@@ -18,7 +18,7 @@ func printUsage() {
       -d, --date <YYYY-MM-DD>                   Specific single local date
       --from <YYYY-MM-DD>                       Custom range start date (inclusive)
       --to <YYYY-MM-DD>                         Custom range end date (inclusive)
-      -s, --source <all|agy|claude|codex|pi|...>  Agent/source filter (default: all)
+      -s, --source <all|agy|claude|codex|pi|gemini-cli|opencode|cline>  Agent/source filter (default: all)
       -H, --host <all|native|orca>              Launch host filter (default: all)
       --json                                    Output structured JSON
       -V, --version                             Print version & GitHub URL

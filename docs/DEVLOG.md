@@ -1,6 +1,6 @@
-# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.4.0）
+# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.5.0）
 
-本文档记录 **AgentPulse** 从零立项到 `v0.4.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
+本文档记录 **AgentPulse** 从零立项到 `v0.5.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
 
 ---
 
@@ -18,10 +18,10 @@
 | 核心遥测引擎 (`AgentPulseCore`) | `Sources/AgentPulseCore/` | 已完成（只读增量扫描 + Protobuf/SQLite 解析 + 设置/定价持久化） |
 | 原生菜单栏 + 桌面端 (`AgentPulseApp`) | `Sources/AgentPulseApp/` → `/Applications/AgentPulse.app` | 已完成（SwiftUI Popover + WKWebView 大盘 + `SMAppService` 自启） |
 | 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `export-csv` / `open`） |
-| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **106 passed, 0 failed** |
+| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **208 passed, 0 failed** |
 | 构建与安装脚本 | `scripts/build-app.sh`、`scripts/install.sh` | 已完成（含 CoreGraphics 动态生成 `.icns` 图标与旧版清理） |
 | GitHub Actions CI | `.github/workflows/ci.yml` | 已通过（`macos-15` 全量 JS 校验 + 单测 + Release 编译，约 56s） |
-| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0`、`v0.3.1` → 当前 `v0.4.0` |
+| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0`、`v0.3.1`、`v0.4.0` → 当前 `v0.5.0` |
 
 ---
 
@@ -35,7 +35,8 @@
 | `v0.2.0` | `0551de6` | 修复菜单栏弹窗上下裁切；上线自定义日期区间浮层（快捷预设 + 起止日期自动互换）；补充版本与 GitHub 入口 |
 | `v0.3.0` | `6bbb474` | 正式更名为 **AgentPulse**；拆分活跃预警与历史预警并支持静音；新增图形化设置页（`SMAppService` 开机自启、状态栏显示模式、阈值与单价编辑器）和 CI |
 | `v0.3.1` | `8ce235f`、`aa570b4` | 接入 Antigravity/Orca `conversations/*.db` 纳秒级耗时 Protobuf 解码与 Codex/Claude 计时；全局切换真实模型生成速率 `tok/s` 与首字延迟 `TTFT`，小号字保留 `TPM/RPM` |
-| `v0.4.0` | 本次提交 | 接入 **Pi**（`~/.pi/agent/sessions` + `models-store.json` + 原生 `durationMs`）；重构为 **Agent × 宿主（原生端 / Orca）双维度正交筛选**，实现 AGY/Claude/Codex/Pi 四家 Orca 只读归因与全端统一 Badge 命名 |
+| `v0.4.0` | `a95397d` | 接入 **Pi**（`~/.pi/agent/sessions` + `models-store.json` + 原生 `durationMs`）；重构为 **Agent × 宿主（原生端 / Orca）双维度正交筛选**，实现 AGY/Claude/Codex/Pi 四家 Orca 只读归因与全端统一 Badge 命名 |
+| `v0.5.0` | 本次提交 | 新增 **5h / 7d 滚动计费窗口**、**全渠道思考/推理 Token 拆分**（含 Antigravity Protobuf `9.9`）、**近 16 周 GitHub 风格每日热力图**，并接入 **Gemini CLI / OpenCode / Cline** 三大新本地数据源与扩展模型定价库 |
 
 ### 2.2 架构概览
 
@@ -46,15 +47,18 @@
   ├── ~/Library/Application Support/orca/agent-session-domain.db (只读 Orca Pi 归因索引)
   ├── ~/.claude/projects/**/*.jsonl (原生 Claude Code / Orca Claude)
   ├── ~/.codex/sessions/**/*.jsonl (originator 区分原生 Codex / Orca Codex)
-  └── ~/.pi/agent/{sessions/**/*.jsonl, models-store.json} (原生 Pi / Orca Pi)
+  ├── ~/.pi/agent/{sessions/**/*.jsonl, models-store.json} (原生 Pi / Orca Pi)
+  ├── ~/.gemini/tmp/*/chats/session-*.{json,jsonl} (Gemini CLI + projects.json)
+  ├── ~/.local/share/opencode/{opencode.db, storage/message/**} (OpenCode SQLite + 旧版 JSON)
+  └── ~/Library/Application Support/{Code,Cursor,Windsurf,Antigravity}/.../saoudrizwan.claude-dev/tasks/* (Cline)
             │
-            ▼ (FSEvents + 文件字节偏移尾追 + SQLite 增量只读 + Agent×Host 双维归因)
+            ▼ (FSEvents + 文件字节偏移尾追 + mtime/size 缓存 + SQLite 增量只读 + Agent×Host 双维归因)
    AgentPulseCore (TelemetryStore + LogParsers + PricingCatalog + SettingsStore)
             ├──► AgentPulseApp
             │      ├── NSStatusItem (可配置实时 tok/s / TPM / 费用 / 仅图标)
-            │      ├── PopoverViewController (SwiftUI 416×604 Agent×入口双维切换 + 15m 脉冲)
-            │      └── WKWebView Dashboard (dashboard.html 双维筛选 + 下钻 + 设置页)
-            └──► agent-pulse CLI (终端汇总 -s/-H / 2s 实时监控 / 下钻 / CSV 导出)
+            │      ├── PopoverViewController (SwiftUI 416×668 动态 Agent×入口 + 5h/7d 滚动窗 + 4 色缓存/思考条)
+            │      └── WKWebView Dashboard (dashboard.html 5h/7d 计费块 + 思考拆分 + 16 周热力图 + 下钻 + 设置)
+            └──► agent-pulse CLI (终端汇总 -r 5h / -s / -H / 2s 实时监控 / 下钻 / CSV 导出)
 ```
 
 ---
@@ -132,7 +136,7 @@
 
 ## 四、验收与质量基准
 
-- **单元测试**：`swift run agent-pulse-tests` → `106 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Pi JSONL 与 `durationMs` / `models-store.json` 解析、四家 Agent 的 Orca 归因与 `Agent × 宿主` 正交筛选、Protobuf 耗时解码、SQLite 增量关联、设置与定价持久化、活跃/历史预警拆分与静音、自定义日期区间与 CSV 导出。
+- **单元测试**：`swift run agent-pulse-tests` → `208 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Pi JSONL 与 `durationMs` / `models-store.json` 解析、四家 Agent 的 Orca 归因与 `Agent × 宿主` 正交筛选、5h/7d 滚动计费窗口、全渠道思考/推理 Token（含 Protobuf `9.9` 解码）、16 周贡献热力图、Gemini CLI / OpenCode（SQLite + 旧版 JSON 零重复）/ Cline 解析与扩展定价规则、自定义日期区间与 CSV 导出。
 - **前端脚本校验**：CI 与本地均执行 `node` 解析验证 `dashboard.html` 内嵌 `<script>` 语法（`JS SYNTAX OK`）。
 - **持续集成**：`.github/workflows/ci.yml` 在 `macos-15` 上执行三阶段校验（JS 语法检查 → 单元测试 → `swift build -c release`）。
 

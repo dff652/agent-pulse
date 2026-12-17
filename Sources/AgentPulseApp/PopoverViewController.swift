@@ -5,6 +5,7 @@ import SwiftUI
 final class PopoverModel: ObservableObject {
     @Published var snap: DashboardPayload?
     @Published var agentAllHostsSummary: [NamedBucketItem] = []
+    @Published var todayAllSources: [String] = []
     @Published var selectedSource: String = "all"
     @Published var selectedHost: String = "all"
 }
@@ -58,11 +59,15 @@ final class PopoverViewController: NSViewController {
     func update(
         with snap: DashboardPayload,
         agentAllHostsSummary: [NamedBucketItem],
+        todayAllSources: [String],
         selectedSource: String,
         selectedHost: String
     ) {
         model.snap = snap
         model.agentAllHostsSummary = agentAllHostsSummary
+        if model.todayAllSources != todayAllSources {
+            model.todayAllSources = todayAllSources
+        }
         if model.selectedSource != selectedSource {
             model.selectedSource = selectedSource
         }
@@ -83,6 +88,12 @@ private let CHANNEL_OPTIONS: [ChannelOption] = [
     ChannelOption(id: "claude", label: "Claude"),
     ChannelOption(id: "codex", label: "Codex"),
     ChannelOption(id: "pi", label: "Pi"),
+]
+
+private let EXTRA_CHANNEL_OPTIONS: [ChannelOption] = [
+    ChannelOption(id: "gemini-cli", label: "Gemini"),
+    ChannelOption(id: "opencode", label: "OpenCode"),
+    ChannelOption(id: "cline", label: "Cline"),
 ]
 
 private let HOST_OPTIONS: [ChannelOption] = [
@@ -189,16 +200,27 @@ struct PopoverContentView: View {
 
     // MARK: - Channel & Host Pickers (Agent × Host)
 
+    private var visibleChannelOptions: [ChannelOption] {
+        let activeSet = Set(model.todayAllSources)
+        let extras = EXTRA_CHANNEL_OPTIONS.filter { opt in
+            activeSet.contains(opt.id) || model.selectedSource == opt.id
+        }
+        return CHANNEL_OPTIONS + extras
+    }
+
     private var channelPicker: some View {
-        HStack(spacing: 3) {
-            ForEach(CHANNEL_OPTIONS) { opt in
+        let opts = visibleChannelOptions
+        let compact = opts.count > 5
+        return HStack(spacing: compact ? 2 : 3) {
+            ForEach(opts) { opt in
                 let selected = model.selectedSource == opt.id
                 Button {
                     onSelectSource(opt.id)
                 } label: {
                     Text(opt.label)
-                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .font(.system(size: compact ? 10 : 11, weight: selected ? .semibold : .medium))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundColor(selected ? .accentColor : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
@@ -692,6 +714,9 @@ struct PopoverContentView: View {
         case "codex-orca": return ("Codex Orca", Color(red: 0.05, green: 0.62, blue: 0.56))
         case "pi": return ("Pi", Color(red: 0.92, green: 0.28, blue: 0.56))
         case "pi-orca": return ("Pi Orca", Color(red: 0.74, green: 0.22, blue: 0.72))
+        case "gemini-cli": return ("Gemini CLI", Color(red: 0.02, green: 0.59, blue: 0.84))
+        case "opencode": return ("OpenCode", Color(red: 0.39, green: 0.40, blue: 0.95))
+        case "cline": return ("Cline", Color(red: 0.08, green: 0.64, blue: 0.46))
         default: return (raw, .secondary)
         }
     }
@@ -706,6 +731,9 @@ struct PopoverContentView: View {
         case "codex-orca": return ("codex", "orca")
         case "pi": return ("pi", "native")
         case "pi-orca": return ("pi", "orca")
+        case "gemini-cli": return ("gemini-cli", "native")
+        case "opencode": return ("opencode", "native")
+        case "cline": return ("cline", "native")
         default: return ("all", "all")
         }
     }
