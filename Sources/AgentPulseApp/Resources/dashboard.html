@@ -1503,8 +1503,11 @@ tbody tr:hover { background: var(--surface-soft); }
 
         <div class="setup-step">
           <div class="setup-step-title">Step 3 · 按 AI 工具接入（MCP + Skill）</div>
-          <div class="muted" style="font-size:11.5px">同时检测各宿主的 MCP 配置与 Skill 软链；写入前自动备份原配置。</div>
+          <div class="muted" style="font-size:11.5px">同时检测各宿主的 MCP 配置与 Skill 软链；写入前自动备份原配置，也支持仅同步 Skill。</div>
           <div id="brSetupHosts"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+            <button class="btn btn-sm" onclick="syncBridgeSkillOnly('all')">🔄 仅同步全部 Skill（不动 MCP）</button>
+          </div>
         </div>
       </div>
 
@@ -1914,7 +1917,7 @@ window.__pulseReceiveBridgeTaskDetail = function (detail) {
 
 window.__pulseReceiveBridgeAction = function (res) {
   showToast(res.message || (res.ok ? "操作成功" : "操作失败"));
-  if (res.action === "bridgeInstall" || res.action === "bridgeConfigureHost") {
+  if (res.action === "bridgeInstall" || res.action === "bridgeConfigureHost" || res.action === "bridgeSyncSkill") {
     const slog = document.getElementById("brSetupLog");
     if (res.output && res.output.trim()) {
       slog.textContent = res.output;
@@ -2856,8 +2859,9 @@ function renderBridgeSetup(st) {
         <div class="mono muted" style="font-size:10.5px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(h.config_path)}">${esc(h.config_path)}</div>
       </div>
       <div style="display:flex;gap:5px;white-space:nowrap">
-        <button class="btn btn-sm" onclick="copyBridgeHostCmd('${esc(h.id)}')">复制</button>
-        <button class="btn btn-sm ${fullyOk ? '' : 'btn-primary'}" onclick="configureBridgeHost('${esc(h.id)}')">${fullyOk ? '同步' : '接入'}</button>
+        <button class="btn btn-sm" onclick="copyBridgeHostCmd('${esc(h.id)}')" title="复制 MCP 注册命令">复制</button>
+        <button class="btn btn-sm" onclick="syncBridgeSkillOnly('${esc(h.id)}')" title="仅刷新 Skill 软链，不改动 MCP 配置">仅 Skill</button>
+        <button class="btn btn-sm ${fullyOk ? '' : 'btn-primary'}" onclick="configureBridgeHost('${esc(h.id)}')" title="备份后配置 MCP 并同步 Skill 软链">${fullyOk ? '重配' : '接入'}</button>
       </div>
     </div>`;
   }).join("");
@@ -2975,6 +2979,12 @@ function configureBridgeHost(hostId) {
   postNative({ action: "bridgeConfigureHost", hostId, includeSkill: true });
 }
 window.configureBridgeHost = configureBridgeHost;
+
+function syncBridgeSkillOnly(hostId) {
+  showToast(hostId === "all" ? "正在仅同步全部 AI 工具 Skill…" : `正在仅同步 ${hostId} Skill（不动 MCP）…`);
+  postNative({ action: "bridgeSyncSkill", hostId });
+}
+window.syncBridgeSkillOnly = syncBridgeSkillOnly;
 
 function renderBridgeTaskDetail(detail) {
   window.__lastBridgeReplyText = detail.message || "";

@@ -663,6 +663,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 }
             }
 
+        case "bridgeSyncSkill":
+            let hostId = (body["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "all"
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.syncSkillOnly(hostId: hostId.isEmpty ? "all" : hostId)
+                self.pushBridgeActionResult(res)
+                self.pushBridgeSetupStatus()
+            }
+
         case "bridgeCheckUpdate":
             let repoUrl = (body["repoUrl"] as? String) ?? ""
             bgQueue.async { [weak self] in

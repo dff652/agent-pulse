@@ -1284,8 +1284,24 @@ do {
     try "---\nname: gemini-task-bridge\nmetadata:\n  version: \"2.4.0\"\n---\n# Original Skill\n".write(
         to: mockSrcSkill.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8
     )
-    let skillLinkRes = bStoreWithCli.installSkillForHost(hostId: "antigravity", home: tmp)
-    expect(skillLinkRes.ok, "installSkillForHost(antigravity) creates symlink: \(skillLinkRes.detail)")
+    // Legacy physical directory at canonical ~/.agents/skills/gemini-task-bridge should be backed up and migrated to symlink
+    let legacyCanonical = tmp.appendingPathComponent(".agents/skills/gemini-task-bridge")
+    try FileManager.default.createDirectory(at: legacyCanonical, withIntermediateDirectories: true)
+    try "# Stale Physical Copy\n".write(to: legacyCanonical.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+
+    let mcpBeforeSync = try String(contentsOf: agyDir.appendingPathComponent("mcp_config.json"), encoding: .utf8)
+    let syncOnlyRes = bStoreWithCli.syncSkillOnly(hostId: "antigravity", home: tmp)
+    expect(syncOnlyRes.ok && syncOnlyRes.message.contains("v2.4.0"), "syncSkillOnly migrates physical canonical dir and links host: \(syncOnlyRes.message)")
+    let canonicalAttrs = try? FileManager.default.attributesOfItem(atPath: legacyCanonical.path)
+    expect((canonicalAttrs?[.type] as? FileAttributeType) == .typeSymbolicLink, "Canonical skill path replaced with symlink")
+    let canonicalParentItems = (try? FileManager.default.contentsOfDirectory(atPath: tmp.appendingPathComponent(".agents/skills").path)) ?? []
+    expect(canonicalParentItems.contains { $0.hasPrefix("gemini-task-bridge.bak.") }, "Legacy physical canonical skill backed up before replacement")
+    let mcpAfterSync = try String(contentsOf: agyDir.appendingPathComponent("mcp_config.json"), encoding: .utf8)
+    expect(mcpAfterSync == mcpBeforeSync, "syncSkillOnly does not modify mcp_config.json")
+
+    let syncAllRes = bStoreWithCli.syncSkillOnly(hostId: "all", home: tmp)
+    expect(syncAllRes.ok, "syncSkillOnly(all) succeeds: \(syncAllRes.message)")
+
     let doc1 = bStoreWithCli.readSkillDocument(home: tmp)
     expect(doc1.exists && doc1.version == "2.4.0" && doc1.content.contains("# Original Skill"), "readSkillDocument resolves symlinked SKILL.md")
     let saveRes = bStoreWithCli.saveSkillDocument(content: "# Edited Skill\n", home: tmp)

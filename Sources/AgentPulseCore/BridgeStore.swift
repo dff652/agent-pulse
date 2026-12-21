@@ -1405,14 +1405,44 @@ public final class BridgeStore {
         guard fm.fileExists(atPath: srcSkill.appendingPathComponent("SKILL.md").path) else {
             return (false, "未找到源码中的 skills/gemini-task-bridge 目录")
         }
+        let resolvedSrcPath = srcSkill.resolvingSymlinksInPath().path
+        let stamp = Int(Date().timeIntervalSince1970)
+        var backupNotes: [String] = []
 
-        // 1. Ensure canonical ~/.agents/skills/gemini-task-bridge symlink
+        // 1. Ensure canonical ~/.agents/skills/gemini-task-bridge symlink points to srcSkill
         let canonicalParent = home.appendingPathComponent(".agents/skills")
         let canonicalLink = canonicalParent.appendingPathComponent("gemini-task-bridge")
         try? fm.createDirectory(at: canonicalParent, withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: canonicalLink.appendingPathComponent("SKILL.md").path) {
-            try? fm.removeItem(at: canonicalLink)
-            try? fm.createSymbolicLink(atPath: canonicalLink.path, withDestinationPath: srcSkill.path)
+        if let attrs = try? fm.attributesOfItem(atPath: canonicalLink.path) {
+            let isSym = (attrs[.type] as? FileAttributeType) == .typeSymbolicLink
+            let resolvedCanonical = canonicalLink.resolvingSymlinksInPath().path
+            if resolvedCanonical != resolvedSrcPath {
+                if isSym {
+                    try? fm.removeItem(at: canonicalLink)
+                } else {
+                    var bak = URL(fileURLWithPath: canonicalLink.path + ".bak.\(stamp)")
+                    if fm.fileExists(atPath: bak.path) {
+                        bak = URL(fileURLWithPath: canonicalLink.path + ".bak.\(stamp).\(Int.random(in: 100...999))")
+                    }
+                    do {
+                        try fm.moveItem(at: canonicalLink, to: bak)
+                        backupNotes.append("原共享目录已备份至 \(bak.lastPathComponent)")
+                    } catch {
+                        return (false, "备份旧共享 Skill 目录失败：\(error.localizedDescription)")
+                    }
+                }
+                do {
+                    try fm.createSymbolicLink(atPath: canonicalLink.path, withDestinationPath: srcSkill.path)
+                } catch {
+                    return (false, "创建共享 Skill 软链失败：\(error.localizedDescription)")
+                }
+            }
+        } else {
+            do {
+                try fm.createSymbolicLink(atPath: canonicalLink.path, withDestinationPath: srcSkill.path)
+            } catch {
+                return (false, "创建共享 Skill 软链失败：\(error.localizedDescription)")
+            }
         }
 
         // 2. Link host-specific skill dir to canonical ~/.agents/skills/gemini-task-bridge
@@ -1429,21 +1459,89 @@ public final class BridgeStore {
         }
 
         try? fm.createDirectory(at: hostLink.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: hostLink.path) {
-            let isSym = (try? fm.attributesOfItem(atPath: hostLink.path)[.type] as? FileAttributeType) == .typeSymbolicLink
+        if let attrs = try? fm.attributesOfItem(atPath: hostLink.path) {
+            let isSym = (attrs[.type] as? FileAttributeType) == .typeSymbolicLink
             if isSym {
                 try? fm.removeItem(at: hostLink)
             } else {
-                let bak = URL(fileURLWithPath: hostLink.path + ".bak.\(Int(Date().timeIntervalSince1970))")
-                try? fm.moveItem(at: hostLink, to: bak)
+                var bak = URL(fileURLWithPath: hostLink.path + ".bak.\(stamp)")
+                if fm.fileExists(atPath: bak.path) {
+                    bak = URL(fileURLWithPath: hostLink.path + ".bak.\(stamp).\(Int.random(in: 100...999))")
+                }
+                do {
+                    try fm.moveItem(at: hostLink, to: bak)
+                    backupNotes.append("原宿主目录已备份至 \(bak.lastPathComponent)")
+                } catch {
+                    return (false, "备份旧宿主 Skill 目录失败：\(error.localizedDescription)")
+                }
             }
         }
         do {
             try fm.createSymbolicLink(atPath: hostLink.path, withDestinationPath: canonicalLink.path)
-            return (true, "Skill 已软链至 \(hostLink.path)")
+            let note = backupNotes.isEmpty ? "" : "（\(backupNotes.joined(separator: "；"))）"
+            return (true, "Skill 已软链至 \(hostLink.path)\(note)")
         } catch {
             return (false, "Skill 软链失败：\(error.localizedDescription)")
         }
+    }
+
+    public func syncSkillOnly(
+        hostId: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> BridgeActionResult {
+        let hostNames: [String: String] = [
+            "antigravity": "Antigravity",
+            "claude-code": "Claude Code",
+            "codex": "Codex",
+        ]
+        let fm = FileManager.default
+        let targets: [String]
+        if hostId == "all" {
+            var detected: [String] = []
+            if fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path) || fm.fileExists(atPath: "/Applications/Antigravity.app") {
+                detected.append("antigravity")
+            }
+            if fm.fileExists(atPath: home.appendingPathComponent(".claude").path) || Self.findInPath("claude") != nil {
+                detected.append("claude-code")
+            }
+            if fm.fileExists(atPath: home.appendingPathComponent(".codex").path) || Self.findInPath("codex") != nil {
+                detected.append("codex")
+            }
+            targets = detected.isEmpty ? ["antigravity", "claude-code", "codex"] : detected
+        } else {
+            targets = [hostId]
+        }
+
+        var okNames: [String] = []
+        var details: [String] = []
+        var anyFail = false
+        for tid in targets {
+            let res = installSkillForHost(hostId: tid, home: home)
+            let name = hostNames[tid] ?? tid
+            details.append("[\(name)] \(res.detail)")
+            if res.ok {
+                okNames.append(name)
+            } else {
+                anyFail = true
+            }
+        }
+
+        let ver = readSkillDocument(home: home).version
+        let verTag = ver.map { " v\($0)" } ?? ""
+        if anyFail {
+            return BridgeActionResult(
+                ok: false,
+                action: "bridgeSyncSkill",
+                message: "部分宿主 Skill 同步失败（已成功：\(okNames.isEmpty ? "无" : okNames.joined(separator: " / "))）",
+                output: details.joined(separator: "\n")
+            )
+        }
+        return BridgeActionResult(
+            ok: true,
+            action: "bridgeSyncSkill",
+            message: "\(okNames.joined(separator: " / ")) Skill 已同步至最新\(verTag)（未修改 MCP 配置）",
+            output: details.joined(separator: "\n")
+        )
     }
 
     private func resolveSourceRepoDir(home: URL) -> URL {
