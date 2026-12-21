@@ -15,7 +15,7 @@
 - **Gemini CLI**：`~/.gemini/tmp/*/chats/session-*.{json,jsonl}`（解析 `tokens.cached` 扣除、`tokens.thoughts` 思考推理拆分、`toolCalls` 与 `~/.gemini/projects.json` 工程映射）
 - **OpenCode**：`~/.local/share/opencode/opencode.db`（支持 `$XDG_DATA_HOME/opencode` 与旧版 `storage/message/**/*.json`，统一 `dedupKey` 迁移零重复，解析独立 `reasoning` 与 `time.completed - time.created` 耗时）
 - **Cline**：`~/Library/Application Support/{Code,Code - Insiders,Cursor,Windsurf,Antigravity}/User/globalStorage/saoudrizwan.claude-dev/tasks/*/` 与 `~/.cline/data/tasks/*/`（解析 `ui_messages.json`、`task_metadata.json` 按时间戳匹配模型切换与工具调用）
-- **Gemini Task Bridge（伴侣调度监控，可选自动探测）**：`~/.local/share/gemini-task-bridge`（兼容 `t3-gemini-bridge`）与 `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log`（零额外 TCC 权限；监控守护进程健康、并发槽位、确认卡片 `needs_attention`、任务吞吐与回复正文、客户端工具调用与配额状态，并通过本机 CLI 提供安全轻控制）
+- **Gemini Task Bridge（伴侣调度监控，可选自动探测）**：`~/.local/share/gemini-task-bridge`（兼容 `t3-gemini-bridge`，含 `.usage_quota.json`）与 `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log`（零额外 TCC 权限；监控守护进程健康、并发槽位、Gemini.app 用量限额、确认卡片 `needs_attention`、任务吞吐与回复正文、客户端工具调用，并通过本机 CLI 提供安全轻控制）
 
 ## 核心特性
 
@@ -35,10 +35,14 @@
    - **主显真实模型输出速率**（`Σ output_tokens ÷ Σ 请求耗时`，单位 `tok/s`）与 **真实首字延迟 TTFT**（`s`），小号副行保留**总 TPM / 有效 TPM / RPM** 负载指标。
 6. **智能预警降噪、自定义日期区间 & 可视化设置**：
    - 拆分**活跃预警**（默认近 30 分钟，仅由此驱动红点）与**历史预警归档**，支持单条静音与恢复；内置自定义日期区间选择、会话逐轮上下文/缓存断崖下钻、`SMAppService` 开机自启、可视化模型单价编辑器与 UTF-8 CSV / JSON 导出。
-7. **Gemini Task Bridge 伴侣监控与轻控制（v0.6.0）**：
-   - 检测到本机安装 `gemini-task-bridge` 时自动激活菜单栏紧凑状态条与主大盘 **`Gemini Bridge`** 专属 Tab（未安装用户零打扰），完全不申请 macOS 辅助功能权限。
-   - 实时监测 LaunchAgent 心跳、并发槽位、Pair 配额与任务流水（支持回复正文抽屉），并只读解析 `Gemini.app` `diagnostic*.log` 展示流式耗时/首包延迟、云端 RPC 延迟、客户端自主工具调用 Top 排行与模型配额超限告警；`needs_attention` 确认卡片与窗口卡死自动汇入预警中心和状态栏 `⚠` 提醒。
-   - 支持一键唤起 `Gemini.app`、重启 LaunchAgent、运行 Doctor 体检、切换全局模式与安全热修改并发/节流参数（严格遵循 `.config.lock` + `0o600` 原子替换）。
+7. **Gemini Task Bridge 伴侣监控、用量限额与一键集成（v0.6.0–v0.7.0）**：
+   - 检测到本机安装 `gemini-task-bridge` 时自动激活菜单栏紧凑状态条（含当前用量百分比）与主大盘 **`Gemini Bridge`** 专属 Tab（未安装用户零打扰），完全不申请 macOS 辅助功能权限。
+   - 实时监测 LaunchAgent 心跳、并发槽位、Pair 配额与任务流水（支持回复正文抽屉），展示 **Gemini.app 当前用量 % / 每周限额 % 双进度条与重置倒计时**，并只读解析 `diagnostic*.log` 展示流式耗时/首包延迟、云端 RPC 延迟、客户端自主工具调用 Top 排行与配额超限告警；`needs_attention` 确认卡片与窗口卡死自动汇入预警中心和状态栏 `⚠` 提醒。
+   - 支持一键唤起 `Gemini.app`、重启 LaunchAgent、运行 Doctor 体检、按需刷新额度、切换全局模式与安全热修改并发/节流参数（严格遵循 `.config.lock` + `0o600` 原子替换）。
+   - 内置 **3 步引导安装/升级向导**（含远端 `CHANGELOG.md` 版本对比与一键升级）、**分 AI 工具（Antigravity / Claude Code / Codex）`MCP + Skill` 双状态检测与备份写入**，以及支持 Markdown 预览/源码编辑/自动备份还原的 **`SKILL.md` 编辑器抽屉**。
+8. **原生 macOS 极简桌面控制台布局（v0.7.0）**：
+   - 单行 50px 居中胶囊主导航（`总览` / `明细分析` / `预警` / `Gemini Bridge` / `设置`）+ 合并导出下拉；严格按视图作用域显示筛选条与实时脉冲条，切入 `预警` / `Gemini Bridge` / `设置` 零无关信息干扰。
+   - `明细分析` 收口为 `会话流水 | 项目详情 | 模型详情` 二级分段；`设置` 重构为 `常规偏好 | 模型单价 | Gemini Bridge 集成 | 存储与关于` 四段式视图，配备原生质感 Toggle 开关与整宽单价表。
 
 ## 构建与安装（macOS 13+, Swift 5.10+）
 
@@ -60,7 +64,7 @@ agent-pulse -s agy -H orca                        # 双维度筛选：Agent（al
 agent-pulse -H orca                               # 查看 Orca 全部 Agent（AGY + Codex + Claude + Pi）汇总
 agent-pulse live                                  # 终端 2 秒实时速率监控（真实 tok/s / TTFT / TPM / RPM）
 agent-pulse drilldown <session-id>                # 查看单个会话逐轮上下文与缓存命中曲线
-agent-pulse bridge [--json]                       # 查看 Gemini Task Bridge 守护状态、槽位、吞吐与客户端遥测
+agent-pulse bridge [--json]                       # 查看 Gemini Task Bridge 守护状态、槽位、用量限额、吞吐与客户端遥测
 agent-pulse export-csv report.csv                 # 导出 UTF-8 CSV
 agent-pulse open                                  # 打开 AgentPulse.app 桌面端
 agent-pulse --version                             # 查看版本与仓库信息

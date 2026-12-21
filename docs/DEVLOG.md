@@ -1,6 +1,6 @@
-# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.5.0）
+# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.7.0）
 
-本文档记录 **AgentPulse** 从零立项到 `v0.5.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
+本文档记录 **AgentPulse** 从零立项到 `v0.7.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
 
 ---
 
@@ -17,11 +17,12 @@
 | :--- | :--- | :--- |
 | 核心遥测引擎 (`AgentPulseCore`) | `Sources/AgentPulseCore/` | 已完成（只读增量扫描 + Protobuf/SQLite 解析 + 设置/定价持久化） |
 | 原生菜单栏 + 桌面端 (`AgentPulseApp`) | `Sources/AgentPulseApp/` → `/Applications/AgentPulse.app` | 已完成（SwiftUI Popover + WKWebView 大盘 + `SMAppService` 自启） |
-| 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `export-csv` / `open`） |
-| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **208 passed, 0 failed** |
+| 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `bridge` / `export-csv` / `open`） |
+| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **246 passed, 0 failed** |
 | 构建与安装脚本 | `scripts/build-app.sh`、`scripts/install.sh` | 已完成（含 CoreGraphics 动态生成 `.icns` 图标与旧版清理） |
+| 规划与路线图文档 | `docs/TODO.md` | 已记录（`token-monitor` 调研结论与插件化规划） |
 | GitHub Actions CI | `.github/workflows/ci.yml` | 已通过（`macos-15` 全量 JS 校验 + 单测 + Release 编译，约 56s） |
-| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0`、`v0.3.1`、`v0.4.0` → 当前 `v0.5.0` |
+| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0` ~ `v0.6.0` → 当前 `v0.7.0` |
 
 ---
 
@@ -36,7 +37,9 @@
 | `v0.3.0` | `6bbb474` | 正式更名为 **AgentPulse**；拆分活跃预警与历史预警并支持静音；新增图形化设置页（`SMAppService` 开机自启、状态栏显示模式、阈值与单价编辑器）和 CI |
 | `v0.3.1` | `8ce235f`、`aa570b4` | 接入 Antigravity/Orca `conversations/*.db` 纳秒级耗时 Protobuf 解码与 Codex/Claude 计时；全局切换真实模型生成速率 `tok/s` 与首字延迟 `TTFT`，小号字保留 `TPM/RPM` |
 | `v0.4.0` | `a95397d` | 接入 **Pi**（`~/.pi/agent/sessions` + `models-store.json` + 原生 `durationMs`）；重构为 **Agent × 宿主（原生端 / Orca）双维度正交筛选**，实现 AGY/Claude/Codex/Pi 四家 Orca 只读归因与全端统一 Badge 命名 |
-| `v0.5.0` | 本次提交 | 新增 **5h / 7d 滚动计费窗口**、**全渠道思考/推理 Token 拆分**（含 Antigravity Protobuf `9.9`）、**近 16 周 GitHub 风格每日热力图**，并接入 **Gemini CLI / OpenCode / Cline** 三大新本地数据源与扩展模型定价库 |
+| `v0.5.0` | 历史里程碑 | 新增 **5h / 7d 滚动计费窗口**、**全渠道思考/推理 Token 拆分**（含 Antigravity Protobuf `9.9`）、**近 16 周 GitHub 风格每日热力图**，并接入 **Gemini CLI / OpenCode / Cline** 三大新本地数据源与扩展模型定价库 |
+| `v0.6.0` | `90d7f07`、`bcec98e` | 新增解耦伴侣模块 `BridgeStore`：实时只读监控 `gemini-task-bridge` 守护进程、并发槽位、任务流水与 `Gemini.app` `diagnostic*.log` 遥测；接入 **Gemini.app 用量限额双进度条**、预警中心联动、安全轻控制、`agent-pulse bridge` CLI 与 **3 步引导安装向导** |
+| `v0.7.0` | `f55f2b8` | 全局极简 macOS 控制台重构（单行 50px 胶囊顶栏、按作用域显隐筛选/脉冲条、`明细分析` 与 4 段式 `设置` 二级分段、原生 Toggle 与整宽单价表）；新增 **Bridge 远端版本检测与一键升级**、**分 AI 宿主 `MCP + Skill` 双配置**、**内置 `SKILL.md` 预览/编辑抽屉**与 `docs/TODO.md` 插件路线图 |
 
 ### 2.2 架构概览
 
@@ -50,15 +53,16 @@
   ├── ~/.pi/agent/{sessions/**/*.jsonl, models-store.json} (原生 Pi / Orca Pi)
   ├── ~/.gemini/tmp/*/chats/session-*.{json,jsonl} (Gemini CLI + projects.json)
   ├── ~/.local/share/opencode/{opencode.db, storage/message/**} (OpenCode SQLite + 旧版 JSON)
-  └── ~/Library/Application Support/{Code,Cursor,Windsurf,Antigravity}/.../saoudrizwan.claude-dev/tasks/* (Cline)
+  ├── ~/Library/Application Support/{Code,Cursor,Windsurf,Antigravity}/.../saoudrizwan.claude-dev/tasks/* (Cline)
+  └── ~/.local/share/gemini-task-bridge/* + ~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log (可选伴侣监控)
             │
             ▼ (FSEvents + 文件字节偏移尾追 + mtime/size 缓存 + SQLite 增量只读 + Agent×Host 双维归因)
-   AgentPulseCore (TelemetryStore + LogParsers + PricingCatalog + SettingsStore)
+   AgentPulseCore (TelemetryStore + BridgeStore + LogParsers + PricingCatalog + SettingsStore)
             ├──► AgentPulseApp
-            │      ├── NSStatusItem (可配置实时 tok/s / TPM / 费用 / 仅图标)
-            │      ├── PopoverViewController (SwiftUI 416×668 动态 Agent×入口 + 5h/7d 滚动窗 + 4 色缓存/思考条)
-            │      └── WKWebView Dashboard (dashboard.html 5h/7d 计费块 + 思考拆分 + 16 周热力图 + 下钻 + 设置)
-            └──► agent-pulse CLI (终端汇总 -r 5h / -s / -H / 2s 实时监控 / 下钻 / CSV 导出)
+            │      ├── NSStatusItem (可配置实时 tok/s / TPM / 费用 / 仅图标 + Bridge ⚠ 联动)
+            │      ├── PopoverViewController (SwiftUI 416×668 动态 Agent×入口 + 5h/7d 滚动窗 + 4 色条 + Bridge 紧凑条)
+            │      └── WKWebView Dashboard (50px 单行顶栏 + 作用域筛选 + 总览/明细分析/预警/Gemini Bridge/4段设置 + SKILL.md 抽屉)
+            └──► agent-pulse CLI (终端汇总 -r 5h / -s / -H / live / drilldown / bridge / export-csv / open)
 ```
 
 ---
@@ -132,11 +136,25 @@
   1. 在 `TelemetryStore` 读入 `providerHandleChain.nativeId` 及校验文件路径时统一使用 `URL(fileURLWithPath:).resolvingSymlinksInPath().path` 归一化，彻底兼容符号链接。
   2. 在 `LogParsers.cleanPiPromptTitle` 中识别 `You are working inside Orca`（优先定位 `=== TASK ===` 之后正文并去除 `#` 标题符）与 `The saved chat history below provides context`（定位 `Use the current user message for instructions.` 之后正文），并在 Pi / Claude / Codex 三个解析器复用。
 
+### 坑 12：Gemini.app 不落盘精确 Token / 额度，且监控端不宜直接索取 AX 权限
+- **现象**：接入 `gemini-task-bridge` 监控后，需要呈现 Gemini.app 的运行负载与「当前用量 / 每周限额」进度条；但 `Gemini.app` 本地不落盘云端精确 Token、推理强度或上下文窗口，且额度数据仅驻留在客户端内存 UI 中。若让 AgentPulse 直接申请 macOS 辅助功能（Accessibility）权限去抓取界面，会破坏纯只读监控工具的最小权限边界。
+- **方案**：
+  1. **只读解析诊断日志**：在 `BridgeStore` 中解析 `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log`，提取真实的 `[ClientTools]` 自主调用排行、`[Stream]` 流式耗时/首包延迟（`RECV#1`）/帧数、云端 RPC 延迟与 `over quota` 告警；回复字符数的表观估算与主大盘精确账单严格隔离。
+  2. **复用已授权 Bridge 进程采集额度**：由已获 TCC 授权的 `gemini-task-bridge` 守护进程（`v2.4.0`）在设置页已打开时被动抓取，或通过控制面按需刷新（带 30s 冷却与前台/在途让路保护），写入 `0o600` 的 `.usage_quota.json`；AgentPulse 仅只读展示双进度条与重置倒计时，全程零额外 TCC 权限。
+
+### 坑 13：多行顶栏与跨页常驻筛选栏/脉冲条造成视觉割裂与口径混淆
+- **现象**：`v0.6.0` 中顶部叠放了「标题栏 + 7 项主导航 + 渠道/入口/时间筛选栏 + 实时速率脉冲条」共 4 层横条，切入 `设置` 或 `Gemini Bridge` 时仍常驻主大盘的 Token 筛选条与 AGY 实时速率，导致信息噪音高且设置页下方单价表过于拥挤。
+- **方案**：在 `v0.7.0` 借鉴原生 macOS 控制台设计完成信息架构重构——顶部收口为单行 50px 统一栏（左侧极简品牌、居中 5 项圆角胶囊主导航、右侧紧凑状态/合并导出/主题）；严格绑定控件作用域（筛选条仅在 `总览` / `明细分析` 可见，实时脉冲条仅在 `总览` 可见）；将 `会话流水` / `项目详情` / `模型详情` 收口进 `明细分析` 二级分段，将 `设置` 拆分为 `常规偏好 | 模型单价 | Gemini Bridge 集成 | 存储与关于` 四段式视图并换用原生 Toggle 开关与整宽单价表。
+
+### 坑 14：与开源 `token-monitor` 的定位边界及插件化评估
+- **现象**：调研 `Javis603/token-monitor` 后发现其在主流 CLI 用量聚合与社区生态上非常成熟，同时提供 `tmApi: 1` 插件机制，需明确 AgentPulse 后续是继续独立演进还是转为插件。
+- **方案**：经技术评估（详见 `docs/TODO.md`），保留 AgentPulse 原生 Swift 桌面端作为主形态（承载 Orca 隔离会话实时 `tok/s`/`TTFT`、Protobuf 毫秒耗时解析、状态栏脉冲监控与 Gemini Task Bridge 轻控制/Skill 编辑等插件机制无法替代的核心能力），同时规划将 Orca 与 Gemini Bridge 监控能力按契约沉淀为可共享逻辑，后续择机衍生轻量同名 `token-monitor` 插件。
+
 ---
 
 ## 四、验收与质量基准
 
-- **单元测试**：`swift run agent-pulse-tests` → `208 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Pi JSONL 与 `durationMs` / `models-store.json` 解析、四家 Agent 的 Orca 归因与 `Agent × 宿主` 正交筛选、5h/7d 滚动计费窗口、全渠道思考/推理 Token（含 Protobuf `9.9` 解码）、16 周贡献热力图、Gemini CLI / OpenCode（SQLite + 旧版 JSON 零重复）/ Cline 解析与扩展定价规则、自定义日期区间与 CSV 导出。
+- **单元测试**：`swift run agent-pulse-tests` → `246 passed, 0 failed`，覆盖 Antigravity 增量尾追、Claude 多块去重、Codex 缓存扣除与去重、Pi JSONL 与 `durationMs` / `models-store.json` 解析、四家 Agent 的 Orca 归因与 `Agent × 宿主` 正交筛选、5h/7d 滚动计费窗口、全渠道思考/推理 Token（含 Protobuf `9.9` 解码）、16 周贡献热力图、Gemini CLI / OpenCode（SQLite + 旧版 JSON 零重复）/ Cline 解析与扩展定价规则、自定义日期区间、CSV 导出，以及 `BridgeStore` 全链路（目录探测、预警联动、`diagnostic*.log` 遥测、`.usage_quota.json` 解析、`.config.lock` 原子写回、版本对比、MCP+Skill 双配置与 `SKILL.md` 备份读写）。
 - **前端脚本校验**：CI 与本地均执行 `node` 解析验证 `dashboard.html` 内嵌 `<script>` 语法（`JS SYNTAX OK`）。
 - **持续集成**：`.github/workflows/ci.yml` 在 `macos-15` 上执行三阶段校验（JS 语法检查 → 单元测试 → `swift build -c release`）。
 
@@ -144,7 +162,9 @@
 
 ## 五、后续规划（Roadmap）
 
+完整插件化与演进待办已集中维护于 [docs/TODO.md](TODO.md)，核心方向包括：
+
 - [ ] **GitHub Releases 自动分发**：新增 tag 触发的 Release Workflow，自动打包 `AgentPulse.app.zip` 与 `agent-pulse` 二进制附件并补充 README 实拍截图。
 - [ ] **菜单栏模式细化**：区分「单请求真实生成速度（`tok/s`）」与「多会话并发总输出速率（空闲归 `0 tok/s`）」。
-- [ ] **macOS 原生通知提醒**：集成 `UNUserNotificationCenter`，当活跃会话突破高危上下文线或发生缓存断崖时带冷却防抖推送 `/compact` 建议。
-- [ ] **预算 / 额度追踪与更多渠道**：支持日/月费用或吞吐上限进度条，并按需接入更多本地 AI Coding Agent 日志源。
+- [ ] **macOS 原生通知提醒**：集成 `UNUserNotificationCenter`，当活跃会话突破高危上下文线、发生缓存断崖或 Bridge 出现 `needs_attention` 时带冷却防抖推送原生通知。
+- [ ] **`token-monitor` 同名轻量插件（`tmApi: 1`）**：基于统一只读解析口径输出 Orca 隔离会话与 Gemini Task Bridge 状态面板插件，与 AgentPulse 主应用协同演进。
