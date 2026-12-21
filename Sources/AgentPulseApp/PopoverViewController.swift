@@ -688,6 +688,11 @@ struct PopoverContentView: View {
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
+                    if let cur = bridge.usageQuota?.currentUsagePct {
+                        Text("额 \(cur)%")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundColor(cur >= 85 ? .red : (cur >= 60 ? .orange : .secondary))
+                    }
                     Spacer()
                     Text(statusLabel)
                         .font(.system(size: 10.5, weight: .semibold))

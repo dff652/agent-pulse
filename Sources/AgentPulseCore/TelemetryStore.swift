@@ -977,7 +977,7 @@ public final class TelemetryStore {
         guard bridgeStore.paths.isInstalled else { return false }
         let root = bridgeStore.paths.rootURL
         let fm = FileManager.default
-        let watched = [".daemon_health.json", "ledger.json", "pairs.json", "bridge_config.json"]
+        let watched = [".daemon_health.json", ".usage_quota.json", "ledger.json", "pairs.json", "bridge_config.json"]
         let sig = watched.map { name -> String in
             let p = root.appendingPathComponent(name).path
             let mt = (try? fm.attributesOfItem(atPath: p)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0

@@ -11,7 +11,10 @@ All notable changes to **AgentPulse** are documented in this file.
   - **主大盘 `Gemini Bridge` 专属 Tab**：切入该 Tab 时自动隐藏全局 Token 筛选栏与实时速率横幅，避免口径混淆；提供健康状态 KPI、任务吞吐与回复表观估算（不混入主大盘精确账单）、进行中/排队任务、任务流水与回复正文抽屉、Pair 配额与解绑、控制面队列和实时日志。
   - **Gemini.app 客户端诊断日志遥测（只读 `diagnostic*.log`）**：统计 `[ClientTools]` 自主调用本地工具 Top 排行（`view_file`、`run_command`、`grep_search` 等）、`[Stream]` 流式完成轮数/耗时/首包延迟（`RECV#1`）/帧数、云端 RPC 平均延迟以及 `over quota` 配额超限状态。
   - **安全轻控制 & CLI**：支持唤起 `Gemini.app`、通过本机 `gemini-task-bridge` CLI 执行服务重启 / Doctor 体检 / 模式切换 / Pair 解绑，并在 `.config.lock`（`flock(LOCK_EX)`）下原子写回 `bridge_config.json` 热加载并发与探测节流参数；CLI 新增 `agent-pulse bridge [--json]` 子命令。
-  - **单测扩展**：新增 `BridgeStore` 全链路断言（含目录探测、预警联动、回复读取防路径穿越、锁保护配置更新、中英混合估算与 `diagnostic*.log` 解析），单元测试增至 **233 项全通过**。
+  - **Gemini.app 用量限额进度条 & 3 步安装引导向导**：
+    - 读取 `~/.local/share/gemini-task-bridge/.usage_quota.json`（由已授权 Bridge 静默被动采集或按需刷新），在 `Gemini Bridge` Tab 展示 **当前用量 % + 每周限额 % 双进度条、重置时间与 AI 剩余点数**，并在菜单栏弹窗紧凑展示当前用量百分比。
+    - 在 **`⚙ 设置`** Tab 新增透明可控的 **3 步 Gemini Task Bridge 伴侣安装/升级与宿主接入向导**：Step 1 仓库源选择与安装日志实时输出；Step 2 一键打开辅助功能设置定位 `Python.app` + 5 阶段自动轮询绿灯体检；Step 3 按宿主（Antigravity / Claude Code / Codex）自主复制命令或先备份原配置后安全写入。
+  - **单测扩展**：新增 `BridgeStore` 全链路断言（含目录探测、预警联动、额度解析、回复读取防路径穿越、锁保护配置更新、中英混合估算、`diagnostic*.log` 解析、安全 GitHub URL 校验与 Antigravity 配置备份合并），单元测试增至 **239 项全通过**。
 
 ## [v0.5.0] - 2026-12-17
 

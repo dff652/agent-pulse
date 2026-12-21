@@ -69,6 +69,13 @@ if args.first == "bridge" {
     print("Gemini Task Bridge v\(ver)  [\(bSnap.statusSummary.uppercased())]  模式: \(bSnap.config.globalMode)")
     print("  守护进程: PID \(h?.pid.map(String.init) ?? "-") · 心跳 \(ageStr) · AX \(h?.axTrusted == true ? "OK" : "MISSING") · Gemini \(h?.geminiRunning == true ? (h?.geminiResponsive == true ? "正常" : "卡死") : "未运行")")
     print("  执行槽位: \(bSnap.activeSlots)/\(bSnap.maxParallelTasks) · 排队: \(bSnap.queuedCount) · 待确认: \(bSnap.needsAttentionCount) · 探测节流: \(Int(bSnap.config.inProgressCardProbeSeconds))s")
+    if let uq = bSnap.usageQuota {
+        let cur = uq.currentUsagePct.map { "\($0)%" } ?? "-"
+        let wk = uq.weeklyUsagePct.map { "\($0)%" } ?? "-"
+        let curR = uq.currentResetText.map { " (重置 \($0))" } ?? ""
+        let wkR = uq.weeklyResetText.map { " (重置 \($0))" } ?? ""
+        print("  Gemini额度: 当前 \(cur)\(curR) · 每周 \(wk)\(wkR) · AI点数 \(uq.aiCreditsRemaining.map(String.init) ?? "-")")
+    }
     print("  会话配对: \(bSnap.pairs.count) 个 (\(bSnap.scopeQuotas.map { "\($0.scope) \($0.enabledCount)/\($0.limit)" }.joined(separator: ", ")))")
     let tp = bSnap.throughput
     print("  任务吞吐: 今日 \(tp.todayCompleted)/\(tp.todayTasks) · 近7天 \(tp.completed7d)/\(tp.tasks7d) · 均耗时 \(tp.avgDurationSec)s (P95 \(tp.p95DurationSec)s) · 表观估算 ≈ \(formatCompact(tp.estOutputTokensToday)) tok (累计 ≈ \(formatCompact(tp.estOutputTokensTotal)))")

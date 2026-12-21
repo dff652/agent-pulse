@@ -588,6 +588,31 @@ tbody tr:hover { background: var(--surface-soft); }
 .bridge-mini-label { font-size: 11px; color: var(--muted); }
 .bridge-mini-val { font-size: 17px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .bridge-mini-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.quota-grid {
+  display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: center;
+}
+@media (max-width: 900px) { .quota-grid { grid-template-columns: 1fr; } }
+.quota-item {
+  background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px;
+}
+.quota-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.quota-pct { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.quota-bar { height: 7px; border-radius: 999px; background: var(--border); overflow: hidden; margin-bottom: 5px; }
+.quota-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+.setup-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+@media (max-width: 1040px) { .setup-steps { grid-template-columns: 1fr; } }
+.setup-step {
+  background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px 13px; display: flex; flex-direction: column; gap: 8px;
+}
+.setup-step-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.stage-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.host-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 0; border-bottom: 1px solid var(--border);
+}
+.host-row:last-child { border-bottom: none; padding-bottom: 0; }
 </style>
 </head>
 <body>
@@ -1026,6 +1051,22 @@ tbody tr:hover { background: var(--surface-soft); }
       <div id="bridgeActionOut" class="bridge-out-box hidden"></div>
     </div>
 
+    <div class="card" id="brQuotaCard" style="margin-bottom:14px">
+      <div class="panel-head" style="margin-bottom:10px">
+        <div>
+          <span class="panel-title">Gemini.app 用量限额 (Usage Limits)</span>
+          <span class="panel-sub" id="brQuotaMeta" style="margin-left:8px">通过已授权 Bridge 静默被动采集 / 按需刷新</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="bridge-status-pill bs-muted" id="brQuotaCredits">AI 点数 -</span>
+          <button class="btn btn-sm" id="btnBrRefreshQuota" title="无任务运行时通过 Bridge 读取 Gemini.app 设置 → 用量限额（仅短暂打开设置窗，不抢任务）">↻ 刷新额度</button>
+        </div>
+      </div>
+      <div id="brQuotaBody">
+        <div class="empty" style="padding:10px 0">尚未采集额度 — 点击右上角「↻ 刷新额度」，或在 Gemini.app 中打开「设置 → 用量限额」即自动静默同步。</div>
+      </div>
+    </div>
+
     <div class="bridge-tel-grid">
       <div class="card">
         <div class="panel-head">
@@ -1271,6 +1312,56 @@ tbody tr:hover { background: var(--surface-soft); }
           </table>
         </div>
       </div>
+    </div>
+
+    <!-- Companion Tool: Gemini Task Bridge 3-Step Guided Setup Wizard -->
+    <div class="card" id="bridgeSetupCard" style="margin-top:14px">
+      <div class="panel-head">
+        <div>
+          <span class="panel-title">伴侣扩展 · Gemini Task Bridge（macOS 桌面任务桥接）</span>
+          <span class="panel-sub" style="margin-left:8px">透明可控 3 步引导：独立运行、不扩大 AgentPulse 权限</span>
+        </div>
+        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
+          <span class="bridge-status-pill bs-muted" id="brSetupBadge">检测中…</span>
+          <button class="btn btn-sm" id="btnBrSetupRefresh">↻ 刷新检测</button>
+          <button class="btn btn-sm btn-primary hidden" id="btnBrSetupOpenTab">打开监控面板 ›</button>
+        </div>
+      </div>
+
+      <div class="setup-steps">
+        <div class="setup-step">
+          <div class="setup-step-title">Step 1 · 安装 / 升级 CLI 与后台服务</div>
+          <div class="muted" style="font-size:11.5px">克隆或拉取仓库至 <code>~/.local/share/gemini-task-bridge-src</code> 并执行 <code>install.sh --install-service --add-to-path</code>。</div>
+          <input type="text" class="form-input mono" id="brSetupRepo" value="https://github.com/xsj0413abc-ui/gemini-task-bridge.git" style="width:100%;font-size:11px" />
+          <div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px">
+            <a class="link-inline" onclick="document.getElementById('brSetupRepo').value='https://github.com/xsj0413abc-ui/gemini-task-bridge.git'">官方源</a>
+            <span class="muted">·</span>
+            <a class="link-inline" onclick="document.getElementById('brSetupRepo').value='https://github.com/dff652/gemini-task-bridge.git'">dff652 Fork（含额度采集）</a>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+            <button class="btn btn-sm btn-primary" id="btnBrSetupInstall">⬇ 一键安装 / 升级</button>
+            <button class="btn btn-sm" id="btnBrSetupCopyInstall">复制命令</button>
+          </div>
+        </div>
+
+        <div class="setup-step">
+          <div class="setup-step-title">Step 2 · 开启辅助功能权限 & 实时体检</div>
+          <div class="muted" style="font-size:11.5px">仅后台 LaunchAgent 绑定的 <code>Python.app</code> 需要辅助功能权限；勾选后自动变绿。</div>
+          <div class="stage-pills" id="brSetupStages"></div>
+          <div class="muted" id="brSetupNext" style="font-size:11.5px;line-height:1.45">-</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+            <button class="btn btn-sm btn-primary" id="btnBrSetupOpenAx">🔓 打开辅助功能设置并定位 Python.app</button>
+          </div>
+        </div>
+
+        <div class="setup-step">
+          <div class="setup-step-title">Step 3 · 按需接入 AI 宿主（自动先备份）</div>
+          <div class="muted" style="font-size:11.5px">勾选你想接入的宿主，写入前自动备份原配置文件，也可复制命令自行执行。</div>
+          <div id="brSetupHosts"></div>
+        </div>
+      </div>
+
+      <div id="brSetupLog" class="bridge-out-box hidden"></div>
     </div>
   </section>
 
@@ -1527,9 +1618,29 @@ function switchTab(tab) {
   if (pb) pb.classList.toggle("hidden", isBridge);
   if (tab === "overview" && state.data) renderChart();
   if (tab === "bridge" && state.data) renderBridge(state.data.gemini_bridge, true);
-  if (tab === "settings" && state.data) hydrateSettingsForm(state.data, true);
+  if (tab === "settings" && state.data) {
+    hydrateSettingsForm(state.data, true);
+    postNative({ action: "getBridgeSetupStatus" });
+  }
+  updateSetupAutoPoll();
 }
 window.switchTab = switchTab;
+
+window.__pulseReceiveBridgeSetupStatus = function (st) {
+  state.bridgeSetup = st;
+  renderBridgeSetup(st);
+  updateSetupAutoPoll();
+};
+
+function updateSetupAutoPoll() {
+  clearInterval(window.__setupPollTimer);
+  window.__setupPollTimer = null;
+  if (state.tab === "settings" && state.bridgeSetup && state.bridgeSetup.installed && !state.bridgeSetup.doctor_ready) {
+    window.__setupPollTimer = setInterval(() => {
+      if (state.tab === "settings") postNative({ action: "getBridgeSetupStatus" });
+    }, 3000);
+  }
+}
 
 window.__pulseReceiveStats = function (payload) {
   state.data = payload;
@@ -1546,6 +1657,14 @@ window.__pulseReceiveBridgeTaskDetail = function (detail) {
 
 window.__pulseReceiveBridgeAction = function (res) {
   showToast(res.message || (res.ok ? "操作成功" : "操作失败"));
+  if (res.action === "bridgeInstall" || res.action === "bridgeConfigureHost") {
+    const slog = document.getElementById("brSetupLog");
+    if (res.output && res.output.trim()) {
+      slog.textContent = res.output;
+      slog.classList.remove("hidden");
+    }
+    return;
+  }
   const out = document.getElementById("bridgeActionOut");
   if (res.output && res.output.trim()) {
     out.textContent = res.output;
@@ -2193,6 +2312,9 @@ function renderBridge(b, forceConfig = false) {
   document.getElementById("brFailed").textContent = `失败/超时 ${failCnt}`;
   document.getElementById("brQuarantine").textContent = `隔离 ${counts.failed || 0}`;
 
+  // Usage Limits Quota card
+  renderBridgeQuota(b.usage_quota);
+
   // Throughput & Gemini.app Diagnostic Telemetry
   const tp = b.throughput || {};
   const todayFailPart = tp.today_failed > 0 ? ` · ${tp.today_failed} 失败` : "";
@@ -2367,6 +2489,122 @@ function confirmRemovePair(pairId) {
   postNative({ action: "bridgeRemovePair", pairId });
 }
 window.confirmRemovePair = confirmRemovePair;
+
+function renderBridgeQuota(q) {
+  const metaEl = document.getElementById("brQuotaMeta");
+  const credEl = document.getElementById("brQuotaCredits");
+  const bodyEl = document.getElementById("brQuotaBody");
+  if (!q || (q.current_usage_pct == null && q.weekly_usage_pct == null)) {
+    metaEl.textContent = "通过已授权 Bridge 静默被动采集 / 按需刷新";
+    credEl.textContent = "AI 点数 -";
+    bodyEl.innerHTML = '<div class="empty" style="padding:10px 0">尚未采集额度 — 点击右上角「↻ 刷新额度」，或在 Gemini.app 中打开「设置 → 用量限额」即自动静默同步。</div>';
+    return;
+  }
+  const srcLabel = q.source === "passive" ? "静默采集" : "手动刷新";
+  const ageStr = q.captured_age_sec != null ? `${fmtDuration(q.captured_age_sec)} 前` : "";
+  metaEl.textContent = `${srcLabel} · ${q.captured_at || ""}${ageStr ? " (" + ageStr + ")" : ""}${q.updated_label ? " · Gemini 更新于 " + q.updated_label : ""}`;
+  credEl.textContent = q.ai_credits_remaining != null ? `AI 剩余点数 ${q.ai_credits_remaining}` : "AI 点数 -";
+
+  const barColor = (pct) => pct >= 85 ? "var(--rose)" : pct >= 60 ? "var(--amber)" : "var(--accent)";
+  const curPct = q.current_usage_pct != null ? Math.max(0, Math.min(100, q.current_usage_pct)) : null;
+  const wkPct = q.weekly_usage_pct != null ? Math.max(0, Math.min(100, q.weekly_usage_pct)) : null;
+
+  bodyEl.innerHTML = `
+    <div class="quota-grid">
+      <div class="quota-item">
+        <div class="quota-top">
+          <span style="font-weight:600;font-size:12.5px">当前用量</span>
+          <span class="quota-pct" style="color:${curPct != null ? barColor(curPct) : 'var(--muted)'}">${curPct != null ? `已使用 ${curPct}%` : "-"}</span>
+        </div>
+        <div class="quota-bar"><div class="quota-fill" style="width:${curPct ?? 0}%;background:${curPct != null ? barColor(curPct) : 'var(--border)'}"></div></div>
+        <div class="muted" style="font-size:11.5px">重置时间：<b>${esc(q.current_reset_text || "-")}</b></div>
+      </div>
+      <div class="quota-item">
+        <div class="quota-top">
+          <span style="font-weight:600;font-size:12.5px">每周限额</span>
+          <span class="quota-pct" style="color:${wkPct != null ? barColor(wkPct) : 'var(--muted)'}">${wkPct != null ? `已使用 ${wkPct}%` : "-"}</span>
+        </div>
+        <div class="quota-bar"><div class="quota-fill" style="width:${wkPct ?? 0}%;background:${wkPct != null ? barColor(wkPct) : 'var(--border)'}"></div></div>
+        <div class="muted" style="font-size:11.5px">重置时间：<b>${esc(q.weekly_reset_text || "-")}</b></div>
+      </div>
+    </div>`;
+}
+
+function renderBridgeSetup(st) {
+  if (!st) return;
+  const badge = document.getElementById("brSetupBadge");
+  const openBtn = document.getElementById("btnBrSetupOpenTab");
+  openBtn.classList.toggle("hidden", !st.installed);
+  if (!st.installed) {
+    badge.textContent = "未安装";
+    badge.className = "bridge-status-pill bs-muted";
+  } else if (st.doctor_ready) {
+    badge.textContent = "运行就绪 ✓";
+    badge.className = "bridge-status-pill bs-ok";
+  } else {
+    badge.textContent = `待处理: ${st.doctor_stage}`;
+    badge.className = "bridge-status-pill bs-warn";
+  }
+
+  const order = ["daemon", "daemon_accessibility", "screen", "gemini", "ok"];
+  const labels = {
+    daemon: "1. Daemon",
+    daemon_accessibility: "2. 辅助功能",
+    screen: "3. 未锁屏",
+    gemini: "4. Gemini.app",
+    ok: "5. 就绪",
+  };
+  const curIdx = st.doctor_ready ? order.length : order.indexOf(st.doctor_stage);
+  document.getElementById("brSetupStages").innerHTML = order.map((k, idx) => {
+    let cls = "bs-muted";
+    let mark = "";
+    if (!st.installed) {
+      cls = "bs-muted";
+    } else if (st.doctor_ready || (curIdx >= 0 && idx < curIdx)) {
+      cls = "bs-ok";
+      mark = " ✓";
+    } else if (idx === curIdx) {
+      cls = "bs-warn";
+      mark = " …";
+    }
+    return `<span class="bridge-status-pill ${cls}">${labels[k]}${mark}</span>`;
+  }).join("");
+
+  document.getElementById("brSetupNext").textContent = st.doctor_ready
+    ? `全部体检通过${st.tcc_python_path ? " · Python: " + st.tcc_python_path : ""}`
+    : (st.doctor_next || "请依次完成 Step 1 安装并在系统设置中勾选 Python.app 辅助功能权限。");
+
+  const hosts = st.hosts || [];
+  document.getElementById("brSetupHosts").innerHTML = hosts.map((h) => `
+    <div class="host-row">
+      <div>
+        <div style="font-weight:600;font-size:12.5px">
+          ${esc(h.name)}
+          ${h.configured
+            ? '<span class="bridge-status-pill bs-ok" style="margin-left:4px">已接入 ✓</span>'
+            : (h.detected ? '<span class="bridge-status-pill bs-muted" style="margin-left:4px">未接入</span>' : '<span class="muted" style="font-size:11px;margin-left:4px">未检测到</span>')}
+        </div>
+        <div class="mono muted" style="font-size:10.5px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(h.config_path)}">${esc(h.config_path)}</div>
+      </div>
+      <div style="display:flex;gap:5px;white-space:nowrap">
+        <button class="btn btn-sm" onclick="copyBridgeHostCmd('${esc(h.id)}')">复制</button>
+        <button class="btn btn-sm ${h.configured ? '' : 'btn-primary'}" onclick="configureBridgeHost('${esc(h.id)}')">${h.configured ? '重写' : '接入'}</button>
+      </div>
+    </div>`).join("");
+}
+
+function copyBridgeHostCmd(hostId) {
+  const h = (state.bridgeSetup && state.bridgeSetup.hosts || []).find((x) => x.id === hostId);
+  if (!h) return;
+  navigator.clipboard.writeText(h.register_command).then(() => showToast(`已复制 ${h.name} 注册命令`)).catch(() => showToast("复制失败"));
+}
+window.copyBridgeHostCmd = copyBridgeHostCmd;
+
+function configureBridgeHost(hostId) {
+  showToast(`正在为 ${hostId} 安全配置 MCP…`);
+  postNative({ action: "bridgeConfigureHost", hostId });
+}
+window.configureBridgeHost = configureBridgeHost;
 
 function renderBridgeTaskDetail(detail) {
   window.__lastBridgeReplyText = detail.message || "";
@@ -2711,6 +2949,33 @@ document.getElementById("btnBridgeBannerRestart").addEventListener("click", () =
 document.getElementById("btnBrDoctor").addEventListener("click", () => {
   showToast("正在运行 gemini-task-bridge doctor…");
   postNative({ action: "bridgeRunDoctor" });
+});
+document.getElementById("btnBrRefreshQuota").addEventListener("click", () => {
+  showToast("正在安全刷新 Gemini.app 用量限额…");
+  postNative({ action: "bridgeRefreshQuota", force: true });
+});
+document.getElementById("btnBrSetupRefresh").addEventListener("click", () => {
+  postNative({ action: "getBridgeSetupStatus" });
+  showToast("正在重新检测 Bridge 状态…");
+});
+document.getElementById("btnBrSetupOpenTab").addEventListener("click", () => switchTab("bridge"));
+document.getElementById("btnBrSetupInstall").addEventListener("click", () => {
+  const repoUrl = (document.getElementById("brSetupRepo").value || "").trim();
+  const slog = document.getElementById("brSetupLog");
+  slog.textContent = "正在执行安装 / 升级脚本，请稍候…";
+  slog.classList.remove("hidden");
+  showToast("开始安装 / 升级 gemini-task-bridge…");
+  postNative({ action: "bridgeInstallOrUpgrade", repoUrl });
+});
+document.getElementById("btnBrSetupCopyInstall").addEventListener("click", () => {
+  const repoUrl = (document.getElementById("brSetupRepo").value || "https://github.com/xsj0413abc-ui/gemini-task-bridge.git").trim();
+  const cmd = `git clone --depth 1 "${repoUrl}" "$HOME/.local/share/gemini-task-bridge-src" && bash "$HOME/.local/share/gemini-task-bridge-src/skills/gemini-task-bridge/scripts/install.sh" --install-service --add-to-path`;
+  navigator.clipboard.writeText(cmd).then(() => showToast("已复制安装命令")).catch(() => showToast("复制失败"));
+});
+document.getElementById("btnBrSetupOpenAx").addEventListener("click", () => {
+  const appPath = (state.bridgeSetup && (state.bridgeSetup.tcc_app_path || state.bridgeSetup.tcc_python_path)) || "";
+  postNative({ action: "bridgeOpenAccessibility", appPath });
+  showToast("已打开系统辅助功能设置" + (appPath ? "并定位 Python.app" : ""));
 });
 document.getElementById("btnBrOpenRoot").addEventListener("click", () => postNative({ action: "bridgeOpenFolder" }));
 document.getElementById("brModeSelect").addEventListener("change", (ev) => {

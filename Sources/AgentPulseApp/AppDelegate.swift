@@ -618,8 +618,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: pathToReveal)
             }
 
+        case "bridgeRefreshQuota":
+            let force = (body["force"] as? Bool) ?? false
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.refreshUsageQuota(force: force)
+                self.pushBridgeActionResult(res)
+                self.pushLiveUpdate()
+            }
+
+        case "getBridgeSetupStatus":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.pushBridgeSetupStatus()
+            }
+
+        case "bridgeInstallOrUpgrade":
+            let repoUrl = (body["repoUrl"] as? String) ?? ""
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.installOrUpgrade(repoUrl: repoUrl)
+                self.pushBridgeActionResult(res)
+                self.pushBridgeSetupStatus()
+                self.pushLiveUpdate()
+            }
+
+        case "bridgeOpenAccessibility":
+            let targetApp = (body["appPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+            if let p = targetApp, !p.isEmpty, FileManager.default.fileExists(atPath: p) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
+            }
+
+        case "bridgeConfigureHost":
+            if let hostId = body["hostId"] as? String, !hostId.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.store.bridgeStore.configureHost(hostId: hostId)
+                    self.pushBridgeActionResult(res)
+                    self.pushBridgeSetupStatus()
+                }
+            }
+
         default:
             break
+        }
+    }
+
+    private func pushBridgeSetupStatus() {
+        let st = store.bridgeStore.setupStatus()
+        guard let data = try? encoder.encode(st),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveBridgeSetupStatus && window.__pulseReceiveBridgeSetupStatus(\(jsStr));")
         }
     }
 

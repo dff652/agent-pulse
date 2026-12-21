@@ -1199,6 +1199,10 @@ do {
     {"requestId": "req-1234567890abcd", "kind": "list_chats", "status": "ok", "result": {"conversations": [{"title": "Alpha Review Chat"}], "currentTitle": "Alpha Review Chat"}}
     """
     try ctrlJSON.write(to: bRoot.appendingPathComponent("control/done/req-1234567890abcd.json"), atomically: true, encoding: .utf8)
+    let quotaJSON = """
+    {"schemaVersion": 1, "capturedAt": "\(nowIso)", "source": "passive", "currentUsagePct": 12, "currentResetText": "18:55", "weeklyUsagePct": 1, "weeklyResetText": "12月27日 03:55", "aiCreditsRemaining": 0, "updatedLabel": "刚刚"}
+    """
+    try quotaJSON.write(to: bRoot.appendingPathComponent(".usage_quota.json"), atomically: true, encoding: .utf8)
     try "2026-12-21 line1\n2026-12-21 line2\n".write(to: bRoot.appendingPathComponent("logs/bridge.log"), atomically: true, encoding: .utf8)
 
     // Mock Gemini.app diagnostic*.log
@@ -1248,6 +1252,25 @@ do {
            "Diagnostic parser extracted quota, smart model selection, and RPC latency")
     expect(bStore.activeAlerts(from: bSnap).contains { $0.kind == "bridge_over_quota" },
            "Over-quota diagnostic state generates bridge_over_quota alert")
+
+    // Usage quota snapshot + GitHub URL validation + Antigravity host backup/merge config
+    expect(bSnap.usageQuota?.currentUsagePct == 12 && bSnap.usageQuota?.weeklyUsagePct == 1 && bSnap.usageQuota?.aiCreditsRemaining == 0,
+           "Bridge snapshot parses .usage_quota.json cleanly")
+    expect(BridgeStore.isSafeGitHubRepoURL("https://github.com/xsj0413abc-ui/gemini-task-bridge.git"), "Valid GitHub URL accepted")
+    expect(!BridgeStore.isSafeGitHubRepoURL("https://evil.com/x;rm -rf /"), "Unsafe repo URL rejected")
+    let fakeBin = tmp.appendingPathComponent("fake-bridge")
+    try "#!/bin/sh\necho ok\n".write(to: fakeBin, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin.path)
+    let bStoreWithCli = BridgeStore(paths: BridgePaths(rootURL: bRoot, cliURL: fakeBin, geminiDiagnosticLogsDir: diagDir))
+    let agyDir = tmp.appendingPathComponent(".gemini/config")
+    try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+    try #"{"mcpServers":{"existing":{"command":"/usr/bin/true"}}}"#.write(to: agyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+    let cfgRes = bStoreWithCli.configureHost(hostId: "antigravity", home: tmp)
+    expect(cfgRes.ok, "configureHost(antigravity) succeeds with backup: \(cfgRes.message)")
+    let mergedRaw = try String(contentsOf: agyDir.appendingPathComponent("mcp_config.json"), encoding: .utf8)
+    expect(mergedRaw.contains("\"existing\"") && mergedRaw.contains("\"gemini-task-bridge\""), "Existing MCP servers preserved alongside gemini-task-bridge")
+    let agyFiles = (try? FileManager.default.contentsOfDirectory(atPath: agyDir.path)) ?? []
+    expect(agyFiles.contains { $0.hasPrefix("mcp_config.json.bak.") }, "Backup file created before writing mcp_config.json")
 
     // Task detail + traversal guard
     let detail = bStore.taskDetail(taskId: "t-done", now: now)

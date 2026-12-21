@@ -328,6 +328,72 @@ public struct BridgeDiagnosticTelemetry: Codable, Equatable {
     }
 }
 
+public struct BridgeUsageQuota: Codable, Equatable {
+    public var capturedAt: String? = nil
+    public var capturedAgeSec: Int? = nil
+    public var source: String? = nil
+    public var currentUsagePct: Int? = nil
+    public var currentResetText: String? = nil
+    public var weeklyUsagePct: Int? = nil
+    public var weeklyResetText: String? = nil
+    public var aiCreditsRemaining: Int? = nil
+    public var updatedLabel: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case source
+        case capturedAt = "captured_at"
+        case capturedAgeSec = "captured_age_sec"
+        case currentUsagePct = "current_usage_pct"
+        case currentResetText = "current_reset_text"
+        case weeklyUsagePct = "weekly_usage_pct"
+        case weeklyResetText = "weekly_reset_text"
+        case aiCreditsRemaining = "ai_credits_remaining"
+        case updatedLabel = "updated_label"
+    }
+}
+
+public struct BridgeSetupHost: Codable, Equatable {
+    public var id: String
+    public var name: String
+    public var detected: Bool
+    public var configured: Bool
+    public var configPath: String
+    public var registerCommand: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, detected, configured
+        case configPath = "config_path"
+        case registerCommand = "register_command"
+    }
+}
+
+public struct BridgeSetupStatus: Codable, Equatable {
+    public var installed: Bool
+    public var cliPath: String?
+    public var rootPath: String
+    public var sourceDir: String
+    public var defaultRepoUrl: String
+    public var doctorReady: Bool
+    public var doctorStage: String
+    public var doctorNext: String?
+    public var tccPythonPath: String?
+    public var tccAppPath: String?
+    public var hosts: [BridgeSetupHost]
+
+    enum CodingKeys: String, CodingKey {
+        case installed, hosts
+        case cliPath = "cli_path"
+        case rootPath = "root_path"
+        case sourceDir = "source_dir"
+        case defaultRepoUrl = "default_repo_url"
+        case doctorReady = "doctor_ready"
+        case doctorStage = "doctor_stage"
+        case doctorNext = "doctor_next"
+        case tccPythonPath = "tcc_python_path"
+        case tccAppPath = "tcc_app_path"
+    }
+}
+
 public struct BridgeSnapshot: Codable, Equatable {
     public var installed: Bool
     public var rootPath: String
@@ -343,6 +409,7 @@ public struct BridgeSnapshot: Codable, Equatable {
     public var statusCounts: [String: Int]
     public var throughput: BridgeThroughputSummary
     public var diagnostics: BridgeDiagnosticTelemetry
+    public var usageQuota: BridgeUsageQuota?
     public var pairs: [BridgePairItem]
     public var scopeQuotas: [BridgeScopeQuota]
     public var activeTasks: [BridgeTaskItem]
@@ -361,6 +428,7 @@ public struct BridgeSnapshot: Codable, Equatable {
         case queuedCount = "queued_count"
         case needsAttentionCount = "needs_attention_count"
         case statusCounts = "status_counts"
+        case usageQuota = "usage_quota"
         case scopeQuotas = "scope_quotas"
         case activeTasks = "active_tasks"
         case recentTasks = "recent_tasks"
@@ -461,6 +529,7 @@ public final class BridgeStore {
                 statusCounts: [:],
                 throughput: BridgeThroughputSummary(),
                 diagnostics: BridgeDiagnosticTelemetry(),
+                usageQuota: nil,
                 pairs: [],
                 scopeQuotas: [],
                 activeTasks: [],
@@ -663,6 +732,7 @@ public final class BridgeStore {
         let recentLogs = readTailLines(url: paths.rootURL.appendingPathComponent("logs/bridge.log"), maxBytes: 32_768, maxLines: 80)
         let throughput = computeThroughput(dispatches: dispatches, tasks: tasks, now: now)
         let diagnostics = readDiagnosticTelemetry()
+        let usageQuota = readUsageQuota(now: now)
 
         return BridgeSnapshot(
             installed: true,
@@ -679,6 +749,7 @@ public final class BridgeStore {
             statusCounts: statusCounts,
             throughput: throughput,
             diagnostics: diagnostics,
+            usageQuota: usageQuota,
             pairs: pairItems,
             scopeQuotas: scopeQuotas,
             activeTasks: activeTasks,
@@ -999,6 +1070,311 @@ public final class BridgeStore {
             message: res.exitCode == 0 ? "已移除配对 \(pairId)" : "移除配对失败：\(res.stderr.isEmpty ? res.stdout : res.stderr)",
             output: res.stdout.isEmpty ? res.stderr : res.stdout
         )
+    }
+
+    public func refreshUsageQuota(force: Bool = false) -> BridgeActionResult {
+        var cliArgs = ["quota", "--refresh", "--wait", "20", "--json"]
+        if force { cliArgs.append("--force") }
+        let res = runCLI(cliArgs, timeoutSec: 25.0)
+        let raw = res.stdout.isEmpty ? res.stderr : res.stdout
+        if res.exitCode == 0 {
+            return BridgeActionResult(ok: true, action: "refreshUsageQuota", message: "已刷新 Gemini.app 用量限额", output: nil)
+        }
+        if raw.contains("gemini_in_use") {
+            return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "Gemini.app 正在前台使用中，已跳过刷新以免打断操作", output: raw)
+        }
+        if raw.contains("invalid choice: 'quota'") {
+            return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "本机 gemini-task-bridge 版本较旧，请先在设置页点击「升级 Bridge」", output: raw)
+        }
+        return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "刷新额度失败（可手动打开 Gemini 设置 → 用量限额 自动静默采集）", output: raw)
+    }
+
+    // MARK: - Transparent 3-Step Guided Setup & Host Registration
+
+    public func setupStatus(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> BridgeSetupStatus {
+        let fm = FileManager.default
+        let resolvedCLI: URL? = {
+            if let c = paths.cliURL, fm.isExecutableFile(atPath: c.path) { return c }
+            let primary = home.appendingPathComponent(".local/bin/gemini-task-bridge")
+            if fm.isExecutableFile(atPath: primary.path) { return primary }
+            let legacy = home.appendingPathComponent(".local/bin/t3-gemini-bridge")
+            if fm.isExecutableFile(atPath: legacy.path) { return legacy }
+            return nil
+        }()
+        let cliPathStr = resolvedCLI?.path ?? home.appendingPathComponent(".local/bin/gemini-task-bridge").path
+        let srcDir = home.appendingPathComponent(".local/share/gemini-task-bridge-src").path
+        let defaultRepo = "https://github.com/xsj0413abc-ui/gemini-task-bridge.git"
+
+        var doctorReady = false
+        var doctorStage = resolvedCLI == nil ? "not_installed" : "daemon"
+        var doctorNext: String? = resolvedCLI == nil ? "点击 Step 1 安装 gemini-task-bridge CLI 与后台服务" : nil
+        var tccPy: String? = nil
+        var tccApp: String? = nil
+
+        if let cli = resolvedCLI {
+            let res = Self.runExecutable(cli.path, args: ["--root", paths.rootURL.path, "doctor", "--json"], timeoutSec: 10.0)
+            let raw = res.stdout.isEmpty ? res.stderr : res.stdout
+            if let data = raw.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                doctorReady = (obj["ready"] as? Bool) ?? false
+                doctorStage = (obj["stage"] as? String) ?? (doctorReady ? "ok" : "daemon")
+                doctorNext = obj["next"] as? String
+                if let agent = obj["agent"] as? [String: Any],
+                   let py = agent["pythonExecutable"] as? String, !py.isEmpty {
+                    tccPy = py
+                    tccApp = Self.enclosingAppBundlePath(for: py) ?? py
+                } else if let py = obj["tccPythonExecutable"] as? String, !py.isEmpty {
+                    tccPy = py
+                    tccApp = Self.enclosingAppBundlePath(for: py) ?? py
+                }
+            }
+        }
+
+        // Detect hosts (read-only)
+        let claudeConfig = home.appendingPathComponent(".claude.json")
+        let claudeDetected = fm.fileExists(atPath: home.appendingPathComponent(".claude").path) || Self.findInPath("claude") != nil
+        let claudeConfigured = (try? String(contentsOf: claudeConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+
+        let codexConfig = home.appendingPathComponent(".codex/config.toml")
+        let codexDetected = fm.fileExists(atPath: home.appendingPathComponent(".codex").path) || Self.findInPath("codex") != nil
+        let codexConfigured = (try? String(contentsOf: codexConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+
+        let agyConfig = home.appendingPathComponent(".gemini/config/mcp_config.json")
+        let agyDetected = fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path) || fm.fileExists(atPath: "/Applications/Antigravity.app")
+        let agyConfigured = (try? String(contentsOf: agyConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+
+        let hosts: [BridgeSetupHost] = [
+            BridgeSetupHost(
+                id: "antigravity",
+                name: "Antigravity",
+                detected: agyDetected,
+                configured: agyConfigured,
+                configPath: agyConfig.path,
+                registerCommand: "# 在 ~/.gemini/config/mcp_config.json 的 mcpServers 中合并 gemini-task-bridge 条目"
+            ),
+            BridgeSetupHost(
+                id: "claude-code",
+                name: "Claude Code",
+                detected: claudeDetected,
+                configured: claudeConfigured,
+                configPath: claudeConfig.path,
+                registerCommand: #"env -u CLAUDE_CONFIG_DIR claude mcp add --transport stdio --scope user gemini-task-bridge -- "\#(cliPathStr)" mcp --scope claude-code"#
+            ),
+            BridgeSetupHost(
+                id: "codex",
+                name: "Codex",
+                detected: codexDetected,
+                configured: codexConfigured,
+                configPath: codexConfig.path,
+                registerCommand: #"codex mcp add gemini-task-bridge -- "\#(cliPathStr)" mcp --scope codex"#
+            ),
+        ]
+
+        return BridgeSetupStatus(
+            installed: resolvedCLI != nil && paths.isInstalled,
+            cliPath: resolvedCLI?.path,
+            rootPath: paths.rootURL.path,
+            sourceDir: srcDir,
+            defaultRepoUrl: defaultRepo,
+            doctorReady: doctorReady,
+            doctorStage: doctorStage,
+            doctorNext: doctorNext,
+            tccPythonPath: tccPy,
+            tccAppPath: tccApp,
+            hosts: hosts
+        )
+    }
+
+    public func installOrUpgrade(
+        repoUrl rawUrl: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> BridgeActionResult {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repoUrl = trimmed.isEmpty ? "https://github.com/xsj0413abc-ui/gemini-task-bridge.git" : trimmed
+        guard Self.isSafeGitHubRepoURL(repoUrl) else {
+            return BridgeActionResult(ok: false, action: "bridgeInstall", message: "仅允许标准的 https://github.com/<owner>/<repo> 地址", output: nil)
+        }
+
+        let srcURL = home.appendingPathComponent(".local/share/gemini-task-bridge-src")
+        let fm = FileManager.default
+        var logLines: [String] = []
+
+        if fm.fileExists(atPath: srcURL.appendingPathComponent(".git").path) {
+            logLines.append("$ git -C \(srcURL.path) pull --ff-only")
+            let pullRes = Self.runExecutable("/usr/bin/git", args: ["-C", srcURL.path, "pull", "--ff-only"], timeoutSec: 60.0)
+            if !pullRes.stdout.isEmpty { logLines.append(pullRes.stdout) }
+            if !pullRes.stderr.isEmpty { logLines.append(pullRes.stderr) }
+            if pullRes.exitCode != 0 {
+                return BridgeActionResult(ok: false, action: "bridgeInstall", message: "拉取更新失败（exit \(pullRes.exitCode)）", output: logLines.joined(separator: "\n"))
+            }
+        } else {
+            try? fm.createDirectory(at: srcURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            logLines.append("$ git clone --depth 1 \(repoUrl) \(srcURL.path)")
+            let cloneRes = Self.runExecutable("/usr/bin/git", args: ["clone", "--depth", "1", repoUrl, srcURL.path], timeoutSec: 90.0)
+            if !cloneRes.stdout.isEmpty { logLines.append(cloneRes.stdout) }
+            if !cloneRes.stderr.isEmpty { logLines.append(cloneRes.stderr) }
+            if cloneRes.exitCode != 0 {
+                return BridgeActionResult(ok: false, action: "bridgeInstall", message: "克隆仓库失败（exit \(cloneRes.exitCode)）", output: logLines.joined(separator: "\n"))
+            }
+        }
+
+        let installer = srcURL.appendingPathComponent("skills/gemini-task-bridge/scripts/install.sh")
+        guard fm.fileExists(atPath: installer.path) else {
+            return BridgeActionResult(ok: false, action: "bridgeInstall", message: "仓库中未找到 install.sh", output: logLines.joined(separator: "\n"))
+        }
+
+        logLines.append("$ bash \(installer.path) --install-service --add-to-path --no-open")
+        let instRes = Self.runExecutable("/bin/bash", args: [installer.path, "--install-service", "--add-to-path", "--no-open"], timeoutSec: 60.0)
+        if !instRes.stdout.isEmpty { logLines.append(instRes.stdout) }
+        if !instRes.stderr.isEmpty { logLines.append(instRes.stderr) }
+        let ok = instRes.exitCode == 0
+        return BridgeActionResult(
+            ok: ok,
+            action: "bridgeInstall",
+            message: ok ? "gemini-task-bridge 安装 / 升级完成，请继续 Step 2 检查权限" : "安装脚本返回失败（exit \(instRes.exitCode)）",
+            output: logLines.joined(separator: "\n")
+        )
+    }
+
+    public func configureHost(
+        hostId: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> BridgeActionResult {
+        let fm = FileManager.default
+        let cliPath = paths.cliURL?.path ?? home.appendingPathComponent(".local/bin/gemini-task-bridge").path
+        guard fm.isExecutableFile(atPath: cliPath) else {
+            return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "请先完成 Step 1 安装 gemini-task-bridge", output: nil)
+        }
+
+        let stampFmt = DateFormatter()
+        stampFmt.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = stampFmt.string(from: Date())
+
+        switch hostId {
+        case "antigravity":
+            let cfgURL = home.appendingPathComponent(".gemini/config/mcp_config.json")
+            try? fm.createDirectory(at: cfgURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var backupNote = ""
+            var rootObj: [String: Any] = [:]
+            if fm.fileExists(atPath: cfgURL.path) {
+                let bakURL = URL(fileURLWithPath: cfgURL.path + ".bak.\(stamp)")
+                try? fm.copyItem(at: cfgURL, to: bakURL)
+                backupNote = "（原配置已备份至 \(bakURL.lastPathComponent)）"
+                if let data = try? Data(contentsOf: cfgURL), !data.isEmpty {
+                    guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "现有 mcp_config.json 格式异常，已放弃写入以保护原配置", output: nil)
+                    }
+                    rootObj = parsed
+                }
+            }
+            var servers = (rootObj["mcpServers"] as? [String: Any]) ?? [:]
+            servers["gemini-task-bridge"] = [
+                "command": cliPath,
+                "args": ["mcp", "--scope", "antigravity"],
+            ]
+            rootObj["mcpServers"] = servers
+            guard let outData = try? JSONSerialization.data(withJSONObject: rootObj, options: [.prettyPrinted, .sortedKeys]) else {
+                return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "序列化 mcp_config.json 失败", output: nil)
+            }
+            do {
+                try outData.write(to: cfgURL, options: .atomic)
+                return BridgeActionResult(ok: true, action: "bridgeConfigureHost", message: "已写入 Antigravity MCP 配置\(backupNote)，新开会话生效", output: cfgURL.path)
+            } catch {
+                return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "写入失败：\(error.localizedDescription)", output: nil)
+            }
+
+        case "claude-code":
+            guard let claudeBin = Self.findInPath("claude") else {
+                return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "未在 PATH 中找到 claude 命令，请复制命令手动执行", output: nil)
+            }
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "CLAUDE_CONFIG_DIR")
+            let res = Self.runExecutable(claudeBin, args: ["mcp", "add", "--transport", "stdio", "--scope", "user", "gemini-task-bridge", "--", cliPath, "mcp", "--scope", "claude-code"], env: env, timeoutSec: 20.0)
+            let out = [res.stdout, res.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            return BridgeActionResult(
+                ok: res.exitCode == 0,
+                action: "bridgeConfigureHost",
+                message: res.exitCode == 0 ? "已注册到 Claude Code（user scope）" : "Claude Code 注册失败（exit \(res.exitCode)）",
+                output: out
+            )
+
+        case "codex":
+            guard let codexBin = Self.findInPath("codex") else {
+                return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "未在 PATH 中找到 codex 命令，请复制命令手动执行", output: nil)
+            }
+            let res = Self.runExecutable(codexBin, args: ["mcp", "add", "gemini-task-bridge", "--", cliPath, "mcp", "--scope", "codex"], timeoutSec: 20.0)
+            let out = [res.stdout, res.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            return BridgeActionResult(
+                ok: res.exitCode == 0,
+                action: "bridgeConfigureHost",
+                message: res.exitCode == 0 ? "已注册到 Codex" : "Codex 注册失败（exit \(res.exitCode)）",
+                output: out
+            )
+
+        default:
+            return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "不支持的宿主：\(hostId)", output: nil)
+        }
+    }
+
+    public static func isSafeGitHubRepoURL(_ url: String) -> Bool {
+        let pattern = #"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$"#
+        return url.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func enclosingAppBundlePath(for execPath: String) -> String? {
+        var cur = URL(fileURLWithPath: execPath)
+        for _ in 0..<6 {
+            if cur.pathExtension == "app" {
+                return cur.path
+            }
+            let parent = cur.deletingLastPathComponent()
+            if parent.path == cur.path { break }
+            cur = parent
+        }
+        return nil
+    }
+
+    private static func findInPath(_ tool: String) -> String? {
+        let fm = FileManager.default
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin", fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path, "/usr/bin"]
+        let envPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        for dir in envPaths + extra {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent(tool).path
+            if fm.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        return nil
+    }
+
+    private static func runExecutable(
+        _ path: String,
+        args: [String],
+        env: [String: String]? = nil,
+        timeoutSec: TimeInterval = 30.0
+    ) -> (exitCode: Int32, stdout: String, stderr: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        if let env = env { proc.environment = env }
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+        } catch {
+            return (1, "", error.localizedDescription)
+        }
+        let deadline = Date().addingTimeInterval(timeoutSec)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return (124, "", "执行超时（>\(Int(timeoutSec))s）")
+        }
+        let outStr = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (proc.terminationStatus, outStr.trimmingCharacters(in: .whitespacesAndNewlines), errStr.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Safely updates hot-reloaded daemon knobs in bridge_config.json under `.config.lock` (`flock(LOCK_EX)`)
@@ -1418,6 +1794,26 @@ public final class BridgeStore {
     }
 
     // MARK: - Private Readers
+
+    private func readUsageQuota(now: Date) -> BridgeUsageQuota? {
+        let url = paths.rootURL.appendingPathComponent(".usage_quota.json")
+        guard let obj = readJSONObject(url: url, maxBytes: 65_536) else { return nil }
+        let capturedRaw = obj["capturedAt"] as? String
+        let capturedDate = capturedRaw.flatMap { Self.parseISO($0) }
+        let ageSec = capturedDate.map { max(0, Int(now.timeIntervalSince($0))) }
+        let localFmt = Self.makeLocalDateTimeFormatter()
+        return BridgeUsageQuota(
+            capturedAt: capturedDate.map { localFmt.string(from: $0) } ?? capturedRaw,
+            capturedAgeSec: ageSec,
+            source: obj["source"] as? String,
+            currentUsagePct: (obj["currentUsagePct"] as? NSNumber)?.intValue,
+            currentResetText: obj["currentResetText"] as? String,
+            weeklyUsagePct: (obj["weeklyUsagePct"] as? NSNumber)?.intValue,
+            weeklyResetText: obj["weeklyResetText"] as? String,
+            aiCreditsRemaining: (obj["aiCreditsRemaining"] as? NSNumber)?.intValue,
+            updatedLabel: obj["updatedLabel"] as? String
+        )
+    }
 
     private func readDaemonHealth(now: Date) -> BridgeDaemonHealth? {
         let url = paths.rootURL.appendingPathComponent(".daemon_health.json")
