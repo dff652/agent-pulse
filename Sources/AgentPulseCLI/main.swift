@@ -11,6 +11,9 @@ func printUsage() {
       agent-pulse live [--source all]           Watch live TPM / out tok/s / RPM (2s refresh)
       agent-pulse drilldown <conversation_id>   Show per-turn context & cache curve for one session
       agent-pulse bridge [--json]               Show Gemini Task Bridge daemon, slots, pairs & active tasks
+      agent-pulse verify [options]              Run Dubias model fingerprint verification (API / local CLI)
+      agent-pulse verify history [--json]       Show verification stats summary & history timeline
+      agent-pulse verify env [--json]           Check lmfpd / Node / Bun & local agent CLI availability
       agent-pulse export-csv <path> [options]   Export session metrics to UTF-8 CSV
       agent-pulse open                          Launch AgentPulse.app desktop menu bar app
 
@@ -93,6 +96,158 @@ if args.first == "bridge" {
         }
     }
     exit(0)
+}
+
+if args.first == "verify" {
+    let vArgs = Array(args.dropFirst())
+    let wantJSON = vArgs.contains("--json")
+    let vStore = VerifyStore()
+    let runner = ModelVerifyRunner(store: vStore)
+    let vEnc = JSONEncoder()
+    vEnc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+
+    if vArgs.first == "env" {
+        let env = runner.detectEnvironment()
+        if wantJSON {
+            if let data = try? vEnc.encode(env), let s = String(data: data, encoding: .utf8) { print(s) }
+        } else {
+            print("=== AgentPulse 模型验真运行环境 ===")
+            print("  Dubias 引擎: \(env.runnerMode) (\(env.fpdBinary ?? (env.bunAvailable ? "bunx" : (env.npxAvailable ? "npx" : "未找到")))) | Node: \(env.nodeVersion ?? "-")")
+            print("  本机 Agent : codex=\(env.codexPath != nil ? "OK" : "-") | pi=\(env.piPath != nil ? "OK" : "-") | claude=\(env.claudePath != nil ? "OK" : "-") | agy=\(env.agyPath != nil ? "OK" : "-")")
+            if env.fpdBinary == nil {
+                print("  推荐全局安装: \(env.installHint)")
+            }
+        }
+        exit(env.ready ? 0 : 2)
+    }
+
+    if vArgs.first == "history" {
+        var tFilter = "all"
+        var vFilter = "all"
+        var limit = 20
+        var vi = 1
+        while vi < vArgs.count {
+            switch vArgs[vi] {
+            case "--target", "-t":
+                if vi + 1 < vArgs.count { vi += 1; tFilter = vArgs[vi] }
+            case "--verdict":
+                if vi + 1 < vArgs.count { vi += 1; vFilter = vArgs[vi] }
+            case "--limit", "-n":
+                if vi + 1 < vArgs.count { vi += 1; limit = max(1, Int(vArgs[vi]) ?? 20) }
+            default: break
+            }
+            vi += 1
+        }
+        let overview = vStore.buildOverview(env: runner.detectEnvironment(), targetFilter: tFilter, verdictFilter: vFilter)
+        if wantJSON {
+            if let data = try? vEnc.encode(overview), let s = String(data: data, encoding: .utf8) { print(s) }
+        } else {
+            let st = overview.stats
+            print("=== AgentPulse 模型验真统计面板 ===")
+            print(String(
+                format: "累计检测: %d 次 (%d 目标) | 一致率: %.1f%% | 一致 %d · 弱置信 %d · 疑似偏移 %d · 未入库 %d · 失败 %d",
+                st.totalRuns, st.uniqueTargets, st.matchRatePct,
+                st.matchedCount, st.uncertainCount, st.mismatchCount, st.outOfBankCount, st.errorCount
+            ))
+            if let lm = st.lastMismatchAt {
+                print("最近偏移: \(lm) — \(st.lastMismatchDetail ?? "")")
+            }
+            print("\n[验真时间轴 (最近 \(min(limit, overview.timeline.count)) 条)]")
+            for r in overview.timeline.prefix(limit) {
+                let prob = r.topProbability.map { String(format: "%.0f%%", $0 * 100.0) } ?? "-"
+                let pred = r.topPredictionName ?? r.topPrediction ?? "-"
+                print("  [\(r.verdict.displayName)] \(r.timestampText) | \(r.targetLabel) | 标称 \(r.claimedModel) → \(pred) (\(prob)) | \(r.durationSec)s")
+            }
+        }
+        exit(0)
+    }
+
+    // Run live verification
+    var kind: VerifyTargetKind = .api
+    var baseUrl: String? = ProcessInfo.processInfo.environment["BASE_URL"]
+    var apiKey: String? = ProcessInfo.processInfo.environment["API_KEY"]
+    var apiFormat = "responses"
+    var claimedModel = ""
+    var effort: String? = nil
+    var enableTok = false
+    var enableImg = false
+    var count = 3
+    var vi = 0
+    while vi < vArgs.count {
+        switch vArgs[vi] {
+        case "--agent":
+            if vi + 1 < vArgs.count {
+                vi += 1
+                kind = VerifyTargetKind(rawValue: vArgs[vi].lowercased()) ?? .api
+            }
+        case "-b", "--base-url", "--baseurl":
+            if vi + 1 < vArgs.count { vi += 1; baseUrl = vArgs[vi]; kind = .api }
+        case "-k", "--api-key", "--apikey":
+            if vi + 1 < vArgs.count { vi += 1; apiKey = vArgs[vi] }
+        case "-a", "--api":
+            if vi + 1 < vArgs.count { vi += 1; apiFormat = vArgs[vi] }
+        case "-m", "--model":
+            if vi + 1 < vArgs.count { vi += 1; claimedModel = vArgs[vi] }
+        case "-e", "--effort":
+            if vi + 1 < vArgs.count { vi += 1; effort = vArgs[vi] }
+        case "--tokenizer":
+            enableTok = true
+        case "--image":
+            enableImg = true
+        case "--count":
+            if vi + 1 < vArgs.count { vi += 1; count = max(1, min(3, Int(vArgs[vi]) ?? 3)) }
+        default: break
+        }
+        vi += 1
+    }
+
+    if claimedModel.isEmpty {
+        fputs("""
+        Usage:
+          agent-pulse verify --agent <codex|pi|claude|agy> -m <model> [-e <effort>] [--count 3] [--json]
+          agent-pulse verify -b <base_url> [-k <api_key>|$API_KEY] -m <model> [-a responses|chatcompletion|message|gemini] [--tokenizer] [--image] [--json]
+          agent-pulse verify history [--target <id>] [--verdict <matched|mismatch|uncertain|out_of_bank|error>] [--limit 20] [--json]
+          agent-pulse verify env [--json]
+        \n
+        """, stderr)
+        exit(2)
+    }
+
+    let req = VerifyRequest(
+        targetKind: kind,
+        baseUrl: baseUrl,
+        apiFormat: apiFormat,
+        apiKey: apiKey,
+        claimedModel: claimedModel,
+        effort: effort,
+        enableTokenizer: enableTok,
+        enableImageMode: enableImg,
+        sampleCount: count
+    )
+    let record = runner.run(request: req) { ev in
+        if !wantJSON {
+            fputs("[\(ev.stage)] \(ev.message)\n", stderr)
+        }
+    }
+    if wantJSON {
+        if let data = try? vEnc.encode(record), let s = String(data: data, encoding: .utf8) { print(s) }
+    } else {
+        print("\n=== 模型指纹验真结果 [\(record.verdict.displayName)] ===")
+        print("目标    : \(record.targetLabel) | 标称模型: \(record.claimedModel) (归一: \(record.normalizedClaimedModel))")
+        print("结论    : \(record.verdictReason)")
+        if !record.candidates.isEmpty {
+            print("Top 候选:")
+            for (idx, c) in record.candidates.enumerated() {
+                let p = c.probability.map { String(format: "%.1f%%", $0 * 100.0) } ?? "-"
+                print(String(format: "  #%d %-24@ %-10@ 置信 %@  score=%.3f", idx + 1, c.displayName, c.familyName, p, c.score))
+            }
+        }
+        if let tok = record.tokenizer {
+            print("分词探针: [\(tok.status)] \(tok.topTokenizer ?? "-") \(tok.summary ?? "")")
+        }
+        print("耗时    : \(record.durationSec)s | 已保存至验真历史 (\(record.id.prefix(8)))")
+    }
+    exit(record.verdict == .error ? 1 : 0)
 }
 
 var range: TimeRange = .today

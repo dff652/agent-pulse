@@ -713,6 +713,50 @@ tbody tr:hover { background: var(--surface-soft); }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .skill-md-preview pre code { background: transparent; border: none; padding: 0; }
+/* Built-in Changelog Release Cards */
+.cl-list { display: flex; flex-direction: column; gap: 10px; }
+.cl-release {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-soft); overflow: hidden;
+}
+.cl-release summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; font-weight: 600; font-size: 13px;
+}
+.cl-release summary::-webkit-details-marker { display: none; }
+.cl-release summary:hover { background: var(--surface); }
+.cl-release[open] summary { border-bottom: 1px solid var(--border); background: var(--surface); }
+.cl-sum-left { display: flex; align-items: center; gap: 8px; }
+.cl-ver-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.cl-ver-tag.current { background: var(--green-soft); color: var(--green); }
+.cl-date { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+.cl-chev { font-size: 11px; color: var(--muted); transition: transform .15s; }
+.cl-release[open] .cl-chev { transform: rotate(90deg); }
+.cl-body {
+  padding: 12px 16px; background: var(--surface);
+  font-size: 12.5px; line-height: 1.65; user-select: text;
+}
+.cl-body h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 6px; }
+.cl-body h3:first-child { margin-top: 0; }
+.cl-body ul { margin: 4px 0 8px 18px; padding: 0; }
+.cl-body li { margin-bottom: 4px; }
+.cl-body code {
+  background: var(--surface-soft); border: 1px solid var(--border);
+  border-radius: 4px; padding: 1px 4px; font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.whats-new-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.whats-new-pill:hover { filter: brightness(0.96); }
 .skill-editor-ta {
   width: 100%; min-height: 70vh; border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); padding: 14px 16px;
@@ -725,6 +769,109 @@ tbody tr:hover { background: var(--surface-soft); }
 }
 .update-box.up-to-date { background: var(--green-soft); border-color: rgba(16, 185, 129, 0.30); }
 .price-input { width: 88px; }
+
+/* Model Fingerprint Verification (Dubias A+) */
+.vfy-env-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface);
+  margin-bottom: 12px; font-size: 12px;
+}
+.vfy-env-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vfy-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; background: var(--surface-soft); color: var(--muted);
+  border: 1px solid var(--border);
+}
+.vfy-pill.ok { background: var(--green-soft); color: var(--green); border-color: rgba(16,185,129,0.28); }
+.vfy-pill.warn { background: var(--amber-soft); color: var(--amber); border-color: rgba(245,158,11,0.3); }
+.vfy-pill.err { background: var(--rose-soft); color: var(--rose); border-color: rgba(244,63,94,0.3); }
+
+.vfy-kpi-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+}
+@media (max-width: 960px) { .vfy-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.vfy-kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.vfy-kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.vfy-kpi-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.vfy-kpi-sub { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.vfy-prop-bar {
+  display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--surface-soft); gap: 1px; margin-top: 2px;
+}
+
+.vfy-form-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 10px;
+}
+.vfy-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.vfy-field input, .vfy-field select {
+  height: 32px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-soft); color: var(--text); padding: 0 9px; font-size: 12.5px; font-family: inherit;
+}
+.vfy-progress {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.vfy-progress-track { height: 6px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; }
+.vfy-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0ea5e9, #6366f1); transition: width 0.25s; }
+
+.vfy-badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; white-space: nowrap;
+}
+.vfy-matched { background: rgba(16, 185, 129, 0.14); color: #059669; }
+[data-theme="dark"] .vfy-matched { color: #34d399; }
+.vfy-uncertain { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+[data-theme="dark"] .vfy-uncertain { color: #fbbf24; }
+.vfy-mismatch { background: rgba(244, 63, 94, 0.16); color: #e11d48; }
+[data-theme="dark"] .vfy-mismatch { color: #fb7185; }
+.vfy-out_of_bank { background: rgba(14, 165, 233, 0.15); color: #0284c7; }
+[data-theme="dark"] .vfy-out_of_bank { color: #38bdf8; }
+.vfy-error { background: rgba(100, 116, 139, 0.16); color: #475569; }
+[data-theme="dark"] .vfy-error { color: #94a3b8; }
+
+.vfy-timeline { position: relative; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
+.vfy-timeline::before {
+  content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 2px; background: var(--border);
+}
+.vfy-tl-item {
+  position: relative; padding: 11px 13px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--surface-soft);
+  cursor: pointer; transition: border-color 0.15s, transform 0.12s;
+}
+.vfy-tl-item:hover { border-color: var(--accent); }
+.vfy-tl-item.verdict-mismatch { border-left: 3.5px solid var(--rose); }
+.vfy-tl-dot {
+  position: absolute; left: -20px; top: 16px; width: 11px; height: 11px; border-radius: 50%;
+  border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border);
+}
+.vfy-dot-matched { background: #10b981; }
+.vfy-dot-uncertain { background: #f59e0b; }
+.vfy-dot-mismatch { background: #f43f5e; }
+.vfy-dot-out_of_bank { background: #0ea5e9; }
+.vfy-dot-error { background: #64748b; }
+
+.vfy-track-card {
+  padding: 12px 14px; border-radius: 11px; border: 1px solid var(--border); background: var(--surface-soft);
+  margin-bottom: 10px;
+}
+.vfy-track-nodes {
+  display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 8px 2px 4px;
+}
+.vfy-track-node {
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-width: 112px; padding: 6px 9px; border-radius: 9px; border: 1px solid var(--border);
+  background: var(--surface); cursor: pointer; flex-shrink: 0; font-size: 11px;
+}
+.vfy-track-node:hover { border-color: var(--accent); }
+.vfy-track-node.drifted { border-color: var(--rose); box-shadow: 0 0 0 1px rgba(244,63,94,0.35); }
+.vfy-track-arrow { color: var(--muted); font-size: 12px; flex-shrink: 0; }
+
+.vfy-cand-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
+.vfy-cand-bar { height: 7px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; }
+.vfy-cand-fill { height: 100%; border-radius: 999px; background: var(--accent); }
 </style>
 </head>
 <body>
@@ -739,14 +886,16 @@ tbody tr:hover { background: var(--surface-soft); }
       <button class="tab-btn active" data-tab="overview">总览</button>
       <button class="tab-btn" data-tab="analytics">明细分析</button>
       <button class="tab-btn" data-tab="alerts">预警 <span class="badge hidden" id="cntAlerts">0</span></button>
+      <button class="tab-btn" id="tabBtnVerify" data-tab="verify">模型验真 <span class="badge hidden" id="cntVerify">0</span></button>
       <button class="tab-btn hidden" id="tabBtnBridge" data-tab="bridge">Gemini Bridge <span class="badge" id="cntBridge">0/1</span></button>
-      <button class="tab-btn" data-tab="settings">⚙ 设置</button>
+      <button class="tab-btn" data-tab="settings">设置</button>
     </div>
 
     <div class="top-actions">
+      <button class="whats-new-pill hidden" id="btnWhatsNew" title="查看当前版本更新记录">新版本</button>
       <button class="pill-status" id="btnRefresh" style="cursor:pointer" title="点击立即刷新本机全渠道数据">
         <span class="dot pulse" id="liveDot"></span>
-        <span id="appVerPill">v0.7.0</span>
+        <span id="appVerPill">v0.9.0</span>
         <span class="muted" id="scanMeta">· 初始化</span>
       </button>
       <div class="export-wrap" id="exportWrap">
@@ -856,17 +1005,17 @@ tbody tr:hover { background: var(--surface-soft); }
         <div class="kpi-foot"><span>缓存读 <b id="kpiCacheRead">-</b></span><span>缓存写 <b id="kpiCacheWrite">-</b></span></div>
       </div>
       <div class="card">
-        <div class="kpi-head"><span>等效 API 费用</span><span class="muted">参考单价</span></div>
+        <div class="kpi-head"><span>等效费用</span><span class="muted">参考单价</span></div>
         <div class="kpi-val"><span id="kpiCost">-</span></div>
         <div class="kpi-foot"><span>缓存省 <b id="kpiSaved" style="color:var(--green)">-</b></span><a class="link-inline" onclick="switchTab('settings')">调整单价 ›</a></div>
       </div>
       <div class="card">
-        <div class="kpi-head"><span>单次平均上下文</span><span class="muted">Context</span></div>
+        <div class="kpi-head"><span>单次平均上下文</span></div>
         <div class="kpi-val"><span id="kpiAvgCtx">-</span><span class="kpi-unit">tok/req</span></div>
         <div class="kpi-foot"><span>均输出 <b id="kpiAvgOut">-</b></span><span id="kpiOrcaDirs">-</span></div>
       </div>
       <div class="card">
-        <div class="kpi-head"><span>交互深度 · 工具调用</span><span class="muted">Tools</span></div>
+        <div class="kpi-head"><span>交互深度 · 工具调用</span></div>
         <div class="kpi-val"><span id="kpiTools">-</span><span class="kpi-unit">calls</span></div>
         <div class="kpi-foot"><span id="kpiSessProj">0 会话 · 0 工程</span><span id="kpiTracked">0 文件</span></div>
       </div>
@@ -876,7 +1025,7 @@ tbody tr:hover { background: var(--surface-soft); }
     <div class="billing-grid">
       <div class="billing-card">
         <div class="billing-head">
-          <span class="billing-title">滚动窗口 · 5h Billing Block <span class="billing-pill">Rolling 5h</span></span>
+          <span class="billing-title">5 小时滚动窗口</span>
           <span class="billing-reset" id="bw5Reset" title="当前 5h 滚动窗口内最早一次调用的释放倒计时">-</span>
         </div>
         <div class="billing-main">
@@ -898,7 +1047,7 @@ tbody tr:hover { background: var(--surface-soft); }
 
       <div class="billing-card">
         <div class="billing-head">
-          <span class="billing-title">滚动窗口 · 7d Billing Block <span class="billing-pill p7d">Rolling 7d</span></span>
+          <span class="billing-title">7 天滚动窗口</span>
           <span class="billing-reset" id="bw7Reset" title="当前 7d 滚动窗口内最早一次调用的释放倒计时">-</span>
         </div>
         <div class="billing-main">
@@ -1342,14 +1491,208 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
+  <!-- TAB: Model Fingerprint Verification (Dubias / lmfpd) — Slim High-Frequency Workbench -->
+  <section id="tab-verify" class="hidden">
+    <!-- Verification KPI Statistics Panel -->
+    <div class="vfy-kpi-grid">
+      <div class="vfy-kpi">
+        <span class="vfy-kpi-label">累计模型验真</span>
+        <span class="vfy-kpi-val" id="vfyKpiTotal">0</span>
+        <span class="vfy-kpi-sub" id="vfyKpiTargets">覆盖 0 个目标</span>
+      </div>
+      <div class="vfy-kpi">
+        <span class="vfy-kpi-label">指纹一致通过率</span>
+        <span class="vfy-kpi-val" id="vfyKpiRate">-</span>
+        <div class="vfy-prop-bar" id="vfyPropBar"></div>
+        <span class="vfy-kpi-sub" id="vfyKpiBreakdown">一致 0 · 弱置信 0 · 偏移 0 · 未入库 0</span>
+      </div>
+      <div class="vfy-kpi">
+        <span class="vfy-kpi-label">疑似偏移告警</span>
+        <span class="vfy-kpi-val" id="vfyKpiMismatch" style="color:var(--rose)">0</span>
+        <span class="vfy-kpi-sub" id="vfyKpiLastMismatch">暂无模型偏移记录</span>
+      </div>
+      <div class="vfy-kpi">
+        <span class="vfy-kpi-label">平均置信度 & 耗时</span>
+        <span class="vfy-kpi-val" id="vfyKpiConf">-</span>
+        <span class="vfy-kpi-sub" id="vfyKpiDur">平均耗时 - · Tokenizer -</span>
+      </div>
+    </div>
+
+    <!-- Launch Probe Card -->
+    <div class="card" style="margin-bottom:12px">
+      <div class="panel-head" style="flex-wrap:wrap;gap:8px">
+        <div>
+          <span class="panel-title">发起模型指纹验真（Dubias / lmfpd）</span>
+          <span class="panel-sub" style="margin-left:8px" id="vfyLaunchSub">手动触发随机整数挑战核验真实模型</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="vfy-pill" id="vfyCompactEnvPill">检测中…</span>
+          <button class="btn btn-sm" id="btnVfyOpenSettings" title="配置 lmfpd 引擎、探测策略与 Keychain 密钥库">⚙ 验真设置</button>
+          <div class="seg" id="vfyModeSeg">
+            <button class="active" data-vmode="cli">本机 Agent CLI</button>
+            <button data-vmode="api">第三方 HTTP API</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode: Local CLI Agent -->
+      <div id="vfyPaneCli" class="vfy-form-grid">
+        <label class="vfy-field">
+          本机 Agent
+          <select id="vfyCliAgent">
+            <option value="pi">Pi CLI（--no-session --no-tools 零落盘）</option>
+            <option value="claude">Claude CLI（--no-session-persistence 禁工具）</option>
+            <option value="codex">Codex CLI（Dubias 原生 --codex-cli）</option>
+            <option value="agy">AGY CLI（agy -p JSON 校验零工具）</option>
+          </select>
+        </label>
+        <label class="vfy-field">
+          标称模型（随所选 Agent 联动，支持自由输入）
+          <div style="display:flex;gap:4px">
+            <input type="text" id="vfyCliModel" style="flex:1" list="vfyCliModelSuggestions" placeholder="输入或点选当前 Agent 可用模型" autocomplete="off" />
+            <button type="button" class="btn btn-sm" id="btnVfyClearCliModel" title="清空以展开该 Agent 全部候选模型" style="padding:0 8px">✕</button>
+          </div>
+        </label>
+        <label class="vfy-field">
+          思考档位（可选）
+          <select id="vfyCliEffort">
+            <option value="">默认不指定</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+          </select>
+        </label>
+      </div>
+
+      <!-- Mode: Third-party HTTP API (Keychain Profiles Managed in Settings) -->
+      <div id="vfyPaneApi" class="hidden">
+        <div class="vfy-form-grid">
+          <label class="vfy-field">
+            API 端点配置（Keychain 托管）
+            <div style="display:flex;gap:5px">
+              <select id="vfyProfileSelect" style="flex:1"><option value="">+ 临时填写端点</option></select>
+              <button type="button" class="btn btn-sm" id="btnVfyManageProfiles" title="在设置中新增、编辑或删除 Keychain 密钥库配置">🔑 密钥库</button>
+            </div>
+          </label>
+          <label class="vfy-field">
+            标称模型
+            <input type="text" id="vfyApiModel" list="vfyApiModelSuggestions" placeholder="如 claude-opus-5 / gpt-6.2-astra" autocomplete="off" />
+          </label>
+          <label class="vfy-field">
+            思考档位（可选）
+            <select id="vfyApiEffort">
+              <option value="">默认</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="vfyApiSavedSummary" class="hidden" style="margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--surface-2);font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span id="vfyApiSavedSummaryText" class="mono">-</span>
+          <a class="link-inline" id="linkVfyEditProfile">在设置中编辑 ›</a>
+        </div>
+
+        <div id="vfyApiTempFields" class="vfy-form-grid" style="margin-top:8px">
+          <label class="vfy-field">
+            临时 Base URL
+            <input type="text" id="vfyApiBaseUrl" placeholder="https://api.example.com/v1" />
+          </label>
+          <label class="vfy-field">
+            协议格式
+            <select id="vfyApiFormat">
+              <option value="responses">OpenAI Responses</option>
+              <option value="chatcompletion">OpenAI Chat Completions</option>
+              <option value="message">Anthropic Messages</option>
+              <option value="gemini">Google Gemini API</option>
+            </select>
+          </label>
+          <label class="vfy-field">
+            临时 API Key（仅通过环境变量注入，不落盘）
+            <input type="password" id="vfyApiKey" placeholder="sk-..." autocomplete="off" />
+          </label>
+        </div>
+
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:9px;font-size:12px;color:var(--muted)">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="vfyOptTokenizer" />
+            <span>启用 Tokenizer 分词探针（+12 条短请求）</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="vfyOptImage" />
+            <span>启用灰度图片挑战（--image，防中转站关键词作弊）</span>
+          </label>
+        </div>
+      </div>
+
+      <datalist id="vfyCliModelSuggestions"></datalist>
+      <datalist id="vfyApiModelSuggestions"></datalist>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+        <span class="muted" id="vfyPolicyHint" style="font-size:11.5px">
+          ⚠ 每次验真发送 3 轮挑战并消耗目标渠道少量额度；未收录于 Dubias 78 模型库将标为「未入库」防误报。
+        </span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn btn-sm hidden" id="btnVfyCancel" style="color:var(--rose)">✕ 取消探测</button>
+          <button class="btn btn-primary" id="btnVfyRun">▶ 开始模型验真</button>
+        </div>
+      </div>
+
+      <div id="vfyProgressBox" class="vfy-progress hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600">
+          <span id="vfyProgTitle">正在执行模型指纹探测…</span>
+          <span class="mono" id="vfyProgCount">0 / 3</span>
+        </div>
+        <div class="vfy-progress-track"><div class="vfy-progress-fill" id="vfyProgFill" style="width:12%"></div></div>
+        <div class="muted" id="vfyProgMsg" style="font-size:11.5px">-</div>
+      </div>
+    </div>
+
+    <!-- Verification Timeline & Drift Track Card -->
+    <div class="card">
+      <div class="panel-head" style="flex-wrap:wrap;gap:8px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="panel-title">验真时间轴与模型漂移轨</span>
+          <div class="seg" id="vfyViewSeg">
+            <button class="active" data-vview="timeline">🕒 全局时间轴</button>
+            <button data-vview="tracks">📈 目标漂移轨</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <select class="form-select" id="vfyTargetFilter" style="height:28px;font-size:11.5px">
+            <option value="all">全部目标</option>
+          </select>
+          <select class="form-select" id="vfyVerdictFilter" style="height:28px;font-size:11.5px">
+            <option value="all">全部状态</option>
+            <option value="matched">✅ 一致</option>
+            <option value="mismatch">🔴 疑似偏移</option>
+            <option value="uncertain">⚠️ 弱置信</option>
+            <option value="out_of_bank">ℹ️ 未入库</option>
+            <option value="error">❌ 失败</option>
+          </select>
+          <button class="btn btn-sm" id="btnVfyExportAll">⤓ 导出 JSON</button>
+        </div>
+      </div>
+
+      <div id="vfyTimelineBox">
+        <div class="empty">暂无模型验真记录 — 点击上方「开始模型验真」或终端执行 <code>agent-pulse verify</code> 即可生成时间轴与漂移轨</div>
+      </div>
+      <div id="vfyDriftBox" class="hidden"></div>
+    </div>
+  </section>
+
   <!-- TAB 6: Settings (Antigravity-Manager-inspired Segmented Sub-tabs) -->
   <section id="tab-settings" class="hidden">
     <div class="subtab-bar">
       <div class="subtab-pills" id="settingsSubPills">
-        <button class="active" data-ssub="general">⚙ 常规偏好</button>
-        <button data-ssub="pricing">💲 模型单价</button>
-        <button data-ssub="bridge">⚡ Gemini Bridge 集成</button>
-        <button data-ssub="about">ℹ 存储与关于</button>
+        <button class="active" data-ssub="general">常规偏好</button>
+        <button data-ssub="pricing">模型单价</button>
+        <button data-ssub="bridge">Gemini Bridge 集成</button>
+        <button data-ssub="verify">模型验真集成</button>
+        <button data-ssub="about">关于与更新</button>
       </div>
       <span class="meta-pill">~/.config/agent-pulse · 实时同步</span>
     </div>
@@ -1366,8 +1709,8 @@ tbody tr:hover { background: var(--surface-soft); }
 
       <div class="form-row">
         <div>
-          <div style="font-weight:600">登录系统时自动启动</div>
-          <div class="muted" style="font-size:11.5px">使用 macOS 原生 SMAppService（从 /Applications/AgentPulse.app 运行生效）</div>
+          <div style="font-weight:600">登录时打开</div>
+          <div class="muted" style="font-size:11.5px">登录 macOS 时自动启动（SMAppService，从 /Applications/AgentPulse.app 运行生效）</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <span id="setLaunchLoginLabel" class="muted" style="font-size:12px">已关闭</span>
@@ -1380,15 +1723,15 @@ tbody tr:hover { background: var(--surface-soft); }
 
       <div class="form-row">
         <div>
-          <div style="font-weight:600">菜单栏显示内容</div>
+          <div style="font-weight:600">菜单栏显示</div>
           <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
         </div>
         <select class="form-select" id="setMenuBarMode">
-          <option value="throughput">智能速率（活跃显真实 tok/s，空闲显今日总量）</option>
-          <option value="output_tps">常显真实生成速率 (tok/s)</option>
-          <option value="live_tpm">实时 TPM 速率</option>
-          <option value="cost">今日等效费用 ($)</option>
-          <option value="icon_only">仅显示图标</option>
+          <option value="throughput">智能速率（活跃 tok/s · 空闲总量）</option>
+          <option value="output_tps">生成速率 (tok/s)</option>
+          <option value="live_tpm">实时 TPM</option>
+          <option value="cost">今日费用 ($)</option>
+          <option value="icon_only">仅图标</option>
         </select>
       </div>
 
@@ -1418,6 +1761,67 @@ tbody tr:hover { background: var(--surface-soft); }
           <div class="muted" style="font-size:11.5px">仅该时间窗内活跃过的会话预警才计入顶栏红标</div>
         </div>
         <input type="number" class="form-input" id="setActiveWin" style="width:92px" step="5" min="5" max="240" />
+      </div>
+
+      <div class="form-row" style="margin-top:8px;padding-top:16px;border-top:1px solid var(--border)">
+        <div>
+          <div style="font-weight:600">系统通知</div>
+          <div class="muted" style="font-size:11.5px">macOS 原生通知，仅对新发生的状态跃迁推送，启动不刷屏；点击通知可直达 Gemini.app 或任务详情</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="btn btn-sm" id="btnTestNotification">测试通知</button>
+          <label class="mac-switch">
+            <input type="checkbox" id="setNotifyEnabled" />
+            <span class="mac-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">Gemini Bridge 交互通知</div>
+          <div class="muted" style="font-size:11.5px">确认卡片（Needs attention 直达 Gemini.app）、任务超时/失败、窗口卡死、守护进程掉线与配额超限</div>
+        </div>
+        <label class="mac-switch">
+          <input type="checkbox" id="setNotifyBridge" />
+          <span class="mac-slider"></span>
+        </label>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">Token 高危与缓存断崖通知</div>
+          <div class="muted" style="font-size:11.5px">活跃会话突破高危上下文线（建议 /compact）或发生缓存命中率断崖时推送</div>
+        </div>
+        <label class="mac-switch">
+          <input type="checkbox" id="setNotifyToken" />
+          <span class="mac-slider"></span>
+        </label>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">通知提示音与同类冷却 (分钟)</div>
+          <div class="muted" style="font-size:11.5px">同类持续异常在冷却窗口内不重复推送（默认 15 分钟）</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+            <span>提示音</span>
+            <label class="mac-switch">
+              <input type="checkbox" id="setNotifySound" />
+              <span class="mac-slider"></span>
+            </label>
+          </label>
+          <input type="number" class="form-input" id="setNotifyCooldown" style="width:82px" step="5" min="1" max="120" />
+        </div>
+      </div>
+
+      <div class="form-row hidden" id="rowBridgeLegacyNotify" style="background:rgba(245,158,11,.08);margin:8px -6px 0;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,.25)">
+        <div>
+          <div style="font-weight:600;color:var(--amber)">检测到 Bridge 仍开启旧版 osascript 通知</div>
+          <div class="muted" style="font-size:11.5px">建议关闭 bridge_config.json 中的旧版通知，改由 AgentPulse 原生交互通知统一接管，避免双弹窗</div>
+        </div>
+        <button class="btn btn-sm btn-primary" id="btnDisableBridgeLegacyNotify">关闭旧版重复通知</button>
       </div>
     </div>
 
@@ -1514,32 +1918,182 @@ tbody tr:hover { background: var(--surface-soft); }
       <div id="brSetupLog" class="bridge-out-box hidden"></div>
     </div>
 
-    <!-- Settings Sub 4: Storage & About -->
-    <div id="ssub-about" class="card hidden">
+    <!-- Settings Sub 4: Model Fingerprint Verification (Dubias / lmfpd) Integration, Strategy & Keychain Vault -->
+    <div id="ssub-verify" class="card hidden">
       <div class="panel-head">
-        <span class="panel-title">数据存储与关于</span>
-        <a class="link-inline" id="aboutGitHubLink">github.com/dff652/agent-pulse ↗</a>
-      </div>
-      <div class="form-row">
         <div>
-          <div style="font-weight:600">应用版本与开源协议</div>
-          <div class="muted" style="font-size:11.5px">原生 macOS 轻量多 Agent 监控工作台（Swift + AppKit + WKWebView，零 Electron）</div>
+          <span class="panel-title">模型指纹验真 · 引擎、策略与 API 密钥库</span>
+          <span class="panel-sub" style="margin-left:8px">基于 Dubias (lmfpd) 松耦合运行 · 密钥托管于 macOS Keychain · 自发探针默认不污染主统计</span>
         </div>
-        <span class="meta-pill" id="aboutVerPill">AgentPulse v0.7.0 · MIT</span>
-      </div>
-      <div class="form-row">
-        <div>
-          <div style="font-weight:600">配置与定价目录</div>
-          <div class="muted" style="font-size:11.5px">用户自定义预警阈值、静音列表与模型单价覆盖</div>
+        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
+          <span class="bridge-status-pill bs-muted" id="vfySetBadge">检测中…</span>
+          <span class="mono muted" id="vfySetRunnerPill">-</span>
+          <button class="btn btn-sm" id="btnVfySetRefresh">↻ 重新体检</button>
+          <button class="btn btn-sm btn-primary" id="btnVfySetOpenTab">打开验真面板 ›</button>
         </div>
-        <code class="mono">~/.config/agent-pulse/</code>
       </div>
-      <div class="form-row">
-        <div>
-          <div style="font-weight:600">纯只读监控数据源</div>
-          <div class="muted" style="font-size:11.5px;line-height:1.6">
-            Antigravity（<code>~/.gemini/antigravity</code>）· Orca（<code>~/Library/Application Support/orca/agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）· Pi（<code>~/.pi/agent/sessions</code>）· Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline · Gemini Task Bridge（<code>~/.local/share/gemini-task-bridge</code>）
+
+      <div class="setup-steps">
+        <!-- Card 1: Engine Install & Local CLI Check -->
+        <div class="setup-step">
+          <div class="setup-step-title">Step 1 · Dubias 引擎安装与环境体检</div>
+          <div class="muted" style="font-size:11.5px;line-height:1.5">
+            优先调用全局 <code>fpd / lmfpd</code>，未安装时自动回退 <code>bunx / npx</code> 按需运行。全局安装可显著加快单次验真启动速度。
           </div>
+          <div class="vfy-env-pills" id="vfySetEnvPills" style="margin:4px 0">
+            <span class="vfy-pill">正在检测本机环境…</span>
+          </div>
+          <div class="muted" id="vfySetEnvHint" style="font-size:11.5px;line-height:1.45">-</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+            <button class="btn btn-sm btn-primary" id="btnVfyInstallLmfpd">⬇ 一键安装 / 更新 lmfpd</button>
+            <button class="btn btn-sm" id="btnVfySetCopyInstall">复制命令</button>
+          </div>
+        </div>
+
+        <!-- Card 2: Probe Strategy, Isolation & Nav Toggle -->
+        <div class="setup-step">
+          <div class="setup-step-title">Step 2 · 探测策略、隔离与导航显示</div>
+          <div style="display:flex;flex-direction:column;gap:9px;font-size:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="font-weight:600">主统计剔除探针会话</div>
+                <div class="muted" style="font-size:11px">排除自发验真会话，不计入吞吐/热力图</div>
+              </div>
+              <label class="mac-switch">
+                <input type="checkbox" id="vfySetExcludeProbes" checked />
+                <span class="mac-slider"></span>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="font-weight:600">顶栏显示「模型验真」Tab</div>
+                <div class="muted" style="font-size:11px">隐藏后仍可从此处「打开验真面板」进入</div>
+              </div>
+              <label class="mac-switch">
+                <input type="checkbox" id="vfySetShowTab" checked />
+                <span class="mac-slider"></span>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="font-weight:600">API 默认开启 Tokenizer 探针</div>
+                <div class="muted" style="font-size:11px">额外 +12 条短请求交叉核验分词器</div>
+              </div>
+              <label class="mac-switch">
+                <input type="checkbox" id="vfySetDefTokenizer" />
+                <span class="mac-slider"></span>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="font-weight:600">API 默认开启灰度图片挑战</div>
+                <div class="muted" style="font-size:11px">启用 --image，防中转站关键词作弊</div>
+              </div>
+              <label class="mac-switch">
+                <input type="checkbox" id="vfySetDefImage" />
+                <span class="mac-slider"></span>
+              </label>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:4px;border-top:1px solid var(--border)">
+              <label class="vfy-field">
+                默认样本轮数
+                <select id="vfySetSamples">
+                  <option value="3">3 轮（标准推荐）</option>
+                  <option value="2">2 轮（较快）</option>
+                  <option value="1">1 轮（快速摸底）</option>
+                </select>
+              </label>
+              <label class="vfy-field">
+                单轮超时 (秒)
+                <input type="number" id="vfySetTimeout" min="30" max="300" step="10" value="120" />
+              </label>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
+            <button class="btn btn-sm btn-primary" id="btnVfySaveStrategy">💾 保存策略</button>
+            <button class="btn btn-sm" id="btnVfySetExport">⤓ 导出历史</button>
+            <button class="btn btn-sm" id="btnVfySetClear" style="color:var(--rose)">清空历史</button>
+          </div>
+        </div>
+
+        <!-- Card 3: Keychain API Vault -->
+        <div class="setup-step">
+          <div class="setup-step-title">Step 3 · 第三方 API 密钥库（macOS Keychain）</div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">
+            密钥仅存 macOS 钥匙串（<code>io.agentpulse.verify.apikey</code>），配置索引 <code>0o600</code> 零明文；保存后主面板可一键点选。
+          </div>
+          <div id="vfySetProfileList" style="display:flex;flex-direction:column;gap:6px;max-height:130px;overflow-y:auto"></div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+            <input type="hidden" id="vfySetProfId" value="" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+              <input type="text" class="form-input" id="vfySetProfName" placeholder="配置名称（如 OpenRouter）" style="font-size:11.5px" />
+              <select class="form-select" id="vfySetProfFormat" style="font-size:11.5px">
+                <option value="responses">OpenAI Responses</option>
+                <option value="chatcompletion">OpenAI Chat</option>
+                <option value="message">Anthropic Messages</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+            </div>
+            <input type="text" class="form-input mono" id="vfySetProfBaseUrl" placeholder="Base URL（https://api.example.com/v1）" style="font-size:11.5px" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+              <input type="text" class="form-input" id="vfySetProfModel" list="vfyApiModelSuggestions" placeholder="默认标称模型" style="font-size:11.5px" />
+              <input type="password" class="form-input" id="vfySetProfKey" placeholder="API Key（留空保留原密钥）" autocomplete="off" style="font-size:11.5px" />
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" id="btnVfySetSaveProfile">💾 保存至 Keychain</button>
+              <button class="btn btn-sm" id="btnVfySetResetProfile">新建 / 重置</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="vfySetInstallLog" class="bridge-out-box hidden"></div>
+    </div>
+
+    <!-- Settings Sub 5: About & Changelog -->
+    <div id="ssub-about" class="hidden" style="display:flex;flex-direction:column;gap:14px">
+      <div class="card">
+        <div class="panel-head">
+          <span class="panel-title">关于与数据存储</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button class="btn btn-sm" id="btnAboutOpenChangelog">抽屉查看更新记录</button>
+            <a class="link-inline" id="aboutGitHubLink">github.com/dff652/agent-pulse ↗</a>
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">应用版本与开源协议</div>
+            <div class="muted" style="font-size:11.5px">原生 macOS 轻量多 Agent 监控工作台（Swift + AppKit + WKWebView，零 Electron）</div>
+          </div>
+          <span class="meta-pill" id="aboutVerPill">AgentPulse v0.9.0 · MIT</span>
+        </div>
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">配置与定价目录</div>
+            <div class="muted" style="font-size:11.5px">用户自定义预警阈值、静音列表与模型单价覆盖</div>
+          </div>
+          <code class="mono">~/.config/agent-pulse/</code>
+        </div>
+        <div class="form-row">
+          <div>
+            <div style="font-weight:600">纯只读监控数据源</div>
+            <div class="muted" style="font-size:11.5px;line-height:1.6">
+              Antigravity（<code>~/.gemini/antigravity</code>）· Orca（<code>~/Library/Application Support/orca/agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）· Pi（<code>~/.pi/agent/sessions</code>）· Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline · Gemini Task Bridge（<code>~/.local/share/gemini-task-bridge</code>）
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <span class="panel-title">更新记录</span>
+            <span class="panel-sub" style="margin-left:8px">内置 CHANGELOG.md · 按版本折叠浏览</span>
+          </div>
+          <span class="meta-pill" id="aboutChangelogCount">-</span>
+        </div>
+        <div id="aboutChangelogBox" class="cl-list">
+          <div class="empty">正在读取内置更新记录…</div>
         </div>
       </div>
     </div>
@@ -1548,7 +2102,8 @@ tbody tr:hover { background: var(--surface-soft); }
   <div class="footer-note">
     <span>纯本地只读 · 零侵入多 Agent 监控</span>
     <span>
-      <b id="footerVer">AgentPulse v0.7.0</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.9.0</b> · MIT ·
+      <a class="link-inline" id="footerChangelog">更新记录</a> ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -1647,6 +2202,76 @@ tbody tr:hover { background: var(--surface-soft); }
   </div>
 </div>
 
+<!-- Model Verification Detail Drawer -->
+<div class="drawer-mask hidden" id="verifyDrawerMask">
+  <div class="drawer" style="width:min(760px, 94vw)">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="vdrBadge"></span>
+          <h3 id="vdrTitle" style="margin:0;font-size:16px">模型验真详情</h3>
+        </div>
+        <div class="muted mono" id="vdrSub" style="margin-top:4px">-</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-sm btn-primary" id="btnVdrRetest">↻ 同参数复测</button>
+        <button class="btn btn-sm" id="btnVdrExport">⤓ 证据 JSON</button>
+        <button class="btn btn-sm" id="btnVdrDelete" style="color:var(--rose)">🗑</button>
+        <button class="btn btn-sm" id="btnCloseVerifyDrawer">✕ 关闭</button>
+      </div>
+    </div>
+
+    <div id="vdrReasonBox" class="card" style="padding:10px 12px;margin-bottom:12px;font-size:12.5px"></div>
+
+    <div class="card" style="margin-bottom:12px">
+      <div class="panel-head">
+        <span class="panel-title">Top-5 指纹候选匹配度</span>
+        <span class="panel-sub" id="vdrBankInfo">-</span>
+      </div>
+      <div id="vdrCandidatesBox"></div>
+    </div>
+
+    <div class="card" style="margin-bottom:12px">
+      <div class="panel-head">
+        <span class="panel-title">挑战样本明细</span>
+        <span class="panel-sub" id="vdrTokSummary">-</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>状态</th><th class="num">有效整数</th><th class="num">耗时</th><th class="num">工具调用</th><th>备注</th>
+            </tr>
+          </thead>
+          <tbody id="vdrSamplesBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Built-in Changelog Drawer -->
+<div class="drawer-mask hidden" id="changelogDrawerMask">
+  <div class="drawer" style="width:min(780px, 94vw)">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="cl-ver-tag current" id="clDrawerVerPill">v0.9.0</span>
+          <h3 style="margin:0;font-size:16px">AgentPulse 更新记录</h3>
+        </div>
+        <div class="muted" id="clDrawerSub" style="margin-top:4px;font-size:12px">内置版本变更日志（CHANGELOG.md）</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-sm" id="btnChangelogGitHub">GitHub Releases ↗</button>
+        <button class="btn btn-sm" id="btnCloseChangelogDrawer">✕ 关闭</button>
+      </div>
+    </div>
+    <div id="clDrawerBody" class="cl-list" style="max-height:74vh;overflow:auto;padding-right:2px">
+      <div class="empty">正在读取内置更新记录…</div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1663,6 +2288,10 @@ const state = {
   settingsInitialized: false,
   pricingInitialized: false,
   data: null,
+  verify: null,
+  verifyMode: "cli",
+  verifyView: "timeline",
+  verifyDetailId: null,
 };
 
 const SOURCE_META = {
@@ -1825,11 +2454,13 @@ function switchSettingsSub(sub) {
   document.querySelectorAll("#settingsSubPills button").forEach((b) => {
     b.classList.toggle("active", b.dataset.ssub === sub);
   });
-  ["general", "pricing", "bridge", "about"].forEach((t) => {
+  ["general", "pricing", "bridge", "verify", "about"].forEach((t) => {
     const el = document.getElementById("ssub-" + t);
     if (el) el.classList.toggle("hidden", t !== sub);
   });
   if (sub === "bridge") postNative({ action: "getBridgeSetupStatus" });
+  if (sub === "verify") postNative({ action: "getVerifyOverview", refreshEnv: false });
+  if (sub === "about") ensureChangelogLoaded();
 }
 window.switchSettingsSub = switchSettingsSub;
 
@@ -1848,7 +2479,7 @@ function switchTab(tab) {
   const aBar = document.getElementById("analyticsSubBar");
   if (aBar) aBar.classList.toggle("hidden", !showAnalytics);
 
-  ["overview", "alerts", "bridge", "settings"].forEach((t) => {
+  ["overview", "alerts", "verify", "bridge", "settings"].forEach((t) => {
     const el = document.getElementById("tab-" + t);
     if (el) el.classList.toggle("hidden", t !== topTab);
   });
@@ -1868,6 +2499,7 @@ function switchTab(tab) {
   if (pb) pb.classList.toggle("hidden", topTab !== "overview");
 
   if (topTab === "overview" && state.data) renderChart();
+  if (topTab === "verify") postNative({ action: "getVerifyOverview", refreshEnv: !state.verify });
   if (topTab === "bridge" && state.data) renderBridge(state.data.gemini_bridge, true);
   if (topTab === "settings" && state.data) {
     hydrateSettingsForm(state.data, true);
@@ -2187,6 +2819,22 @@ function hydrateSettingsForm(d, force = false) {
     document.getElementById("setCritTh").value = s.context_critical_threshold || 250000;
     document.getElementById("setCliffPct").value = s.cache_cliff_drop_pct || 35;
     document.getElementById("setActiveWin").value = s.active_alert_window_minutes || 30;
+    document.getElementById("setNotifyEnabled").checked = s.notifications_enabled !== false;
+    document.getElementById("setNotifyBridge").checked = s.notify_bridge_events !== false;
+    document.getElementById("setNotifyToken").checked = s.notify_token_alerts !== false;
+    document.getElementById("setNotifySound").checked = s.notify_sound_enabled !== false;
+    document.getElementById("setNotifyCooldown").value = s.notify_cooldown_minutes || 15;
+  }
+  const tabBtnVfy = document.getElementById("tabBtnVerify");
+  if (tabBtnVfy && s && typeof s.show_verify_tab === "boolean") {
+    tabBtnVfy.classList.toggle("hidden", !s.show_verify_tab);
+  }
+
+  const br = d.gemini_bridge;
+  const legacyRow = document.getElementById("rowBridgeLegacyNotify");
+  if (legacyRow) {
+    const showLegacyHint = Boolean(br && br.installed && br.config && br.config.notifications && s.notifications_enabled !== false && s.notify_bridge_events !== false);
+    legacyRow.classList.toggle("hidden", !showLegacyHint);
   }
 
   if (!state.pricingInitialized || force) {
@@ -2294,8 +2942,10 @@ function renderAll() {
   const critTh = sCfg.context_critical_threshold || 250000;
 
   if (d.app_version) {
+    state.appVersion = d.app_version;
     document.getElementById("appVerPill").textContent = "v" + d.app_version;
     document.getElementById("footerVer").textContent = `${d.app_name || 'AgentPulse'} v${d.app_version}`;
+    updateWhatsNewPill(d.app_version);
   }
   if (d.repo_url) state.repoUrl = d.repo_url;
 
@@ -2899,6 +3549,9 @@ function renderSimpleMarkdown(md) {
   let codeBuf = [];
   let inList = false;
   const inlineFmt = (s) => esc(s)
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, (_, label, url) =>
+      `<a class="link-inline" onclick="postNative({action:'openExternalURL',url:'${url.replace(/'/g, "\\'")}'})">${label}</a>`
+    )
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
   const closeList = () => { if (inList) { out.push("</ul>"); inList = false; } };
@@ -2934,6 +3587,111 @@ function renderSimpleMarkdown(md) {
   if (inCode) out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
   return out.join("");
 }
+
+function parseChangelogReleases(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  const releases = [];
+  let cur = null;
+  for (const line of lines) {
+    const m = line.match(/^##\s+\[?([^\]\s]+)\]?\s*(?:-\s*(.+))?$/);
+    if (m) {
+      if (cur) releases.push(cur);
+      cur = { version: m[1].trim(), date: (m[2] || "").trim(), lines: [] };
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  if (cur) releases.push(cur);
+  return releases;
+}
+
+function renderChangelogHTML(md, currentVer) {
+  const releases = parseChangelogReleases(md);
+  if (!releases.length) {
+    return md ? `<div class="skill-md-preview">${renderSimpleMarkdown(md)}</div>` : '<div class="empty">暂无内置更新记录</div>';
+  }
+  const curNorm = String(currentVer || "").replace(/^v/i, "");
+  return releases.map((rel, idx) => {
+    const relNorm = rel.version.replace(/^v/i, "");
+    const isCurrent = curNorm && relNorm === curNorm;
+    const verLabel = rel.version.startsWith("v") ? rel.version : ("v" + rel.version);
+    return `
+      <details class="cl-release" ${idx === 0 ? "open" : ""}>
+        <summary>
+          <span class="cl-sum-left">
+            <span class="cl-ver-tag ${isCurrent ? "current" : ""}">${esc(verLabel)}</span>
+            ${isCurrent ? '<span class="chip-ok">当前版本</span>' : ""}
+            ${rel.date ? `<span class="cl-date">${esc(rel.date)}</span>` : ""}
+          </span>
+          <span class="cl-chev">▸</span>
+        </summary>
+        <div class="cl-body">${renderSimpleMarkdown(rel.lines.join("\n"))}</div>
+      </details>`;
+  }).join("");
+}
+
+function markVersionSeen(ver) {
+  if (!ver) return;
+  try { localStorage.setItem("ap_seen_version", ver); } catch (_) {}
+  const btn = document.getElementById("btnWhatsNew");
+  if (btn) btn.classList.add("hidden");
+}
+
+function updateWhatsNewPill(ver) {
+  const btn = document.getElementById("btnWhatsNew");
+  if (!btn || !ver) return;
+  let seen = "";
+  try { seen = localStorage.getItem("ap_seen_version") || ""; } catch (_) {}
+  if (seen && seen !== ver) {
+    btn.textContent = `新版本 v${ver}`;
+    btn.classList.remove("hidden");
+  } else if (!seen) {
+    // First run on fresh machine: record baseline silently, don't nag
+    try { localStorage.setItem("ap_seen_version", ver); } catch (_) {}
+    btn.classList.add("hidden");
+  } else {
+    btn.classList.add("hidden");
+  }
+}
+
+function ensureChangelogLoaded() {
+  if (state.changelogLoaded && state.changelogPayload) {
+    applyChangelogPayload(state.changelogPayload);
+    return;
+  }
+  postNative({ action: "getChangelog" });
+}
+
+function applyChangelogPayload(payload) {
+  state.changelogLoaded = true;
+  state.changelogPayload = payload;
+  const ver = payload.version || state.appVersion || "";
+  const releases = parseChangelogReleases(payload.content || "");
+  const html = payload.ok
+    ? renderChangelogHTML(payload.content, ver)
+    : '<div class="empty">未找到内置 CHANGELOG.md，可前往 GitHub Releases 查看更新记录。</div>';
+  const aboutBox = document.getElementById("aboutChangelogBox");
+  if (aboutBox) aboutBox.innerHTML = html;
+  const cntPill = document.getElementById("aboutChangelogCount");
+  if (cntPill) cntPill.textContent = releases.length ? `共 ${releases.length} 个版本` : "-";
+  const drawerBody = document.getElementById("clDrawerBody");
+  if (drawerBody) drawerBody.innerHTML = html;
+  const verPill = document.getElementById("clDrawerVerPill");
+  if (verPill && ver) verPill.textContent = "v" + ver;
+}
+
+window.__pulseReceiveChangelog = function (payload) {
+  if (!payload) return;
+  applyChangelogPayload(payload);
+};
+
+function openChangelogDrawer() {
+  const mask = document.getElementById("changelogDrawerMask");
+  if (mask) mask.classList.remove("hidden");
+  markVersionSeen(state.appVersion);
+  ensureChangelogLoaded();
+}
+window.openChangelogDrawer = openChangelogDrawer;
 
 function openSkillDrawer() {
   document.getElementById("skillDrawerMask").classList.remove("hidden");
@@ -3273,6 +4031,25 @@ function openGitHubRepo() {
 }
 document.getElementById("footerGitHub").addEventListener("click", openGitHubRepo);
 document.getElementById("aboutGitHubLink").addEventListener("click", openGitHubRepo);
+document.getElementById("footerChangelog").addEventListener("click", openChangelogDrawer);
+document.getElementById("btnAboutOpenChangelog").addEventListener("click", openChangelogDrawer);
+document.getElementById("btnWhatsNew").addEventListener("click", openChangelogDrawer);
+document.getElementById("btnCloseChangelogDrawer").addEventListener("click", () => {
+  document.getElementById("changelogDrawerMask").classList.add("hidden");
+});
+document.getElementById("changelogDrawerMask").addEventListener("click", (ev) => {
+  if (ev.target.id === "changelogDrawerMask") document.getElementById("changelogDrawerMask").classList.add("hidden");
+});
+document.getElementById("btnChangelogGitHub").addEventListener("click", () => {
+  postNative({ action: "openExternalURL", url: `${state.repoUrl}/releases` });
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  ["changelogDrawerMask", "skillDrawerMask", "verifyDrawerMask", "bridgeTaskDrawerMask", "drawerMask"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
+  });
+});
 
 // Analytics & Settings sub-tab wiring
 document.querySelectorAll("#analyticsSubPills button").forEach((b) => {
@@ -3304,8 +4081,19 @@ document.getElementById("btnSaveSettings").addEventListener("click", () => {
     contextCriticalThreshold: Number(document.getElementById("setCritTh").value || 250000),
     cacheCliffDropPct: Number(document.getElementById("setCliffPct").value || 35),
     activeAlertWindowMinutes: Number(document.getElementById("setActiveWin").value || 30),
+    notificationsEnabled: Boolean(document.getElementById("setNotifyEnabled").checked),
+    notifyBridgeEvents: Boolean(document.getElementById("setNotifyBridge").checked),
+    notifyTokenAlerts: Boolean(document.getElementById("setNotifyToken").checked),
+    notifySoundEnabled: Boolean(document.getElementById("setNotifySound").checked),
+    notifyCooldownMinutes: Number(document.getElementById("setNotifyCooldown").value || 15),
   });
   showToast("设置已保存并立即生效");
+});
+document.getElementById("btnTestNotification").addEventListener("click", () => {
+  postNative({ action: "testNotification" });
+});
+document.getElementById("btnDisableBridgeLegacyNotify").addEventListener("click", () => {
+  postNative({ action: "bridgeSetLegacyNotifications", enabled: false });
 });
 document.getElementById("btnSavePricing").addEventListener("click", () => {
   const rules = [];
@@ -3460,7 +4248,777 @@ window.addEventListener("resize", () => {
   if (state.data && state.tab === "overview") renderChart();
 });
 
+// MARK: - Model Fingerprint Verification (Dubias A+) UI Controller
+const VERIFY_VERDICT_META = {
+  matched: { label: "✅ 一致", short: "一致", color: "#10b981", cls: "vfy-matched", dot: "vfy-dot-matched" },
+  uncertain: { label: "⚠️ 弱置信", short: "弱置信", color: "#f59e0b", cls: "vfy-uncertain", dot: "vfy-dot-uncertain" },
+  mismatch: { label: "🔴 疑似偏移", short: "偏移", color: "#f43f5e", cls: "vfy-mismatch", dot: "vfy-dot-mismatch" },
+  out_of_bank: { label: "ℹ️ 未入库", short: "未入库", color: "#0ea5e9", cls: "vfy-out_of_bank", dot: "vfy-dot-out_of_bank" },
+  error: { label: "❌ 失败", short: "失败", color: "#64748b", cls: "vfy-error", dot: "vfy-dot-error" },
+};
+
+function verifyBadgeHtml(verdict) {
+  const m = VERIFY_VERDICT_META[verdict] || VERIFY_VERDICT_META.error;
+  return `<span class="vfy-badge ${m.cls}">${m.label}</span>`;
+}
+
+const VERIFY_CLI_FALLBACK_HINTS = {
+  codex: { default_model: "gpt-6.3-astra", default_effort: "", models: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-5.4", "gpt-5.3-codex", "o4-mini"] },
+  pi: { default_model: "gemini-4-hydrogen", default_effort: "", models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"] },
+  claude: { default_model: "claude-opus-5-5", default_effort: "", models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-6", "claude-sonnet-4-6"] },
+  agy: { default_model: "gemini-4-neon-high", default_effort: "", models: ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "claude-opus-5-5-high", "claude-sonnet-5-5-high"] },
+};
+
+function syncVerifyCliModelHints(autoFill) {
+  const agentSel = document.getElementById("vfyCliAgent");
+  const modelInput = document.getElementById("vfyCliModel");
+  const effortSel = document.getElementById("vfyCliEffort");
+  const dl = document.getElementById("vfyCliModelSuggestions");
+  if (!agentSel || !modelInput || !dl) return;
+
+  const agent = agentSel.value || "pi";
+  const serverHints = (state.verify && state.verify.agent_model_hints) || {};
+  const hint = serverHints[agent] || VERIFY_CLI_FALLBACK_HINTS[agent] || { models: [] };
+  const models = Array.isArray(hint.models) ? hint.models : [];
+
+  dl.innerHTML = models.slice(0, 35).map((m) => `<option value="${esc(m)}"></option>`).join("");
+
+  const sampleHint = hint.default_model || models[0] || "";
+  modelInput.placeholder = sampleHint ? `如 ${sampleHint}（已按 ${agent.toUpperCase()} 过滤，支持自由输入）` : "输入或点选当前 Agent 可用模型";
+
+  if (autoFill) {
+    const curVal = modelInput.value.trim();
+    const canFillModel = !curVal || (state.vfyLastAutoModel && curVal === state.vfyLastAutoModel);
+    if (canFillModel && hint.default_model) {
+      modelInput.value = hint.default_model;
+      state.vfyLastAutoModel = hint.default_model;
+    }
+    if (effortSel) {
+      const curEff = effortSel.value;
+      const canFillEff = !state.vfyEffortUserTouched || curEff === (state.vfyLastAutoEffort || "");
+      const defEff = hint.default_effort || "";
+      const hasOpt = Array.from(effortSel.options).some((o) => o.value === defEff);
+      if (canFillEff) {
+        effortSel.value = hasOpt ? defEff : "";
+        state.vfyLastAutoEffort = effortSel.value;
+        state.vfyEffortUserTouched = false;
+      }
+    }
+  }
+}
+
+function syncVerifyApiModelHints() {
+  const fmtSel = document.getElementById("vfyApiFormat");
+  const modelInput = document.getElementById("vfyApiModel");
+  const dl = document.getElementById("vfyApiModelSuggestions");
+  if (!dl) return;
+
+  const fmt = (fmtSel && fmtSel.value) || "responses";
+  const byFmt = {
+    responses: ["gpt-6.2-astra", "gpt-6-astra", "gpt-5.4", "o4-mini", "gpt-4.1"],
+    chatcompletion: ["gpt-6.2-astra", "gpt-5.4", "deepseek-r1", "deepseek-chat", "qwen3-coder-plus", "claude-opus-5.5", "gemini-4-neon"],
+    message: ["claude-opus-5.5", "claude-sonnet-5.5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-6", "claude-sonnet-4-6"],
+    gemini: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-2.5-pro"],
+  };
+  const placeholders = {
+    responses: "如 gpt-6.2-astra / gpt-5.4（支持自由输入）",
+    chatcompletion: "如 gpt-6.2-astra / deepseek-r1 / claude-sonnet-5",
+    message: "如 claude-opus-5.5 / claude-sonnet-5（支持自由输入）",
+    gemini: "如 gemini-4-neon / gemini-4-carbon（支持自由输入）",
+  };
+  if (modelInput) modelInput.placeholder = placeholders[fmt] || "如 claude-opus-5 / gpt-6.2-astra";
+
+  const seen = new Set();
+  const list = [];
+  const pushM = (m) => {
+    const s = (m || "").trim();
+    if (!s || s === "unknown" || seen.has(s)) return;
+    seen.add(s);
+    list.push(s);
+  };
+  // 1. Protocol-prioritized curated models
+  (byFmt[fmt] || []).forEach(pushM);
+  // 2. Saved profiles' default models
+  if (state.verify && Array.isArray(state.verify.profiles)) {
+    state.verify.profiles.forEach((p) => pushM(p.default_model));
+  }
+  // 3. Observed models across all sources (useful for multi-vendor relays)
+  if (state.data && Array.isArray(state.data.by_model)) {
+    state.data.by_model.forEach((m) => pushM(m.name));
+  }
+  // 4. Other protocol fallbacks
+  Object.values(byFmt).forEach((arr) => arr.forEach(pushM));
+  dl.innerHTML = list.slice(0, 45).map((m) => `<option value="${esc(m)}"></option>`).join("");
+}
+
+function hydrateVerifyModelSuggestions() {
+  const cliInput = document.getElementById("vfyCliModel");
+  const shouldAutoFill = !cliInput || !cliInput.value.trim();
+  syncVerifyCliModelHints(shouldAutoFill);
+  syncVerifyApiModelHints();
+}
+
+function renderVerifyProgress(ev) {
+  const box = document.getElementById("vfyProgressBox");
+  const btnRun = document.getElementById("btnVfyRun");
+  const btnCancel = document.getElementById("btnVfyCancel");
+  if (!box) return;
+  if (!ev || !ev.running) {
+    box.classList.add("hidden");
+    if (btnRun) btnRun.disabled = false;
+    if (btnCancel) btnCancel.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  if (btnRun) btnRun.disabled = true;
+  if (btnCancel) btnCancel.classList.remove("hidden");
+  const tot = Math.max(1, Number(ev.total_samples || 3));
+  const done = Math.min(tot, Number(ev.completed_samples || 0));
+  const pct = ev.stage === "scoring" ? 90 : Math.max(12, Math.round((done / tot) * 80));
+  document.getElementById("vfyProgTitle").textContent = `${ev.target_label || ""} · ${ev.claimed_model || ""}`;
+  document.getElementById("vfyProgCount").textContent = ev.stage === "scoring" ? "打分中" : `${done} / ${tot}`;
+  document.getElementById("vfyProgFill").style.width = `${pct}%`;
+  document.getElementById("vfyProgMsg").textContent = ev.message || "正在探测…";
+}
+
+function openVerifySettings() {
+  switchTab("settings");
+  switchSettingsSub("verify");
+}
+window.openVerifySettings = openVerifySettings;
+
+function syncVerifyApiSelectionUI() {
+  const pid = (document.getElementById("vfyProfileSelect") || {}).value || "";
+  const prof = (state.verify && state.verify.profiles || []).find((p) => p.id === pid);
+  const sumBox = document.getElementById("vfyApiSavedSummary");
+  const sumTxt = document.getElementById("vfyApiSavedSummaryText");
+  const tempFields = document.getElementById("vfyApiTempFields");
+  if (prof) {
+    if (sumBox) sumBox.classList.remove("hidden");
+    if (tempFields) tempFields.classList.add("hidden");
+    if (sumTxt) {
+      sumTxt.textContent = `${prof.name} · ${prof.base_url} · ${prof.api_format}${prof.has_keychain_key ? " · 🔑 Keychain 已托管" : " · ⚠ 未配置密钥"}`;
+    }
+    document.getElementById("vfyApiBaseUrl").value = prof.base_url || "";
+    document.getElementById("vfyApiFormat").value = prof.api_format || "responses";
+    if (prof.default_model) document.getElementById("vfyApiModel").value = prof.default_model;
+    document.getElementById("vfyApiEffort").value = prof.default_effort || "";
+    document.getElementById("vfyApiKey").value = "";
+  } else {
+    if (sumBox) sumBox.classList.add("hidden");
+    if (tempFields) tempFields.classList.remove("hidden");
+  }
+  syncVerifyApiModelHints();
+}
+
+function editVerifySettingsProfile(pid) {
+  const prof = (state.verify && state.verify.profiles || []).find((p) => p.id === pid);
+  if (!prof) return;
+  document.getElementById("vfySetProfId").value = prof.id;
+  document.getElementById("vfySetProfName").value = prof.name || "";
+  document.getElementById("vfySetProfBaseUrl").value = prof.base_url || "";
+  document.getElementById("vfySetProfFormat").value = prof.api_format || "responses";
+  document.getElementById("vfySetProfModel").value = prof.default_model || "";
+  document.getElementById("vfySetProfKey").value = "";
+  document.getElementById("vfySetProfName").focus();
+}
+window.editVerifySettingsProfile = editVerifySettingsProfile;
+
+function deleteVerifySettingsProfile(pid) {
+  if (!pid) return;
+  postNative({ action: "deleteVerifyProfile", id: pid });
+  if (document.getElementById("vfySetProfId").value === pid) {
+    document.getElementById("btnVfySetResetProfile").click();
+  }
+  showToast("已删除配置及对应 Keychain 密钥");
+}
+window.deleteVerifySettingsProfile = deleteVerifySettingsProfile;
+
+function renderVerifySettings(ov) {
+  if (!ov) return;
+  const env = ov.env || {};
+  const strat = ov.strategy || {
+    exclude_probe_sessions: ov.exclude_probe_sessions !== false,
+    show_verify_tab: true,
+    default_samples: 3,
+    timeout_sec: 120,
+    default_tokenizer: false,
+    default_image_mode: false,
+  };
+
+  // Top bar badge & runner pill in Settings -> Verify Integration
+  const badge = document.getElementById("vfySetBadge");
+  const rPill = document.getElementById("vfySetRunnerPill");
+  if (badge) {
+    badge.className = "bridge-status-pill " + (env.runner_mode === "fpd" ? "bs-ok" : (env.ready ? "bs-warn" : "bs-err"));
+    badge.textContent = env.runner_mode === "fpd"
+      ? "fpd 全局就绪 ✓"
+      : (env.ready ? `${env.runner_mode} 按需就绪` : "引擎未就绪");
+  }
+  if (rPill) {
+    rPill.textContent = env.node_version ? `Node ${env.node_version}` : (env.runner_mode || "-");
+  }
+
+  // Card 1: Env pills & install hint
+  const pills = [];
+  if (env.runner_mode === "fpd") pills.push(`<span class="vfy-pill ok">✓ fpd 全局已装</span>`);
+  else if (env.runner_mode === "bunx" || env.runner_mode === "npx") pills.push(`<span class="vfy-pill warn">⚡ ${esc(env.runner_mode)} 模式</span>`);
+  else pills.push(`<span class="vfy-pill err">✕ 未检测到 Node/fpd</span>`);
+  if (env.node_version) pills.push(`<span class="vfy-pill">Node ${esc(env.node_version)}</span>`);
+  [["Pi", env.pi_path], ["Claude", env.claude_path], ["Codex", env.codex_path], ["AGY", env.agy_path]].forEach(([lbl, p]) => {
+    pills.push(`<span class="vfy-pill ${p ? "ok" : ""}" title="${esc(p || "未检测到")}">${p ? "✓" : "–"} ${lbl}</span>`);
+  });
+  const setEnvBox = document.getElementById("vfySetEnvPills");
+  if (setEnvBox) setEnvBox.innerHTML = pills.join("");
+  const hintEl = document.getElementById("vfySetEnvHint");
+  if (hintEl) {
+    hintEl.textContent = env.runner_mode === "fpd"
+      ? `全局二进制：${env.fpd_binary || "fpd"}（点击「一键安装 / 更新」可升级最新指纹库）`
+      : (env.ready
+          ? `当前通过 ${env.runner_mode} 按需拉取 lmfpd；建议全局安装免去冷启动耗时。`
+          : "未检测到 Node.js / Bun，请先安装 Node 18+ 后执行 npm install -g lmfpd。");
+  }
+
+  // Card 2: Strategy toggles & defaults
+  const elEx = document.getElementById("vfySetExcludeProbes");
+  const elShow = document.getElementById("vfySetShowTab");
+  const elTok = document.getElementById("vfySetDefTokenizer");
+  const elImg = document.getElementById("vfySetDefImage");
+  const elSam = document.getElementById("vfySetSamples");
+  const elTmo = document.getElementById("vfySetTimeout");
+  if (elEx) elEx.checked = strat.exclude_probe_sessions !== false;
+  if (elShow) elShow.checked = strat.show_verify_tab !== false;
+  if (elTok) elTok.checked = Boolean(strat.default_tokenizer);
+  if (elImg) elImg.checked = Boolean(strat.default_image_mode);
+  if (elSam) elSam.value = String(strat.default_samples || 3);
+  if (elTmo) elTmo.value = String(strat.timeout_sec || 120);
+
+  // Apply defaults to main run checkboxes once (or when strategy updated)
+  if (!state.vfyApiOptTouched) {
+    const optTok = document.getElementById("vfyOptTokenizer");
+    const optImg = document.getElementById("vfyOptImage");
+    if (optTok) optTok.checked = Boolean(strat.default_tokenizer);
+    if (optImg) optImg.checked = Boolean(strat.default_image_mode);
+  }
+
+  // Sync top nav tab visibility
+  const tabBtn = document.getElementById("tabBtnVerify");
+  if (tabBtn) tabBtn.classList.toggle("hidden", strat.show_verify_tab === false);
+
+  // Sync main tab compact policy hint
+  const pHint = document.getElementById("vfyPolicyHint");
+  if (pHint) {
+    pHint.textContent = `⚠ 当前策略：每次 ${strat.default_samples || 3} 轮挑战 · 超时 ${strat.timeout_sec || 120}s · ${strat.exclude_probe_sessions !== false ? "主统计已自动剔除探针" : "主统计包含探针"}（可在 ⚙ 验真设置 调整）`;
+  }
+
+  // Card 3: Keychain Profiles list
+  const listEl = document.getElementById("vfySetProfileList");
+  if (listEl) {
+    const profs = ov.profiles || [];
+    if (!profs.length) {
+      listEl.innerHTML = `<div class="muted" style="font-size:11.5px;padding:6px 0">暂无已保存的第三方 API 配置，可在下方新增。</div>`;
+    } else {
+      listEl.innerHTML = profs.map((p) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface)">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+              ${esc(p.name)} <span class="vfy-pill ${p.has_keychain_key ? "ok" : "warn"}" style="font-size:10px;padding:1px 5px">${p.has_keychain_key ? "🔑 Keychain" : "无密钥"}</span>
+            </div>
+            <div class="muted mono" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.api_format)} · ${esc(p.base_url)}</div>
+          </div>
+          <div style="display:flex;gap:4px;flex-shrink:0">
+            <button type="button" class="btn btn-sm" onclick="editVerifySettingsProfile('${esc(p.id)}')" style="padding:2px 7px;font-size:11px">编辑</button>
+            <button type="button" class="btn btn-sm" onclick="deleteVerifySettingsProfile('${esc(p.id)}')" style="padding:2px 7px;font-size:11px;color:var(--rose)">删</button>
+          </div>
+        </div>
+      `).join("");
+    }
+  }
+}
+
+window.__pulseReceiveVerifyInstallResult = function (res) {
+  const btn = document.getElementById("btnVfyInstallLmfpd");
+  if (btn) btn.disabled = false;
+  const logEl = document.getElementById("vfySetInstallLog");
+  if (logEl) {
+    logEl.classList.remove("hidden");
+    logEl.textContent = (res && res.output) ? res.output : ((res && res.message) || "已完成");
+  }
+  showToast((res && res.ok ? "✅ " : "⚠ ") + ((res && res.message) || "安装完成"));
+};
+
+function renderVerifyOverview(ov) {
+  state.verify = ov;
+  hydrateVerifyModelSuggestions();
+  if (!ov) return;
+
+  // 1. Compact engine status badge on main Verify tab
+  const env = ov.env || {};
+  const compactPill = document.getElementById("vfyCompactEnvPill");
+  if (compactPill) {
+    if (env.runner_mode === "fpd") {
+      compactPill.className = "vfy-pill ok";
+      compactPill.textContent = "✓ fpd 就绪";
+    } else if (env.runner_mode === "bunx" || env.runner_mode === "npx") {
+      compactPill.className = "vfy-pill warn";
+      compactPill.textContent = `⚡ ${env.runner_mode} 就绪`;
+    } else {
+      compactPill.className = "vfy-pill err";
+      compactPill.textContent = "✕ 引擎未就绪";
+    }
+  }
+
+  // Render Settings -> Verify Integration cards & strategy sync
+  renderVerifySettings(ov);
+
+  // 2. Nav badge (highlight mismatch count in red, or total if >0)
+  const st = ov.stats || {};
+  const badge = document.getElementById("cntVerify");
+  if (badge) {
+    if ((st.mismatch_count || 0) > 0) {
+      badge.textContent = `偏移 ${st.mismatch_count}`;
+      badge.classList.remove("hidden");
+      badge.style.background = "var(--rose)";
+      badge.style.color = "#fff";
+    } else if ((st.total_runs || 0) > 0) {
+      badge.textContent = String(st.total_runs);
+      badge.classList.remove("hidden");
+      badge.style.background = "";
+      badge.style.color = "";
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+
+  // 3. KPI Statistics Panel
+  document.getElementById("vfyKpiTotal").textContent = fmtExact(st.total_runs || 0);
+  document.getElementById("vfyKpiTargets").textContent = `覆盖 ${st.unique_targets || 0} 个检测目标`;
+  const evalDenom = (st.matched_count || 0) + (st.uncertain_count || 0) + (st.mismatch_count || 0);
+  document.getElementById("vfyKpiRate").textContent = evalDenom > 0 ? `${Number(st.match_rate_pct || 0).toFixed(1)}%` : "-";
+  document.getElementById("vfyKpiBreakdown").textContent =
+    `一致 ${st.matched_count || 0} · 弱置信 ${st.uncertain_count || 0} · 偏移 ${st.mismatch_count || 0} · 未入库 ${st.out_of_bank_count || 0} · 失败 ${st.error_count || 0}`;
+  const totBar = Math.max(1, st.total_runs || 0);
+  const segs = [
+    ["matched", st.matched_count || 0, "#10b981"],
+    ["uncertain", st.uncertain_count || 0, "#f59e0b"],
+    ["mismatch", st.mismatch_count || 0, "#f43f5e"],
+    ["out_of_bank", st.out_of_bank_count || 0, "#0ea5e9"],
+    ["error", st.error_count || 0, "#64748b"],
+  ].filter((x) => x[1] > 0);
+  document.getElementById("vfyPropBar").innerHTML = segs.map(([, cnt, col]) =>
+    `<div style="width:${(cnt / totBar) * 100}%;background:${col}"></div>`
+  ).join("");
+
+  const misEl = document.getElementById("vfyKpiMismatch");
+  misEl.textContent = String(st.mismatch_count || 0);
+  misEl.style.color = (st.mismatch_count || 0) > 0 ? "var(--rose)" : "var(--green)";
+  document.getElementById("vfyKpiLastMismatch").textContent = st.last_mismatch_at
+    ? `最近: ${st.last_mismatch_at} · ${st.last_mismatch_detail || ""}`
+    : "近期未发现高置信度模型偏移";
+
+  document.getElementById("vfyKpiConf").textContent = (st.avg_confidence_pct || 0) > 0 ? `${Number(st.avg_confidence_pct).toFixed(1)}%` : "-";
+  const tokTxt = (st.tokenizer_runs || 0) > 0 ? `Tokenizer ${Number(st.tokenizer_pass_pct || 0).toFixed(0)}% (${st.tokenizer_match_count}/${st.tokenizer_runs})` : "Tokenizer 未启用";
+  document.getElementById("vfyKpiDur").textContent = `均耗时 ${(st.avg_duration_sec || 0) > 0 ? st.avg_duration_sec + "s" : "-"} · ${tokTxt}`;
+
+  // 4. API Profiles selector (main Verify tab)
+  const profSel = document.getElementById("vfyProfileSelect");
+  if (profSel) {
+    const prev = profSel.value;
+    const profs = ov.profiles || [];
+    profSel.innerHTML = `<option value="">+ 临时填写端点</option>` + profs.map((p) =>
+      `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.api_format)}${p.has_keychain_key ? " · 🔑" : ""})</option>`
+    ).join("");
+    if (profs.some((p) => p.id === prev)) profSel.value = prev;
+    syncVerifyApiSelectionUI();
+  }
+
+  // 5. Target filter options (populated from unfiltered available_targets so selecting one target never hides others)
+  const tfSel = document.getElementById("vfyTargetFilter");
+  if (tfSel) {
+    const prevT = tfSel.value || "all";
+    const tMap = new Map();
+    const avail = ov.available_targets || [];
+    if (avail.length) {
+      avail.forEach((t) => { if (t && t.id && !tMap.has(t.id)) tMap.set(t.id, t.label || t.id); });
+    } else {
+      (ov.timeline || []).forEach((r) => { if (!tMap.has(r.target_id)) tMap.set(r.target_id, r.target_label); });
+    }
+    const opts = [`<option value="all">全部目标</option>`];
+    tMap.forEach((lbl, tid) => opts.push(`<option value="${esc(tid)}">${esc(lbl)}</option>`));
+    tfSel.innerHTML = opts.join("");
+    if (prevT === "all" || tMap.has(prevT)) tfSel.value = prevT;
+  }
+
+  renderVerifyProgress(ov.active_job);
+  renderVerifyTimeline(ov.timeline || []);
+  renderVerifyDriftTracks(ov.drift_tracks || []);
+}
+
+function renderVerifyTimeline(items) {
+  const box = document.getElementById("vfyTimelineBox");
+  if (!box) return;
+  if (!items.length) {
+    box.innerHTML = `<div class="empty">暂无符合条件的模型验真记录 — 点击上方「开始模型验真」或在终端运行 <code>agent-pulse verify</code></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="vfy-timeline">` + items.map((r) => {
+    const m = VERIFY_VERDICT_META[r.verdict] || VERIFY_VERDICT_META.error;
+    const pred = r.top_prediction_name || r.top_prediction || "-";
+    const prob = r.top_probability != null ? `${(r.top_probability * 100).toFixed(1)}%` : "-";
+    const tokPill = r.tokenizer && r.tokenizer.enabled
+      ? `<span class="vfy-pill ${r.tokenizer.status === "match" ? "ok" : (r.tokenizer.status === "mismatch" ? "err" : "warn")}">Tok: ${esc(r.tokenizer.status)}</span>`
+      : "";
+    const imgPill = r.image_mode ? `<span class="vfy-pill">🖼 Image</span>` : "";
+    const effPill = r.effort ? `<span class="vfy-pill">${esc(r.effort)}</span>` : "";
+    const validSamples = (r.samples || []).filter((s) => s.state === "complete" || s.state === "truncated").length;
+    const totalSamples = (r.samples || []).length || 3;
+    return `
+      <div class="vfy-tl-item verdict-${esc(r.verdict)}" onclick="openVerifyDetail('${esc(r.id)}')">
+        <span class="vfy-tl-dot ${m.dot}"></span>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            ${verifyBadgeHtml(r.verdict)}
+            <span class="tag tag-${esc(r.target_kind === "api" ? "agy-app" : (r.target_kind === "agy" ? "agy-cli" : r.target_kind))}">${esc(r.target_label)}</span>
+            <span class="mono" style="font-weight:700">${esc(r.claimed_model)}</span>
+            <span class="muted">→</span>
+            <span style="font-weight:600;color:${r.verdict === "mismatch" ? "var(--rose)" : "var(--text)"}">${esc(pred)}</span>
+            <span class="mono muted">(${prob})</span>
+            ${effPill}${tokPill}${imgPill}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="mono muted" style="font-size:11px">${validSamples}/${totalSamples} 样本 · ${r.duration_sec}s · ${esc(r.timestamp_text)}</span>
+            <button class="btn btn-sm" onclick="event.stopPropagation(); retestVerifyRecord('${esc(r.id)}')" title="按相同参数再次检测">↻ 复测</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:5px">${esc(r.verdict_reason || "")}</div>
+      </div>`;
+  }).join("") + `</div>`;
+}
+
+function renderVerifyDriftTracks(tracks) {
+  const box = document.getElementById("vfyDriftBox");
+  if (!box) return;
+  if (!tracks.length) {
+    box.innerHTML = `<div class="empty">暂无目标漂移轨数据 — 对同一渠道/模型多次验真后，这里将按时间连线呈现是否发生降智或路由漂移</div>`;
+    return;
+  }
+  box.innerHTML = tracks.map((t) => {
+    const nodesHtml = (t.points || []).map((pt, idx) => {
+      const m = VERIFY_VERDICT_META[pt.verdict] || VERIFY_VERDICT_META.error;
+      const prob = pt.top_probability != null ? `${(pt.top_probability * 100).toFixed(0)}%` : "-";
+      const pred = pt.top_prediction_name || pt.top_prediction || "-";
+      const arrow = idx > 0 ? `<span class="vfy-track-arrow">→</span>` : "";
+      const driftTag = pt.drift_from_previous ? `<span style="color:var(--rose);font-weight:700">⚡ 漂移</span>` : "";
+      return `${arrow}
+        <div class="vfy-track-node ${pt.drift_from_previous ? "drifted" : ""}" onclick="openVerifyDetail('${esc(pt.record_id)}')" title="${esc(pt.timestamp_text)} · ${esc(pred)} (${prob})">
+          <div style="display:flex;justify-content:space-between;width:100%;align-items:center;gap:4px">
+            <span class="mono muted" style="font-size:10px">${esc((pt.timestamp_text || "").slice(5, 16))}</span>
+            <span style="width:7px;height:7px;border-radius:50%;background:${m.color}"></span>
+          </div>
+          <div style="font-weight:600;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pred)}</div>
+          <div class="mono muted" style="font-size:10.5px">${m.short} · ${prob} ${driftTag}</div>
+        </div>`;
+    }).join("");
+    return `
+      <div class="vfy-track-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${verifyBadgeHtml(t.latest_verdict)}
+            <strong>${esc(t.target_label)}</strong>
+            <span class="mono" style="color:var(--accent)">${esc(t.claimed_model)}</span>
+          </div>
+          <div class="mono muted" style="font-size:11px">
+            共 ${t.runs_count} 次 · 一致 ${t.matched_count} · 偏移 <b style="color:${t.mismatch_count > 0 ? "var(--rose)" : "inherit"}">${t.mismatch_count}</b> · 最新 ${esc(t.latest_at)}
+          </div>
+        </div>
+        <div class="vfy-track-nodes">${nodesHtml}</div>
+      </div>`;
+  }).join("");
+}
+
+function openVerifyDetail(recordId) {
+  if (!state.verify || !Array.isArray(state.verify.timeline)) return;
+  const r = state.verify.timeline.find((x) => x.id === recordId);
+  if (!r) return;
+  state.verifyDetailId = r.id;
+  document.getElementById("vdrBadge").innerHTML = verifyBadgeHtml(r.verdict);
+  document.getElementById("vdrTitle").textContent = `${r.target_label} · ${r.claimed_model}`;
+  document.getElementById("vdrSub").textContent =
+    `${r.timestamp_text} · 归一模型 ${r.normalized_claimed_model}${r.effort ? " · effort=" + r.effort : ""}${r.endpoint_host ? " · " + r.endpoint_host : ""} · 耗时 ${r.duration_sec}s`;
+  document.getElementById("vdrReasonBox").innerHTML = `
+    <div style="font-weight:600;margin-bottom:4px">判定说明</div>
+    <div>${esc(r.verdict_reason || "-")}</div>
+    ${r.probe_session_ids && r.probe_session_ids.length ? `<div class="muted mono" style="font-size:11px;margin-top:6px">已登记隔离探针会话: ${esc(r.probe_session_ids.join(", "))}</div>` : ""}`;
+  document.getElementById("vdrBankInfo").textContent =
+    `参考库 ${r.bank_model_count || 0} 模型${r.claimed_in_bank ? "（标称已入库）" : "（标称未入库）"}`;
+
+  const cands = r.candidates || [];
+  document.getElementById("vdrCandidatesBox").innerHTML = cands.length
+    ? cands.map((c, i) => {
+        const pct = c.probability != null ? Math.max(0, Math.min(100, c.probability * 100)) : 0;
+        const pStr = c.probability != null ? `${pct.toFixed(1)}%` : "-";
+        const isClaimed = c.model === r.normalized_claimed_model;
+        return `
+          <div class="vfy-cand-row">
+            <div style="display:flex;justify-content:space-between;font-size:12px">
+              <span><b>#${i + 1}</b> ${esc(c.display_name)} <span class="mono muted">(${esc(c.model)})</span> ${isClaimed ? '<span class="vfy-pill ok">标称</span>' : ""}</span>
+              <span class="mono"><b>${pStr}</b> · score ${Number(c.score || 0).toFixed(3)}</span>
+            </div>
+            <div class="vfy-cand-bar"><div class="vfy-cand-fill" style="width:${pct}%;background:${i === 0 ? (r.verdict === "mismatch" ? "#f43f5e" : "#10b981") : "#6366f1"}"></div></div>
+          </div>`;
+      }).join("")
+    : `<div class="empty">无指纹候选打分</div>`;
+
+  const tok = r.tokenizer;
+  document.getElementById("vdrTokSummary").textContent = tok && tok.enabled
+    ? `Tokenizer: [${tok.status}] ${tok.top_tokenizer || "-"}`
+    : "Tokenizer 探针未启用";
+
+  const samples = r.samples || [];
+  document.getElementById("vdrSamplesBody").innerHTML = samples.length
+    ? samples.map((s) => `
+        <tr>
+          <td class="mono">#${s.index}</td>
+          <td><span class="vfy-pill ${s.state === "complete" || s.state === "truncated" ? "ok" : "err"}">${esc(s.state)}</span></td>
+          <td class="num mono">${s.parsed_numbers} / ${s.expected_count}</td>
+          <td class="num mono">${s.duration_sec != null ? s.duration_sec + "s" : "-"}</td>
+          <td class="num mono" style="color:${s.tool_calls_detected > 0 ? "var(--rose)" : "inherit"}">${s.tool_calls_detected || 0}</td>
+          <td class="muted" style="font-size:11.5px">${esc(s.error || "有效")}</td>
+        </tr>`).join("")
+    : `<tr><td colspan="6" class="empty">无样本明细</td></tr>`;
+
+  document.getElementById("verifyDrawerMask").classList.remove("hidden");
+}
+window.openVerifyDetail = openVerifyDetail;
+
+function retestVerifyRecord(recordId) {
+  if (!state.verify || !Array.isArray(state.verify.timeline)) return;
+  const r = state.verify.timeline.find((x) => x.id === recordId);
+  if (!r) return;
+  document.getElementById("verifyDrawerMask").classList.add("hidden");
+  if (r.target_kind === "api") {
+    const prof = (state.verify.profiles || []).find((p) => p.id === r.profile_id);
+    if (!prof && !document.getElementById("vfyApiBaseUrl").value.trim()) {
+      showToast("请先选择或填写该 HTTP API 的 Base URL 与 Key");
+      return;
+    }
+    postNative({
+      action: "runVerify",
+      targetKind: "api",
+      profileId: prof ? prof.id : "",
+      profileName: prof ? prof.name : "",
+      baseUrl: prof ? prof.base_url : document.getElementById("vfyApiBaseUrl").value.trim(),
+      apiFormat: r.api_format || (prof ? prof.api_format : "responses"),
+      apiKey: document.getElementById("vfyApiKey").value.trim(),
+      claimedModel: r.claimed_model,
+      effort: r.effort || "",
+      enableTokenizer: Boolean(r.tokenizer && r.tokenizer.enabled),
+      enableImageMode: Boolean(r.image_mode),
+    });
+  } else {
+    postNative({
+      action: "runVerify",
+      targetKind: r.target_kind,
+      claimedModel: r.claimed_model,
+      effort: r.effort || "",
+    });
+  }
+  showToast(`已启动复测：${r.target_label} · ${r.claimed_model}`);
+}
+window.retestVerifyRecord = retestVerifyRecord;
+
+window.__pulseReceiveVerify = function (ov) {
+  renderVerifyOverview(ov);
+};
+window.__pulseVerifyProgress = function (ev) {
+  renderVerifyProgress(ev);
+};
+window.__pulseVerifyFinished = function (rec) {
+  if (!rec) return;
+  const m = VERIFY_VERDICT_META[rec.verdict] || VERIFY_VERDICT_META.error;
+  showToast(`验真完成 [${m.short}] ${rec.claimed_model} → ${rec.top_prediction_name || rec.top_prediction || "-"}`);
+};
+
+// Verify tab event listeners
+document.querySelectorAll("#vfyModeSeg button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.verifyMode = btn.dataset.vmode;
+    document.querySelectorAll("#vfyModeSeg button").forEach((x) => x.classList.toggle("active", x === btn));
+    document.getElementById("vfyPaneCli").classList.toggle("hidden", state.verifyMode !== "cli");
+    document.getElementById("vfyPaneApi").classList.toggle("hidden", state.verifyMode !== "api");
+  });
+});
+document.querySelectorAll("#vfyViewSeg button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.verifyView = btn.dataset.vview;
+    document.querySelectorAll("#vfyViewSeg button").forEach((x) => x.classList.toggle("active", x === btn));
+    document.getElementById("vfyTimelineBox").classList.toggle("hidden", state.verifyView !== "timeline");
+    document.getElementById("vfyDriftBox").classList.toggle("hidden", state.verifyView !== "tracks");
+  });
+});
+document.getElementById("vfyCliAgent").addEventListener("change", () => {
+  syncVerifyCliModelHints(true);
+});
+document.getElementById("vfyCliModel").addEventListener("input", () => {
+  const cur = document.getElementById("vfyCliModel").value.trim();
+  if (cur !== state.vfyLastAutoModel) state.vfyLastAutoModel = "";
+});
+document.getElementById("btnVfyClearCliModel").addEventListener("click", () => {
+  const inp = document.getElementById("vfyCliModel");
+  if (!inp) return;
+  inp.value = "";
+  state.vfyLastAutoModel = "";
+  inp.focus();
+});
+document.getElementById("vfyCliEffort").addEventListener("change", () => {
+  state.vfyEffortUserTouched = true;
+});
+document.getElementById("vfyApiFormat").addEventListener("change", () => {
+  syncVerifyApiModelHints();
+});
+document.getElementById("btnVfyOpenSettings").addEventListener("click", openVerifySettings);
+document.getElementById("btnVfyManageProfiles").addEventListener("click", openVerifySettings);
+document.getElementById("linkVfyEditProfile").addEventListener("click", () => {
+  const pid = document.getElementById("vfyProfileSelect").value;
+  openVerifySettings();
+  if (pid) editVerifySettingsProfile(pid);
+});
+document.getElementById("vfyProfileSelect").addEventListener("change", () => {
+  syncVerifyApiSelectionUI();
+});
+document.getElementById("vfyOptTokenizer").addEventListener("change", () => { state.vfyApiOptTouched = true; });
+document.getElementById("vfyOptImage").addEventListener("change", () => { state.vfyApiOptTouched = true; });
+
+// Settings -> Verify Integration actions
+document.getElementById("btnVfySetOpenTab").addEventListener("click", () => switchTab("verify"));
+document.getElementById("btnVfySetRefresh").addEventListener("click", () => {
+  postNative({ action: "getVerifyOverview", refreshEnv: true });
+  showToast("正在重新体检本机模型验真环境…");
+});
+document.getElementById("btnVfySetCopyInstall").addEventListener("click", () => {
+  navigator.clipboard.writeText("npm install -g lmfpd").then(() => showToast("已复制：npm install -g lmfpd")).catch(() => showToast("复制失败"));
+});
+document.getElementById("btnVfyInstallLmfpd").addEventListener("click", () => {
+  const btn = document.getElementById("btnVfyInstallLmfpd");
+  if (btn) btn.disabled = true;
+  const logEl = document.getElementById("vfySetInstallLog");
+  if (logEl) {
+    logEl.classList.remove("hidden");
+    logEl.textContent = "正在执行 npm install -g lmfpd@latest，请稍候…";
+  }
+  showToast("开始全局安装 / 更新 lmfpd…");
+  postNative({ action: "installLmfpd" });
+});
+document.getElementById("btnVfySaveStrategy").addEventListener("click", () => {
+  state.vfyApiOptTouched = false;
+  postNative({
+    action: "saveVerifySettings",
+    excludeProbeSessions: Boolean(document.getElementById("vfySetExcludeProbes").checked),
+    showVerifyTab: Boolean(document.getElementById("vfySetShowTab").checked),
+    defaultSamples: Number(document.getElementById("vfySetSamples").value || 3),
+    timeoutSec: Number(document.getElementById("vfySetTimeout").value || 120),
+    defaultTokenizer: Boolean(document.getElementById("vfySetDefTokenizer").checked),
+    defaultImageMode: Boolean(document.getElementById("vfySetDefImage").checked),
+  });
+  showToast("模型验真策略已保存并生效");
+});
+document.getElementById("btnVfySetExport").addEventListener("click", () => {
+  postNative({ action: "exportVerifyJSON" });
+});
+document.getElementById("btnVfySetClear").addEventListener("click", () => {
+  if (!state.verify || !(state.verify.timeline || []).length) { showToast("暂无可清空的历史记录"); return; }
+  if (!confirm("确定清空全部本地模型验真历史吗？")) return;
+  postNative({ action: "clearVerifyHistory" });
+  showToast("已清空本地验真历史");
+});
+document.getElementById("btnVfySetSaveProfile").addEventListener("click", () => {
+  const name = document.getElementById("vfySetProfName").value.trim();
+  const baseUrl = document.getElementById("vfySetProfBaseUrl").value.trim();
+  if (!name || !baseUrl) { showToast("请填写配置名称与 Base URL"); return; }
+  postNative({
+    action: "saveVerifyProfile",
+    id: document.getElementById("vfySetProfId").value || "",
+    name,
+    baseUrl,
+    apiFormat: document.getElementById("vfySetProfFormat").value,
+    defaultModel: document.getElementById("vfySetProfModel").value.trim(),
+    defaultEffort: "",
+    apiKey: document.getElementById("vfySetProfKey").value.trim(),
+  });
+  document.getElementById("btnVfySetResetProfile").click();
+  showToast("已保存至 macOS Keychain 密钥库");
+});
+document.getElementById("btnVfySetResetProfile").addEventListener("click", () => {
+  document.getElementById("vfySetProfId").value = "";
+  document.getElementById("vfySetProfName").value = "";
+  document.getElementById("vfySetProfBaseUrl").value = "";
+  document.getElementById("vfySetProfFormat").value = "responses";
+  document.getElementById("vfySetProfModel").value = "";
+  document.getElementById("vfySetProfKey").value = "";
+});
+document.getElementById("btnVfyRun").addEventListener("click", () => {
+  if (state.verifyMode === "cli") {
+    const agent = document.getElementById("vfyCliAgent").value;
+    const model = document.getElementById("vfyCliModel").value.trim();
+    const effort = document.getElementById("vfyCliEffort").value;
+    if (!model) { showToast("请输入要验真的标称模型名"); return; }
+    postNative({ action: "runVerify", targetKind: agent, claimedModel: model, effort });
+  } else {
+    const pid = document.getElementById("vfyProfileSelect").value;
+    const prof = (state.verify && state.verify.profiles || []).find((p) => p.id === pid);
+    const baseUrl = prof ? prof.base_url : document.getElementById("vfyApiBaseUrl").value.trim();
+    const model = document.getElementById("vfyApiModel").value.trim();
+    if (!baseUrl && !pid) { showToast("请填写临时 Base URL 或选择密钥库配置"); return; }
+    if (!model) { showToast("请输入要验真的标称模型名"); return; }
+    postNative({
+      action: "runVerify",
+      targetKind: "api",
+      profileId: pid,
+      profileName: prof ? prof.name : "",
+      baseUrl,
+      apiFormat: prof ? prof.api_format : document.getElementById("vfyApiFormat").value,
+      apiKey: prof ? "" : document.getElementById("vfyApiKey").value.trim(),
+      claimedModel: model,
+      effort: document.getElementById("vfyApiEffort").value,
+      enableTokenizer: document.getElementById("vfyOptTokenizer").checked,
+      enableImageMode: document.getElementById("vfyOptImage").checked,
+    });
+  }
+});
+document.getElementById("btnVfyCancel").addEventListener("click", () => {
+  postNative({ action: "cancelVerify" });
+  showToast("已发送取消信号");
+});
+document.getElementById("vfyTargetFilter").addEventListener("change", (ev) => {
+  postNative({ action: "getVerifyOverview", targetFilter: ev.target.value, verdictFilter: document.getElementById("vfyVerdictFilter").value });
+});
+document.getElementById("vfyVerdictFilter").addEventListener("change", (ev) => {
+  postNative({ action: "getVerifyOverview", targetFilter: document.getElementById("vfyTargetFilter").value, verdictFilter: ev.target.value });
+});
+document.getElementById("btnVfyExportAll").addEventListener("click", () => {
+  postNative({ action: "exportVerifyJSON" });
+});
+document.getElementById("btnCloseVerifyDrawer").addEventListener("click", () => {
+  document.getElementById("verifyDrawerMask").classList.add("hidden");
+});
+document.getElementById("verifyDrawerMask").addEventListener("click", (ev) => {
+  if (ev.target.id === "verifyDrawerMask") document.getElementById("verifyDrawerMask").classList.add("hidden");
+});
+document.getElementById("btnVdrRetest").addEventListener("click", () => {
+  if (state.verifyDetailId) retestVerifyRecord(state.verifyDetailId);
+});
+document.getElementById("btnVdrExport").addEventListener("click", () => {
+  if (state.verifyDetailId) postNative({ action: "exportVerifyJSON", recordId: state.verifyDetailId });
+});
+document.getElementById("btnVdrDelete").addEventListener("click", () => {
+  if (!state.verifyDetailId) return;
+  postNative({ action: "deleteVerifyRecord", id: state.verifyDetailId });
+  document.getElementById("verifyDrawerMask").classList.add("hidden");
+  showToast("已删除该验真记录");
+});
+
 requestStats();
+postNative({ action: "getVerifyOverview", refreshEnv: true });
 </script>
 </body>
 </html>

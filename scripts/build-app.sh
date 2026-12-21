@@ -5,14 +5,30 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/build"
 APP_BUNDLE="$BUILD_DIR/AgentPulse.app"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-VERSION="${AGENT_PULSE_VERSION:-0.7.0}"
+BUILD_ARCH="${BUILD_ARCH:-native}"
+VERSION="${AGENT_PULSE_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  VERSION="$(sed -nE 's/.*public static let version = "([^"]+)".*/\1/p' "$ROOT/Sources/AgentPulseCore/Models.swift" | head -n 1)"
+fi
+VERSION="${VERSION:-0.9.0}"
 
 cd "$ROOT"
 
-echo "[1/4] Building Swift release targets..."
-swift build -c release
-
-BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "[1/4] Building Swift release targets (arch=$BUILD_ARCH, version=$VERSION)..."
+case "$BUILD_ARCH" in
+  universal)
+    swift build -c release --arch arm64 --arch x86_64
+    BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+    ;;
+  arm64|x86_64)
+    swift build -c release --arch "$BUILD_ARCH"
+    BIN_DIR="$(swift build -c release --arch "$BUILD_ARCH" --show-bin-path)"
+    ;;
+  *)
+    swift build -c release
+    BIN_DIR="$(swift build -c release --show-bin-path)"
+    ;;
+esac
 mkdir -p "$BUILD_DIR"
 
 echo "[2/4] Assembling $APP_BUNDLE..."
@@ -22,6 +38,9 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/AgentPulseApp" "$APP_BUNDLE/Contents/MacOS/AgentPulseApp"
 cp "$BIN_DIR/agent-pulse" "$BUILD_DIR/agent-pulse"
 cp "$ROOT/Sources/AgentPulseApp/Resources/dashboard.html" "$APP_BUNDLE/Contents/Resources/dashboard.html"
+if [ -f "$ROOT/CHANGELOG.md" ]; then
+  cp "$ROOT/CHANGELOG.md" "$APP_BUNDLE/Contents/Resources/CHANGELOG.md"
+fi
 
 # Generate clean vector-rendered macOS app icon (.icns) using Swift CoreGraphics + iconutil
 ICONSET="$BUILD_DIR/AppIcon.iconset"

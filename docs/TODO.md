@@ -38,12 +38,9 @@ Last updated: 2026-12-21
 ## 3. AgentPulse 独立桌面端当前与后续任务
 
 - [x] `v0.6.0`：接入 Gemini Task Bridge 实时监控、轻控制、`diagnostic*.log` 客户端遥测、AX 用量限额双进度条与 3 步引导向导。
-- [ ] `v0.7.0`（进行中）：
-  - [ ] 全局布局重构（对标 Antigravity Manager 单行 54px 统一顶栏 + 5 项居中胶囊主导航 + 筛选条与实时速率横幅按页严格显隐）。
-  - [ ] 设置页重构为 4 项二级胶囊分段（`常规偏好` / `模型单价` / `Bridge 集成与 Skill` / `存储与关于`），引入原生质感 Toggle 与整宽单价表。
-  - [ ] Bridge 版本对比 + 远端 `CHANGELOG.md` 预览 + 一键升级（自动识别本机源码目录）。
-  - [ ] 分 AI 工具（Antigravity / Claude Code / Codex）**MCP + Skill 双状态检测与一键配置**（统一软链单一真源）。
-  - [ ] 内置 **`SKILL.md` 预览 / 编辑抽屉**（Markdown 渲染预览 + 源码编辑 + 自动 `.bak` 备份 + 一键还原）。
+- [x] `v0.7.0`：全局极简控制台重构（单行顶栏 + 二级分段 + 原生 Toggle）、Bridge 远端版本检测与一键升级、分宿主 `MCP + Skill` 双配置与内置 `SKILL.md` 编辑器抽屉。
+- [x] `v0.8.0`：原生可交互 macOS 系统通知（`NotificationEngine` 跃迁与冷却引擎 + Gemini.app 确认直达 + 防双弹窗联动）、独立「仅同步 Skill」操作、Universal macOS DMG/ZIP 自动发布流水线。
+- [x] `v0.9.0`：集成 **Ikaleio/dubias (`lmfpd`) 模型指纹验真（方案 A+）**（第三方 HTTP API + macOS Keychain 密钥库 + 本机 4 大 CLI 无工具隔离采集 + 按 Agent 联动模型候选 + 5 态判定 + 自发探针自动排除 + 统计面板与全局时间轴/漂移轨双视图 + `设置 → 模型验真集成` 三卡片配置中心 + `agent-pulse verify` CLI），以及状态栏右键快捷菜单、`⌥+左键` 直达与内置 `CHANGELOG.md` 更新记录。
 - [ ] 后续可选增强：
   - [ ] 读取 `Gemini.app` `app-settings.store` 只读校验推荐任务开关（`ZENABLEADVANCEDBACKUPS` / `ZPREVENTSLEEPDURINGTASKS`）并在 Bridge 面板提示。
   - [ ] 如用户需要，由 `gemini-task-bridge` 在派发时顺手采集 UI 模型档位名（`Fast` / `Thinking` / `Pro`）写入 `ledger.json`。

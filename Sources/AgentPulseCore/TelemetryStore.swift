@@ -77,6 +77,7 @@ public final class TelemetryStore {
     public let pricing: PricingCatalog
     public let settingsStore: SettingsStore
     public let bridgeStore: BridgeStore
+    public let verifyStore: VerifyStore
 
     private let lock = NSLock()
     private var turnsByKey: [String: TurnRecord] = [:]
@@ -109,12 +110,14 @@ public final class TelemetryStore {
         paths: TelemetryPaths = .defaultHome(),
         pricing: PricingCatalog = PricingCatalog(),
         settingsStore: SettingsStore = SettingsStore(),
-        bridgeStore: BridgeStore = BridgeStore()
+        bridgeStore: BridgeStore = BridgeStore(),
+        verifyStore: VerifyStore = VerifyStore()
     ) {
         self.paths = paths
         self.pricing = pricing
         self.settingsStore = settingsStore
         self.bridgeStore = bridgeStore
+        self.verifyStore = verifyStore
     }
 
     deinit {
@@ -1003,13 +1006,15 @@ public final class TelemetryStore {
         now: Date = Date()
     ) -> DashboardPayload {
         lock.lock()
-        let allTurns = Array(turnsByKey.values)
+        let rawTurns = Array(turnsByKey.values)
         let tracked = fileCursors.count + jsonFileSignatures.count + (openCodeDbMtime > 0 ? 1 : 0)
         let orcaDirs = orcaSessionDirCount
         let scanMs = lastScanDurationMs
         lock.unlock()
 
         let settings = settingsStore.get()
+        let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
+        let allTurns = excludedProbeIds.isEmpty ? rawTurns : rawTurns.filter { !excludedProbeIds.contains($0.conversationId) }
         let mutedSet = Set(settings.mutedAlertIds)
 
         let cal = Calendar.current
@@ -1245,8 +1250,11 @@ public final class TelemetryStore {
 
     public func livePulse(sourceFilter: String = "all", hostFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
         lock.lock()
-        let allTurns = Array(turnsByKey.values)
+        let rawTurns = Array(turnsByKey.values)
         lock.unlock()
+        let settings = settingsStore.get()
+        let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
+        let allTurns = excludedProbeIds.isEmpty ? rawTurns : rawTurns.filter { !excludedProbeIds.contains($0.conversationId) }
         let fullFmt = DateFormatter()
         fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
@@ -1941,6 +1949,50 @@ public final class TelemetryStore {
             return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         return s
+    }
+
+    /// Returns distinct models observed in telemetry grouped by verify agent key (`codex`, `pi`, `claude`, `agy`),
+    /// sorted by most-recently-used then request count descending.
+    public func recentModelsByVerifyAgent() -> [String: [String]] {
+        lock.lock()
+        let allTurns = Array(turnsByKey.values)
+        lock.unlock()
+
+        var buckets: [String: [String: (lastTs: TimeInterval, count: Int)]] = [:]
+        for t in allTurns {
+            let model = t.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !model.isEmpty, model.lowercased() != "unknown" else { continue }
+            let agentKey: String
+            switch t.source {
+            case .codex, .codexOrca:
+                agentKey = "codex"
+            case .pi, .piOrca:
+                agentKey = "pi"
+            case .claudeCode, .claudeOrca:
+                agentKey = "claude"
+            case .agyApp, .agyOrca, .agyCli, .agyIde:
+                agentKey = "agy"
+            default:
+                continue
+            }
+            var mMap = buckets[agentKey] ?? [:]
+            if let prev = mMap[model] {
+                mMap[model] = (max(prev.lastTs, t.timestamp), prev.count + 1)
+            } else {
+                mMap[model] = (t.timestamp, 1)
+            }
+            buckets[agentKey] = mMap
+        }
+
+        var result: [String: [String]] = [:]
+        for (k, mMap) in buckets {
+            result[k] = mMap.sorted { a, b in
+                if a.value.lastTs != b.value.lastTs { return a.value.lastTs > b.value.lastTs }
+                if a.value.count != b.value.count { return a.value.count > b.value.count }
+                return a.key < b.key
+            }.map { $0.key }
+        }
+        return result
     }
 }
 

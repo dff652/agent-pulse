@@ -2,6 +2,36 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.9.0] - 2026-12-21
+
+### Added
+- **模型指纹验真集成（基于 [Ikaleio/dubias](https://github.com/Ikaleio/dubias) `lmfpd` 松耦合方案 A+）**：
+  - **统一执行器（`ModelVerifyRunner`）**：自动按优先级探测本机全局 `fpd` / `lmfpd`、回退 `bunx --bun lmfpd@latest` 或 `npx -y lmfpd@latest`；同时支持 **第三方 HTTP API**（`responses` / `chatcompletion` / `message` / `gemini`，可选 `--tokenizer` 分词器交叉验证与 `--image` 图像模式）以及 **4 个本机 Agent CLI 隔离探针**（`codex` 直走 Dubias `--codex-cli`；`pi` / `claude` / `agy` 以无工具/无落盘隔离模式采集 3 轮样本后交由 `lmfpd --input --json` 离线打分，支持运行中实时进度推送与手动取消）。
+  - **5 态判定引擎与模型名规范化（`VerifyVerdictEngine`）**：自动剥离路由商前缀、思考强度后缀（`-xhigh` / `:high`）及日期/连字符差异；区分 **`matched`（一致）**、**`uncertain`（存疑）**、**`mismatch`（疑似偏移）**、**`out_of_bank`（未收录参考库，避免新模型误报）** 与 **`error`（执行失败）** 五种状态。
+  - **安全隔离与遥测零污染**：已保存的第三方 API Key 写入 **macOS Keychain**（`Security.framework`，`io.agentpulse.verify.apikey`），绝不落盘明文 JSON，并通过 `API_KEY` 环境变量注入子进程（不出现在 CLI 参数中）；`verify-history.json`（上限 500 条）与 `verify-profiles.json` 严格采用 `0o600` 权限；`TelemetryStore` 默认自动排除 AgentPulse 自发验真探针会话（`excludeVerifyProbeSessions = true`，可随时在界面切换）。
+  - **主大盘 `🔍 模型验真` 工作台 + `⚙ 设置 → 模型验真集成` 双区拆分（对齐 Gemini Bridge 架构）**：
+    - **主 Tab `🔍 模型验真`（高频工作台）**：聚焦 4 卡 KPI 统计面板 + 5 色状态占比条、精简发起条（含紧凑引擎就绪徽章与 `⚙ 验真设置` 直达入口；按 Agent 联动模型候选与默认档位；API 模式一键点选 Keychain 密钥库配置）以及「🌐 全局时间轴 / 📈 按目标偏移轨迹」双视图与 Top-5 候选指纹抽屉。
+    - **`⚙ 设置 → 模型验真集成`（低频配置三卡片）**：Step 1 Dubias 引擎体检与一键 `npm install -g lmfpd@latest`（含实时日志）；Step 2 探测策略与隔离（探针剔除开关、顶栏 Tab 显隐开关、默认样本轮数 1–3、单轮超时 30–300s、API 默认 Tokenizer/Image 开关、历史导出与清空）；Step 3 macOS Keychain 第三方 API 密钥库集中管理。
+  - **CLI 扩展**：新增 `agent-pulse verify [env|history|--agent <codex|pi|claude|agy> -m <model>|-b <url> -m <model> --format ... [--tokenizer] [--image] [--json]]` 子命令。
+  - **状态栏右键快捷菜单、悬停摘要与 `⌥ + 左键` 直达**：支持左键弹窗、右键/`Ctrl + 左键` 动态原生 `NSMenu`（直达各页、`Gemini Bridge` 整合子菜单、菜单栏显示模式盲切、系统通知/登录自启快捷开关、更新记录与退出）、`⌥ + 左键` 零延迟直达总览，以及多行悬停摘要（Tooltip，开启「仅图标」模式亦可读）。
+  - **应用内更新记录（内置单一真源 `CHANGELOG.md`）**：`scripts/build-app.sh` 自动将根目录 `CHANGELOG.md` 打包进 `AgentPulse.app`，在 `设置 → 关于与更新`、状态栏右键菜单、顶部应用菜单与页脚提供按版本折叠的时间线与更新记录抽屉，并在版本升级后首次启动提供轻量「新版本」入口。
+  - **单测扩展**：新增 `ModelVerify`、`ModelVerifyRunner`、`VerifyModelCatalog`、`VerifyStrategyConfig`、`VerifyStore` 及 `TelemetryStore` 探针会话排除端到端测试，并修复 `NotificationEngine` 冷却恢复断言，单元测试扩展至 **319 项全通过**。
+
+### Changed
+- **全端界面与文案精简统一**：顶栏主导航与设置二级分段统一为纯文字极简风格（移除混用的 Emoji 与符号）；总览卡片精简为 `5 小时滚动窗口` / `7 天滚动窗口` / `等效费用` 并去除无信息量英文尾标；全面对齐主界面、弹窗、顶部应用菜单与状态栏右键菜单术语（`打开总览` / `菜单栏显示` / `系统通知` / `登录时打开` / `设置…`）。
+
+## [v0.8.0] - 2026-12-21
+
+### Added
+- **原生可交互 macOS 系统通知（`UNUserNotificationCenter`）**：
+  - 新增纯 Swift 状态跃迁与冷却引擎 `NotificationEngine`：冷启动静默建立基线（绝不轰炸历史告警），仅对新发生的异常推送通知，并支持按异常类型去重与可配置冷却窗口（默认 15 分钟）。
+  - **Gemini.app 确认直达交互**：`needs_attention` 确认卡片与窗口卡死通知附带 `唤起 Gemini.app` / `打开 Bridge 面板` 快捷按钮，直接点击通知本体即切到 `Gemini.app` 前台；任务超时/失败通知点击直达 `Gemini Bridge` 并展开该任务详情抽屉；同步覆盖守护进程失联、AX 权限缺失、`over quota` 配额超限及 AgentPulse 自身上下文高危/缓存断崖预警。
+  - **设置项与防双弹窗联动**：在 `设置 → 常规偏好` 新增通知总开关、`🔔 测试通知`、Bridge/Token 分项开关、提示音与冷却时间配置；当检测到 `bridge_config.json` 仍开启旧版 `osascript` 通知时，自动展示一键「关闭旧版重复通知」提示条（在 `.config.lock` 下原子写入 `notifications: false`）。
+- **独立「仅同步 Skill」按钮与旧实体目录迁移**：
+  - `设置 → Gemini Bridge 集成 → Step 3` 支持按单个宿主或一键同步全部已检测 AI 工具的 Skill 软链（不改写 MCP 配置），并自动备份迁移旧机器 `~/.agents/skills/gemini-task-bridge` 实体目录。
+- **GitHub Releases 自动化安装包分发（Universal macOS DMG + ZIP）**：
+  - 升级 `scripts/build-app.sh` 支持 `BUILD_ARCH=universal`（Apple Silicon `arm64` + Intel `x86_64` 通用二进制），新增 `scripts/package-release.sh`（自动打包 `.dmg`、`.zip` 与 `SHA256SUMS.txt`）及 `.github/workflows/release.yml`（推送 `v*` 标签自动测试、打包并发布 GitHub Release）。
+
 ## [v0.7.0] - 2026-12-21
 
 ### Changed

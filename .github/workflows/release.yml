@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name to publish (e.g. v0.8.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify embedded dashboard JavaScript syntax
+        run: |
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("Sources/AgentPulseApp/Resources/dashboard.html", "utf8");
+            const m = html.match(/<script>([\s\S]*?)<\/script>/);
+            if (!m) { console.error("No <script> block found"); process.exit(1); }
+            new Function(m[1]);
+            console.log("Dashboard JS syntax OK (" + m[1].length + " chars)");
+          '
+
+      - name: Run unit tests
+        run: swift run agent-pulse-tests
+
+      - name: Build & package universal macOS DMG + ZIP
+        env:
+          AGENT_PULSE_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_ARCH: universal
+        run: bash scripts/package-release.sh
+
+      - name: Extract Release Notes from CHANGELOG.md
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 - <<'PY' > release-notes.md
+          import os, re
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[v?{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, flags=re.M | re.S)
+          body = m.group(1).strip() if m else f"Release {tag}"
+          print(body)
+          print()
+          print("---")
+          print("### 安装说明（macOS 13+ · Apple Silicon & Intel Universal）")
+          print()
+          print(f"- **桌面端推荐**：下载 `AgentPulse-v{ver}-macos-universal.dmg`，双击后将 `AgentPulse.app` 拖入 `Applications`。")
+          print(f"- **含 CLI 打包版**：下载 `AgentPulse-v{ver}-macos-universal.zip`（内置 `AgentPulse.app` 与 `agent-pulse` 命令行工具）。")
+          print("- **首次打开提示「无法验证开发者 / 已损坏」**（开源免费 ad-hoc 签名未公证）：在终端执行一次放行命令即可：")
+          print("  ```bash")
+          print("  xattr -cr /Applications/AgentPulse.app")
+          print("  ```")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "AgentPulse ${TAG}" \
+              --notes-file release-notes.md
+          fi

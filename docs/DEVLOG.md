@@ -1,6 +1,6 @@
-# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.7.0）
+# AgentPulse 开发日志与踩坑复盘（v0.1.0 → v0.9.0）
 
-本文档记录 **AgentPulse** 从零立项到 `v0.7.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
+本文档记录 **AgentPulse** 从零立项到 `v0.9.0` 稳定运行的完整开发进展、核心架构决策、关键踩坑过程与对应解决方案，供后续维护与二次开发参考。
 
 ---
 
@@ -17,12 +17,12 @@
 | :--- | :--- | :--- |
 | 核心遥测引擎 (`AgentPulseCore`) | `Sources/AgentPulseCore/` | 已完成（只读增量扫描 + Protobuf/SQLite 解析 + 设置/定价持久化） |
 | 原生菜单栏 + 桌面端 (`AgentPulseApp`) | `Sources/AgentPulseApp/` → `/Applications/AgentPulse.app` | 已完成（SwiftUI Popover + WKWebView 大盘 + `SMAppService` 自启） |
-| 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `bridge` / `export-csv` / `open`） |
-| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **246 passed, 0 failed** |
-| 构建与安装脚本 | `scripts/build-app.sh`、`scripts/install.sh` | 已完成（含 CoreGraphics 动态生成 `.icns` 图标与旧版清理） |
+| 命令行工具 (`agent-pulse`) | `Sources/AgentPulseCLI/` → `~/.local/bin/agent-pulse` | 已完成（汇总 / `live` / `drilldown` / `bridge` / `verify` / `export-csv` / `open`） |
+| 自动化测试 (`agent-pulse-tests`) | `Sources/AgentPulseTests/main.swift` | **319 passed, 0 failed** |
+| 构建与安装脚本 | `scripts/build-app.sh`、`scripts/install.sh`、`scripts/package-release.sh` | 已完成（含 Universal DMG/ZIP 打包、CoreGraphics `.icns` 图标与旧版清理） |
 | 规划与路线图文档 | `docs/TODO.md` | 已记录（`token-monitor` 调研结论与插件化规划） |
 | GitHub Actions CI | `.github/workflows/ci.yml` | 已通过（`macos-15` 全量 JS 校验 + 单测 + Release 编译，约 56s） |
-| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0` ~ `v0.6.0` → 当前 `v0.7.0` |
+| 公开仓库与版本标签 | `https://github.com/dff652/agent-pulse` | `v0.3.0` ~ `v0.8.0` → 当前 `v0.9.0` |
 
 ---
 
@@ -40,6 +40,8 @@
 | `v0.5.0` | 历史里程碑 | 新增 **5h / 7d 滚动计费窗口**、**全渠道思考/推理 Token 拆分**（含 Antigravity Protobuf `9.9`）、**近 16 周 GitHub 风格每日热力图**，并接入 **Gemini CLI / OpenCode / Cline** 三大新本地数据源与扩展模型定价库 |
 | `v0.6.0` | `90d7f07`、`bcec98e` | 新增解耦伴侣模块 `BridgeStore`：实时只读监控 `gemini-task-bridge` 守护进程、并发槽位、任务流水与 `Gemini.app` `diagnostic*.log` 遥测；接入 **Gemini.app 用量限额双进度条**、预警中心联动、安全轻控制、`agent-pulse bridge` CLI 与 **3 步引导安装向导** |
 | `v0.7.0` | `f55f2b8` | 全局极简 macOS 控制台重构（单行 50px 胶囊顶栏、按作用域显隐筛选/脉冲条、`明细分析` 与 4 段式 `设置` 二级分段、原生 Toggle 与整宽单价表）；新增 **Bridge 远端版本检测与一键升级**、**分 AI 宿主 `MCP + Skill` 双配置**、**内置 `SKILL.md` 预览/编辑抽屉**与 `docs/TODO.md` 插件路线图 |
+| `v0.8.0` | `561216b` | 新增原生可交互 macOS 系统通知（`NotificationEngine` 状态跃迁与冷却引擎、Gemini.app 确认直达按钮与防双弹窗联动）、独立「仅同步 Skill」操作与旧实体目录自动迁移、Universal macOS DMG/ZIP 自动发布流水线 |
+| `v0.9.0` | 当前版本 | 集成 **Ikaleio/dubias (`lmfpd`) 模型指纹验真（方案 A+）**：支持第三方 HTTP API（macOS Keychain 密钥库 + Tokenizer/Image 模式）与本机 4 大 Agent CLI（`codex`/`pi`/`claude`/`agy` 无工具隔离采集与按 Agent 联动模型候选）、5 态判定引擎、自发探针会话自动排除、主大盘 `模型验真` 统计面板 + 双视图时间轴、`设置 → 模型验真集成` 三卡片配置中心（含一键安装 `lmfpd` 与策略配置）及 `agent-pulse verify` CLI；同步上线状态栏右键快捷菜单、`⌥+左键` 直达与内置 `CHANGELOG.md` 更新记录；单测增至 319 项全通过 |
 
 ### 2.2 架构概览
 
@@ -57,7 +59,7 @@
   └── ~/.local/share/gemini-task-bridge/* + ~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log (可选伴侣监控)
             │
             ▼ (FSEvents + 文件字节偏移尾追 + mtime/size 缓存 + SQLite 增量只读 + Agent×Host 双维归因)
-   AgentPulseCore (TelemetryStore + BridgeStore + LogParsers + PricingCatalog + SettingsStore)
+   AgentPulseCore (TelemetryStore + BridgeStore + VerifyStore/ModelVerifyRunner + NotificationEngine + UpdateEngine + LogParsers + PricingCatalog + SettingsStore)
             ├──► AgentPulseApp
             │      ├── NSStatusItem (可配置实时 tok/s / TPM / 费用 / 仅图标 + Bridge ⚠ 联动)
             │      ├── PopoverViewController (SwiftUI 416×668 动态 Agent×入口 + 5h/7d 滚动窗 + 4 色条 + Bridge 紧凑条)

@@ -2,11 +2,26 @@ import AgentPulseCore
 import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKScriptMessageHandler, WKNavigationDelegate, UNUserNotificationCenterDelegate {
     private let store = TelemetryStore()
+    private let updater = AppUpdater()
+    private let updateQueue = DispatchQueue(label: "io.agentpulse.updater", qos: .utility)
+    private var updateTimer: Timer?
+    private var latestUpdateStatus = AppUpdateStatus()
+    private var latestRepoMeta = RepoMetaStatus(stars: nil)
+    private lazy var verifyRunner = ModelVerifyRunner(store: store.verifyStore)
+    private let verifyQueue = DispatchQueue(label: "io.agentpulse.verify", qos: .userInitiated)
+    private var cachedVerifyEnv: VerifyEnvironmentStatus? = nil
+    private var currentVerifyTargetFilter: String = "all"
+    private var currentVerifyVerdictFilter: String = "all"
+    private let notificationEngine = NotificationEngine()
+    private var notificationsReady = false
     private var statusItem: NSStatusItem!
+    private var activeStatusMenu: NSMenu?
+    private var latestTodaySnapshot: DashboardPayload?
     private let popover = NSPopover()
     private let popoverVC = PopoverViewController()
 
@@ -24,7 +39,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var popoverSource: String = "all"
     private var popoverHost: String = "all"
     private var pendingTabToOpen: String? = nil
+    private var pendingSettingsSubToOpen: String? = nil
     private var pendingDrilldownCid: String? = nil
+    private var pendingBridgeTaskId: String? = nil
+    private var pendingOpenChangelog: Bool = false
+
+    private var currentLanguage: AppLanguage {
+        L10n.resolve(store.settingsStore.get().language)
+    }
 
     private let bgQueue = DispatchQueue(label: "io.agentpulse.compute", qos: .userInitiated)
     private let encoder: JSONEncoder = {
@@ -35,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        setupNotifications()
         setupMainMenu()
         setupStatusBar()
         setupMainWindow()
@@ -52,6 +75,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self?.pushLiveUpdate()
             }
         }
+
+        // Background GitHub stars fetch & scheduled update checks
+        updateQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.refreshRepoMeta(force: false)
+        }
+        updateQueue.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            guard let self = self else { return }
+            let s = self.store.settingsStore.get()
+            if s.updateAutoCheck {
+                self.performUpdateCheck(force: false, allowAutoDownload: s.updateAutoDownload)
+            }
+        }
+        scheduleUpdateTimer()
+    }
+
+    private func scheduleUpdateTimer() {
+        updateTimer?.invalidate()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            let s = self.store.settingsStore.get()
+            guard s.updateAutoCheck else { return }
+            self.updateQueue.async {
+                self.performUpdateCheck(force: false, allowAutoDownload: s.updateAutoDownload)
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -60,7 +108,192 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updateTimer?.invalidate()
+        verifyRunner.cancelActiveJob()
         store.stopWatching()
+    }
+
+    // MARK: - Native macOS Notifications (UNUserNotificationCenter)
+
+    private var canUseUserNotifications: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    private func setupNotifications() {
+        guard canUseUserNotifications else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let focusGemini = UNNotificationAction(
+            identifier: "FOCUS_GEMINI",
+            title: "唤起 Gemini.app",
+            options: [.foreground]
+        )
+        let openBridge = UNNotificationAction(
+            identifier: "OPEN_BRIDGE",
+            title: "打开 Gemini Bridge",
+            options: [.foreground]
+        )
+        let viewTask = UNNotificationAction(
+            identifier: "OPEN_BRIDGE_TASK",
+            title: "查看任务详情",
+            options: [.foreground]
+        )
+        let openAlerts = UNNotificationAction(
+            identifier: "OPEN_ALERTS",
+            title: "查看预警",
+            options: [.foreground]
+        )
+
+        let attnCat = UNNotificationCategory(
+            identifier: "BRIDGE_ATTENTION",
+            actions: [focusGemini, openBridge],
+            intentIdentifiers: [],
+            options: []
+        )
+        let taskCat = UNNotificationCategory(
+            identifier: "BRIDGE_TASK",
+            actions: [viewTask, focusGemini],
+            intentIdentifiers: [],
+            options: []
+        )
+        let bridgeAlertCat = UNNotificationCategory(
+            identifier: "BRIDGE_ALERT",
+            actions: [openBridge],
+            intentIdentifiers: [],
+            options: []
+        )
+        let tokenAlertCat = UNNotificationCategory(
+            identifier: "TOKEN_ALERT",
+            actions: [openAlerts],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([attnCat, taskCat, bridgeAlertCat, tokenAlertCat])
+        notificationsReady = true
+
+        if store.settingsStore.get().notificationsEnabled {
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        }
+    }
+
+    private func dispatchNotifications(_ events: [PulseNotificationEvent]) {
+        guard notificationsReady, !events.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        for ev in events {
+            let content = UNMutableNotificationContent()
+            content.title = ev.title
+            if let sub = ev.subtitle, !sub.isEmpty {
+                content.subtitle = sub
+            }
+            content.body = ev.body
+            content.categoryIdentifier = ev.category
+            if ev.playSound {
+                content.sound = .default
+            }
+            if #available(macOS 12.0, *) {
+                content.interruptionLevel = ev.isCritical ? .timeSensitive : .active
+            }
+            var info: [String: String] = ["actionKind": ev.actionKind]
+            if let tid = ev.targetId, !tid.isEmpty {
+                info["targetId"] = tid
+            }
+            content.userInfo = info
+            let req = UNNotificationRequest(identifier: ev.id, content: content, trigger: nil)
+            center.add(req, withCompletionHandler: nil)
+        }
+    }
+
+    private func sendTestNotification() {
+        guard canUseUserNotifications else {
+            pushBridgeActionResult(BridgeActionResult(
+                ok: false,
+                action: "testNotification",
+                message: "需从 /Applications/AgentPulse.app 运行才能发送系统通知",
+                output: nil
+            ))
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, err in
+            guard let self = self else { return }
+            if !granted {
+                let reason = err?.localizedDescription ?? "请在「系统设置 → 通知 → AgentPulse」开启允许通知"
+                self.pushBridgeActionResult(BridgeActionResult(
+                    ok: false,
+                    action: "testNotification",
+                    message: "系统通知权限未开启：\(reason)",
+                    output: nil
+                ))
+                return
+            }
+            let ev = PulseNotificationEvent(
+                id: "ap-test-\(Int(Date().timeIntervalSince1970))",
+                dedupKey: "test",
+                category: "BRIDGE_ATTENTION",
+                title: "AgentPulse 通知测试成功",
+                subtitle: "Gemini Task Bridge · 交互式提醒",
+                body: "当 Gemini.app 出现确认卡片或任务超时时，点击通知即可直达对应窗口。",
+                playSound: self.store.settingsStore.get().notifySoundEnabled,
+                actionKind: "focus_gemini",
+                targetId: nil,
+                isCritical: false
+            )
+            self.dispatchNotifications([ev])
+            self.pushBridgeActionResult(BridgeActionResult(
+                ok: true,
+                action: "testNotification",
+                message: "已发送测试通知（点击可体验「唤起 Gemini.app」交互）",
+                output: nil
+            ))
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        let actionKind = (userInfo["actionKind"] as? String) ?? "open_alerts"
+        let targetId = userInfo["targetId"] as? String
+        let actionId = response.actionIdentifier
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            switch actionId {
+            case "FOCUS_GEMINI":
+                self.focusGeminiApp()
+            case "OPEN_BRIDGE":
+                self.showMainWindow(selectTab: "bridge")
+            case "OPEN_BRIDGE_TASK":
+                self.showMainWindow(selectTab: "bridge", bridgeTaskId: targetId)
+            case "OPEN_ALERTS":
+                self.showMainWindow(selectTab: "alerts")
+            default:
+                switch actionKind {
+                case "focus_gemini":
+                    self.focusGeminiApp()
+                case "open_bridge_task":
+                    self.showMainWindow(selectTab: "bridge", bridgeTaskId: targetId)
+                case "open_bridge":
+                    self.showMainWindow(selectTab: "bridge")
+                case "open_session":
+                    self.showMainWindow(selectTab: "sessions", drilldownCid: targetId)
+                default:
+                    self.showMainWindow(selectTab: "alerts")
+                }
+            }
+        }
+        completionHandler()
     }
 
     // MARK: - Launch at Login (macOS 13+ native SMAppService)
@@ -86,12 +319,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let btn = statusItem.button {
+            let lang = currentLanguage
             btn.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name)
             btn.imagePosition = .imageLeading
             btn.title = " Pulse"
             btn.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            btn.action = #selector(togglePopover(_:))
+            btn.toolTip = "\(AppInfo.name) v\(AppInfo.version)\n\(L10n.t("左键面板 · ⌥+左键总览 · 右键菜单", "Click: Popover · ⌥+Click: Overview · Right-click: Menu", lang))"
+            btn.action = #selector(handleStatusBarClick(_:))
             btn.target = self
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
         popoverVC.onOpenDashboard = { [weak self] in
@@ -161,6 +397,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         popover.contentSize = NSSize(width: 416, height: 668)
     }
 
+    @objc private func handleStatusBarClick(_ sender: Any?) {
+        guard let event = NSApp.currentEvent else {
+            togglePopover(sender)
+            return
+        }
+        let isRightClick = event.type == .rightMouseUp
+            || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+        if isRightClick {
+            if popover.isShown {
+                popover.performClose(sender)
+            }
+            showStatusBarContextMenu()
+            return
+        }
+        if event.modifierFlags.contains(.option) {
+            if popover.isShown {
+                popover.performClose(sender)
+            }
+            showMainWindow(selectTab: "overview")
+            return
+        }
+        togglePopover(sender)
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
         guard let btn = statusItem.button else { return }
         if popover.isShown {
@@ -172,6 +432,291 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self?.pushLiveUpdate()
             }
         }
+    }
+
+    private func showStatusBarContextMenu() {
+        let menu = buildStatusBarContextMenu()
+        menu.delegate = self
+        activeStatusMenu = menu
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if statusItem.menu === menu {
+            statusItem.menu = nil
+        }
+        DispatchQueue.main.async { [weak self] in
+            if self?.activeStatusMenu === menu {
+                self?.activeStatusMenu = nil
+            }
+        }
+    }
+
+    private func makeMenuItem(
+        title: String,
+        action: Selector?,
+        symbol: String? = nil,
+        representedObject: Any? = nil,
+        state: NSControl.StateValue = .off
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = representedObject
+        item.state = state
+        if let sym = symbol, let img = NSImage(systemSymbolName: sym, accessibilityDescription: title) {
+            img.isTemplate = true
+            item.image = img
+        }
+        return item
+    }
+
+    private func buildStatusBarContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        let settings = store.settingsStore.get()
+        let lang = L10n.resolve(settings.language)
+        let snap = latestTodaySnapshot
+        let activeAlerts = snap?.alerts.count ?? 0
+        let bridge = snap?.geminiBridge
+        let upd = latestUpdateStatus
+
+        // Urgent Bridge attention callout at top when Gemini.app awaits confirmation
+        if let b = bridge, b.installed, b.needsAttentionCount > 0 {
+            let attn = makeMenuItem(
+                title: L10n.t("⚠ 唤起 Gemini.app (\(b.needsAttentionCount))", "⚠ Open Gemini.app (\(b.needsAttentionCount))", lang),
+                action: #selector(statusMenuFocusGemini),
+                symbol: "exclamationmark.triangle.fill"
+            )
+            menu.addItem(attn)
+            menu.addItem(NSMenuItem.separator())
+        }
+
+        // Section 1: Main Window Navigation
+        menu.addItem(makeMenuItem(
+            title: L10n.t("打开总览", "Open Overview", lang),
+            action: #selector(statusMenuOpenTab(_:)),
+            symbol: "macwindow",
+            representedObject: "overview"
+        ))
+
+        let analyticsItem = makeMenuItem(
+            title: L10n.t("明细分析", "Analytics", lang),
+            action: nil,
+            symbol: "chart.bar.xaxis"
+        )
+        let analyticsSub = NSMenu()
+        analyticsSub.addItem(makeMenuItem(title: L10n.t("会话流水", "Sessions", lang), action: #selector(statusMenuOpenTab(_:)), representedObject: "sessions"))
+        analyticsSub.addItem(makeMenuItem(title: L10n.t("项目详情", "Projects", lang), action: #selector(statusMenuOpenTab(_:)), representedObject: "projects"))
+        analyticsSub.addItem(makeMenuItem(title: L10n.t("模型详情", "Models", lang), action: #selector(statusMenuOpenTab(_:)), representedObject: "models"))
+        analyticsItem.submenu = analyticsSub
+        menu.addItem(analyticsItem)
+
+        let alertsTitle = activeAlerts > 0
+            ? L10n.t("预警 (\(activeAlerts))", "Alerts (\(activeAlerts))", lang)
+            : L10n.t("预警", "Alerts", lang)
+        menu.addItem(makeMenuItem(
+            title: alertsTitle,
+            action: #selector(statusMenuOpenTab(_:)),
+            symbol: activeAlerts > 0 ? "exclamationmark.triangle" : "checkmark.circle",
+            representedObject: "alerts"
+        ))
+
+        menu.addItem(makeMenuItem(
+            title: L10n.t("模型验真", "Model Verify", lang),
+            action: #selector(statusMenuOpenTab(_:)),
+            symbol: "checkmark.shield",
+            representedObject: "verify"
+        ))
+
+        if let b = bridge, b.installed {
+            let bridgeTitle: String
+            if b.needsAttentionCount > 0 {
+                bridgeTitle = L10n.t("Gemini Bridge · 待确认 \(b.needsAttentionCount)", "Gemini Bridge · \(b.needsAttentionCount) Attention", lang)
+            } else if b.statusSummary == "offline" {
+                bridgeTitle = L10n.t("Gemini Bridge · 离线", "Gemini Bridge · Offline", lang)
+            } else if b.statusSummary == "degraded" || b.health?.geminiResponsive == false {
+                bridgeTitle = L10n.t("Gemini Bridge · 异常", "Gemini Bridge · Degraded", lang)
+            } else if b.activeSlots > 0 {
+                bridgeTitle = L10n.t("Gemini Bridge · 运行中 \(b.activeSlots)/\(b.maxParallelTasks)", "Gemini Bridge · Running \(b.activeSlots)/\(b.maxParallelTasks)", lang)
+            } else {
+                bridgeTitle = "Gemini Bridge"
+            }
+            let bridgeParent = makeMenuItem(
+                title: bridgeTitle,
+                action: nil,
+                symbol: "link"
+            )
+            let bridgeMenu = NSMenu()
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("打开面板", "Open Panel", lang), action: #selector(statusMenuOpenTab(_:)), representedObject: "bridge"))
+            bridgeMenu.addItem(NSMenuItem.separator())
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("唤起 Gemini.app", "Focus Gemini.app", lang), action: #selector(statusMenuFocusGemini)))
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("刷新额度", "Refresh Quota", lang), action: #selector(statusMenuBridgeRefreshQuota)))
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("重启服务", "Restart Service", lang), action: #selector(statusMenuBridgeRestart)))
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("Doctor 体检", "Run Doctor", lang), action: #selector(statusMenuBridgeDoctor)))
+            bridgeMenu.addItem(NSMenuItem.separator())
+            bridgeMenu.addItem(makeMenuItem(title: L10n.t("打开数据目录", "Reveal Data Folder", lang), action: #selector(statusMenuBridgeOpenRoot)))
+            bridgeParent.submenu = bridgeMenu
+            menu.addItem(bridgeParent)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        // Section 2: Quick Actions & Toggles
+        menu.addItem(makeMenuItem(
+            title: L10n.t("立即刷新", "Refresh Now", lang),
+            action: #selector(menuRefresh),
+            symbol: "arrow.clockwise"
+        ))
+
+        let modeParent = makeMenuItem(
+            title: L10n.t("菜单栏显示", "Menu Bar Display", lang),
+            action: nil,
+            symbol: "menubar.rectangle"
+        )
+        let modeMenu = NSMenu()
+        let modeOptions: [(id: String, title: String)] = [
+            ("throughput", L10n.t("智能速率", "Smart Speed", lang)),
+            ("output_tps", L10n.t("生成速率 (tok/s)", "Output Speed (tok/s)", lang)),
+            ("live_tpm", L10n.t("实时 TPM", "Live TPM", lang)),
+            ("cost", L10n.t("今日费用 ($)", "Today's Cost ($)", lang)),
+            ("icon_only", L10n.t("仅图标", "Icon Only", lang)),
+        ]
+        for opt in modeOptions {
+            modeMenu.addItem(makeMenuItem(
+                title: opt.title,
+                action: #selector(statusMenuSelectDisplayMode(_:)),
+                representedObject: opt.id,
+                state: settings.menuBarMode == opt.id ? .on : .off
+            ))
+        }
+        modeParent.submenu = modeMenu
+        menu.addItem(modeParent)
+
+        menu.addItem(makeMenuItem(
+            title: L10n.t("系统通知", "Notifications", lang),
+            action: #selector(statusMenuToggleNotifications),
+            state: settings.notificationsEnabled ? .on : .off
+        ))
+
+        menu.addItem(makeMenuItem(
+            title: L10n.t("登录时打开", "Launch at Login", lang),
+            action: #selector(statusMenuToggleLaunchAtLogin),
+            state: isLaunchAtLoginEnabled() ? .on : .off
+        ))
+
+        menu.addItem(NSMenuItem.separator())
+
+        // Section 3: Settings, Updates, Changelog, About & Quit
+        menu.addItem(makeMenuItem(
+            title: L10n.t("设置…", "Settings…", lang),
+            action: #selector(menuOpenSettings),
+            symbol: "gearshape"
+        ))
+        let updateTitle: String
+        if upd.hasUpdate, let lv = upd.latestVersion {
+            updateTitle = L10n.t("有新版本 v\(lv)…", "Update Available (v\(lv))…", lang)
+        } else {
+            updateTitle = L10n.t("检查更新…", "Check for Updates…", lang)
+        }
+        menu.addItem(makeMenuItem(
+            title: updateTitle,
+            action: #selector(menuCheckForUpdates),
+            symbol: upd.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle"
+        ))
+        menu.addItem(makeMenuItem(
+            title: L10n.t("更新记录…", "Release Notes…", lang),
+            action: #selector(menuOpenChangelog),
+            symbol: "doc.text"
+        ))
+        menu.addItem(makeMenuItem(
+            title: L10n.t("关于 \(AppInfo.name) (v\(AppInfo.version))", "About \(AppInfo.name) (v\(AppInfo.version))", lang),
+            action: #selector(menuAbout),
+            symbol: "info.circle"
+        ))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(makeMenuItem(
+            title: L10n.t("退出 \(AppInfo.name)", "Quit \(AppInfo.name)", lang),
+            action: #selector(statusMenuQuit),
+            symbol: "rectangle.portrait.and.arrow.right"
+        ))
+
+        return menu
+    }
+
+    @objc private func statusMenuOpenTab(_ sender: NSMenuItem) {
+        let tab = (sender.representedObject as? String) ?? "overview"
+        showMainWindow(selectTab: tab)
+    }
+
+    @objc private func statusMenuSelectDisplayMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? String else { return }
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            _ = self.store.settingsStore.update { $0.menuBarMode = mode }
+            self.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuToggleNotifications() {
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            let updated = self.store.settingsStore.update { $0.notificationsEnabled.toggle() }
+            if updated.notificationsEnabled && self.canUseUserNotifications {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            }
+            self.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuToggleLaunchAtLogin() {
+        let next = !isLaunchAtLoginEnabled()
+        setLaunchAtLogin(next)
+        bgQueue.async { [weak self] in
+            self?.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuFocusGemini() {
+        focusGeminiApp()
+    }
+
+    @objc private func statusMenuBridgeRefreshQuota() {
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.store.bridgeStore.refreshUsageQuota(force: true)
+            self.pushBridgeActionResult(res)
+            self.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuBridgeRestart() {
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.store.bridgeStore.restartService()
+            self.pushBridgeActionResult(res)
+            self.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuBridgeDoctor() {
+        showMainWindow(selectTab: "bridge")
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.store.bridgeStore.runDoctor()
+            self.pushBridgeActionResult(res)
+            self.pushLiveUpdate()
+        }
+    }
+
+    @objc private func statusMenuBridgeOpenRoot() {
+        let pathToReveal = store.bridgeStore.paths.rootURL.path
+        if FileManager.default.fileExists(atPath: pathToReveal) {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: pathToReveal)
+        }
+    }
+
+    @objc private func statusMenuQuit() {
+        NSApp.terminate(nil)
     }
 
     // MARK: - Main Window & WKWebView
@@ -190,7 +735,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             backing: .buffered,
             defer: false
         )
-        win.title = "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台"
+        win.title = L10n.t(
+            "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台",
+            "\(AppInfo.name) v\(AppInfo.version) · Multi-Agent AI Telemetry Console",
+            currentLanguage
+        )
         win.minSize = NSSize(width: 920, height: 640)
         win.center()
         win.isReleasedWhenClosed = false
@@ -225,7 +774,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
     }
 
-    private func showMainWindow(selectTab: String? = nil, drilldownCid: String? = nil) {
+    private func resolveChangelogURL() -> URL? {
+        if let bundled = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md") {
+            return bundled
+        }
+        let cwdFallback = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("CHANGELOG.md")
+        if FileManager.default.fileExists(atPath: cwdFallback.path) {
+            return cwdFallback
+        }
+        // Fallback for `swift run` from nested build directory
+        let bundleParent = Bundle.main.bundleURL
+        var cur = bundleParent
+        for _ in 0..<6 {
+            let candidate = cur.appendingPathComponent("CHANGELOG.md")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+            cur.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    private func showMainWindow(
+        selectTab: String? = nil,
+        settingsSub: String? = nil,
+        drilldownCid: String? = nil,
+        bridgeTaskId: String? = nil,
+        openChangelog: Bool = false
+    ) {
         NSApp.setActivationPolicy(.regular)
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -236,12 +813,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 pendingTabToOpen = tab
             }
         }
+        if let ssub = settingsSub {
+            if webLoaded {
+                webView?.evaluateJavaScript("window.switchSettingsSub && window.switchSettingsSub('\(ssub)');")
+            } else {
+                pendingSettingsSubToOpen = ssub
+            }
+        }
         if let cid = drilldownCid {
             let escaped = cid.replacingOccurrences(of: "'", with: "\\'")
             if webLoaded {
                 webView?.evaluateJavaScript("window.openDrilldown && window.openDrilldown('\(escaped)');")
             } else {
                 pendingDrilldownCid = cid
+            }
+        }
+        if let tid = bridgeTaskId, !tid.isEmpty {
+            let escaped = tid.replacingOccurrences(of: "'", with: "\\'")
+            if webLoaded {
+                webView?.evaluateJavaScript("window.openBridgeTask && window.openBridgeTask('\(escaped)');")
+            } else {
+                pendingBridgeTaskId = tid
+            }
+        }
+        if openChangelog {
+            if webLoaded {
+                webView?.evaluateJavaScript("window.openChangelogDrawer && window.openChangelogDrawer();")
+            } else {
+                pendingOpenChangelog = true
             }
         }
         bgQueue.async { [weak self] in
@@ -259,10 +858,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             pendingTabToOpen = nil
             webView.evaluateJavaScript("window.switchTab && window.switchTab('\(tab)');")
         }
+        if let ssub = pendingSettingsSubToOpen {
+            pendingSettingsSubToOpen = nil
+            webView.evaluateJavaScript("window.switchSettingsSub && window.switchSettingsSub('\(ssub)');")
+        }
         if let cid = pendingDrilldownCid {
             pendingDrilldownCid = nil
             let escaped = cid.replacingOccurrences(of: "'", with: "\\'")
             webView.evaluateJavaScript("window.openDrilldown && window.openDrilldown('\(escaped)');")
+        }
+        if let tid = pendingBridgeTaskId {
+            pendingBridgeTaskId = nil
+            let escaped = tid.replacingOccurrences(of: "'", with: "\\'")
+            webView.evaluateJavaScript("window.openBridgeTask && window.openBridgeTask('\(escaped)');")
+        }
+        if pendingOpenChangelog {
+            pendingOpenChangelog = false
+            webView.evaluateJavaScript("window.openChangelogDrawer && window.openChangelogDrawer();")
         }
         bgQueue.async { [weak self] in
             self?.pushLiveUpdate()
@@ -274,6 +886,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func pushLiveUpdate() {
         let loginEnabled = isLaunchAtLoginEnabled()
         let todayAllSnap = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", launchAtLogin: loginEnabled)
+        let pendingNotices = notificationEngine.evaluate(snapshot: todayAllSnap)
+        if !pendingNotices.isEmpty {
+            dispatchNotifications(pendingNotices)
+        }
         let popoverAgentAllHostsSnap: DashboardPayload
         if popoverSource == "all" {
             popoverAgentAllHostsSnap = todayAllSnap
@@ -311,16 +927,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         let selectedPopSrc = popoverSource
         let selectedPopHost = popoverHost
+        let resolvedLang = L10n.resolve(todayAllSnap.settings.language)
         let todayAllSources = Array(Set(todayAllSnap.bySource.map { $0.name } + todayAllSnap.billingWindows.window7d.stats.sources))
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            self.latestTodaySnapshot = todayAllSnap
             self.updateStatusBarTitle(todayAllSnap)
             self.popoverVC.update(
                 with: popoverSnap,
                 agentAllHostsSummary: popoverAgentAllHostsSnap.byHost,
                 todayAllSources: todayAllSources,
                 selectedSource: selectedPopSrc,
-                selectedHost: selectedPopHost
+                selectedHost: selectedPopHost,
+                lang: resolvedLang
             )
             if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
                 self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
@@ -373,6 +992,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 btn.title += " ⚠"
             }
         }
+        btn.toolTip = buildStatusBarTooltip(snap)
+    }
+
+    private func buildStatusBarTooltip(_ snap: DashboardPayload) -> String {
+        let lang = L10n.resolve(snap.settings.language)
+        var lines: [String] = []
+        let pulse = snap.livePulse
+        let liveLabel: String
+        if pulse.activeSessionsCount > 0 {
+            let speed = pulse.liveSpeedTokPerSec > 0 ? pulse.liveSpeedTokPerSec : snap.overall.avgOutputTokPerSec
+            if speed > 0 {
+                liveLabel = L10n.t(
+                    "活跃 \(pulse.activeSessionsCount) 会话 · \(formatRatePerSec(speed)) tok/s",
+                    "\(pulse.activeSessionsCount) active · \(formatRatePerSec(speed)) tok/s",
+                    lang
+                )
+            } else {
+                liveLabel = L10n.t("活跃 \(pulse.activeSessionsCount) 会话", "\(pulse.activeSessionsCount) active", lang)
+            }
+        } else {
+            liveLabel = L10n.t("当前空闲", "Idle", lang)
+        }
+        lines.append("\(AppInfo.name) v\(AppInfo.version) · \(liveLabel)")
+        lines.append(String(
+            format: L10n.t("今日总量: %@ tokens · 等效费用: $%.2f", "Today: %@ tokens · Est. Cost: $%.2f", lang),
+            formatCompact(snap.overall.total),
+            snap.overall.estCostUsd
+        ))
+        if !snap.alerts.isEmpty {
+            lines.append(L10n.t("活跃预警: \(snap.alerts.count) 项", "Active Alerts: \(snap.alerts.count)", lang))
+        }
+        if let bridge = snap.geminiBridge, bridge.installed {
+            if bridge.needsAttentionCount > 0 {
+                lines.append(L10n.t("Gemini Bridge: ⚠ 待确认 \(bridge.needsAttentionCount)", "Gemini Bridge: ⚠ \(bridge.needsAttentionCount) attention", lang))
+            } else if bridge.statusSummary == "offline" {
+                lines.append(L10n.t("Gemini Bridge: 离线", "Gemini Bridge: Offline", lang))
+            } else if bridge.statusSummary == "degraded" || bridge.health?.geminiResponsive == false {
+                lines.append(L10n.t("Gemini Bridge: ⚠ 异常", "Gemini Bridge: ⚠ Degraded", lang))
+            } else if bridge.activeSlots > 0 {
+                lines.append(L10n.t(
+                    "Gemini Bridge: 运行中 \(bridge.activeSlots)/\(bridge.maxParallelTasks) · 排队 \(bridge.queuedCount)",
+                    "Gemini Bridge: Running \(bridge.activeSlots)/\(bridge.maxParallelTasks) · Queued \(bridge.queuedCount)",
+                    lang
+                ))
+            } else {
+                lines.append(L10n.t("Gemini Bridge: 正常", "Gemini Bridge: Healthy", lang))
+            }
+        }
+        if latestUpdateStatus.hasUpdate, let lv = latestUpdateStatus.latestVersion {
+            lines.append(L10n.t("发现新版本: v\(lv)", "Update available: v\(lv)", lang))
+        }
+        lines.append(L10n.t("左键面板 · ⌥+左键总览 · 右键菜单", "Click: Popover · ⌥+Click: Overview · Right-click: Menu", lang))
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - WKScriptMessageHandler Bridge
@@ -424,14 +1096,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "saveSettings":
             bgQueue.async { [weak self] in
                 guard let self = self else { return }
-                self.store.settingsStore.update { s in
+                let updated = self.store.settingsStore.update { s in
                     if let m = body["menuBarMode"] as? String { s.menuBarMode = m }
                     if let w = (body["contextWarnThreshold"] as? NSNumber)?.int64Value { s.contextWarnThreshold = w }
                     if let c = (body["contextCriticalThreshold"] as? NSNumber)?.int64Value { s.contextCriticalThreshold = c }
                     if let d = (body["cacheCliffDropPct"] as? NSNumber)?.doubleValue { s.cacheCliffDropPct = d }
                     if let a = (body["activeAlertWindowMinutes"] as? NSNumber)?.intValue { s.activeAlertWindowMinutes = a }
+                    if let ne = body["notificationsEnabled"] as? Bool { s.notificationsEnabled = ne }
+                    if let nb = body["notifyBridgeEvents"] as? Bool { s.notifyBridgeEvents = nb }
+                    if let nt = body["notifyTokenAlerts"] as? Bool { s.notifyTokenAlerts = nt }
+                    if let ns = body["notifySoundEnabled"] as? Bool { s.notifySoundEnabled = ns }
+                    if let nc = (body["notifyCooldownMinutes"] as? NSNumber)?.intValue { s.notifyCooldownMinutes = nc }
+                    if let ex = body["excludeVerifyProbeSessions"] as? Bool { s.excludeVerifyProbeSessions = ex }
+                    if let lang = body["language"] as? String { s.language = lang }
+                    if let uac = body["updateAutoCheck"] as? Bool { s.updateAutoCheck = uac }
+                    if let uci = (body["updateCheckIntervalHours"] as? NSNumber)?.intValue { s.updateCheckIntervalHours = uci }
+                    if let uch = body["updateChannel"] as? String { s.updateChannel = uch }
+                    if let uad = body["updateAutoDownload"] as? Bool { s.updateAutoDownload = uad }
+                    if let usb = body["updateShowButton"] as? Bool { s.updateShowButton = usb }
+                    if let unt = body["updateNotesTiming"] as? String { s.updateNotesTiming = unt }
+                    if let udm = body["updateDownloadMirror"] as? String { s.updateDownloadMirror = udm }
+                }
+                if updated.notificationsEnabled && self.canUseUserNotifications {
+                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+                }
+                DispatchQueue.main.async {
+                    self.setupMainMenu()
+                    self.mainWindow?.title = L10n.t(
+                        "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台",
+                        "\(AppInfo.name) v\(AppInfo.version) · Multi-Agent AI Telemetry Console",
+                        L10n.resolve(updated.language)
+                    )
                 }
                 self.pushLiveUpdate()
+            }
+
+        case "testNotification":
+            sendTestNotification()
+
+        case "bridgeSetLegacyNotifications":
+            if let enabled = body["enabled"] as? Bool {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.store.bridgeStore.updateConfig(notifications: enabled)
+                    let msg = res.ok
+                        ? (enabled ? "已重新开启 Bridge 旧版 osascript 通知" : "已关闭 Bridge 旧版 osascript 通知，由 AgentPulse 原生通知统一接管")
+                        : res.message
+                    self.pushBridgeActionResult(BridgeActionResult(ok: res.ok, action: "bridgeSetLegacyNotifications", message: msg, output: res.output))
+                    self.pushLiveUpdate()
+                }
             }
 
         case "setLaunchAtLogin":
@@ -725,8 +1438,310 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 }
             }
 
+        case "getVerifyOverview":
+            let tFilter = (body["targetFilter"] as? String) ?? currentVerifyTargetFilter
+            let vFilter = (body["verdictFilter"] as? String) ?? currentVerifyVerdictFilter
+            let refreshEnv = (body["refreshEnv"] as? Bool) ?? false
+            currentVerifyTargetFilter = tFilter
+            currentVerifyVerdictFilter = vFilter
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.pushVerifyOverview(refreshEnv: refreshEnv)
+            }
+
+        case "runVerify":
+            let kindRaw = (body["targetKind"] as? String) ?? "api"
+            let kind = VerifyTargetKind(rawValue: kindRaw) ?? .api
+            let profileId = (body["profileId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let profileName = (body["profileName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? profileId.flatMap { self.store.verifyStore.profile(id: $0)?.name }
+            let baseUrl = (body["baseUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? profileId.flatMap { self.store.verifyStore.profile(id: $0)?.baseUrl }
+            let apiFormat = (body["apiFormat"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? profileId.flatMap { self.store.verifyStore.profile(id: $0)?.apiFormat }
+                ?? "responses"
+            let apiKey = (body["apiKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let claimedModel = ((body["claimedModel"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let effort = (body["effort"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let curSettings = self.store.settingsStore.get()
+            let enableTokenizer = (body["enableTokenizer"] as? Bool) ?? curSettings.verifyDefaultTokenizer
+            let enableImageMode = (body["enableImageMode"] as? Bool) ?? curSettings.verifyDefaultImageMode
+            let sampleCount = (body["sampleCount"] as? NSNumber)?.intValue ?? curSettings.verifyDefaultSamples
+            let timeoutSec = (body["timeoutSec"] as? NSNumber)?.doubleValue ?? Double(curSettings.verifyTimeoutSec)
+
+            guard !claimedModel.isEmpty else { return }
+            let req = VerifyRequest(
+                targetKind: kind,
+                profileId: profileId,
+                profileName: profileName,
+                baseUrl: baseUrl,
+                apiFormat: apiFormat,
+                apiKey: apiKey,
+                claimedModel: claimedModel,
+                effort: effort,
+                enableTokenizer: enableTokenizer,
+                enableImageMode: enableImageMode,
+                sampleCount: sampleCount,
+                timeoutSec: timeoutSec
+            )
+            verifyQueue.async { [weak self] in
+                guard let self = self else { return }
+                let record = self.verifyRunner.run(request: req) { [weak self] progress in
+                    self?.pushVerifyProgress(progress)
+                }
+                self.pushVerifyFinished(record)
+                self.pushVerifyOverview(refreshEnv: false)
+                self.bgQueue.async { [weak self] in
+                    self?.pushLiveUpdate()
+                }
+            }
+
+        case "cancelVerify":
+            verifyRunner.cancelActiveJob()
+            bgQueue.async { [weak self] in
+                self?.pushVerifyOverview(refreshEnv: false)
+            }
+
+        case "saveVerifyProfile":
+            let id = (body["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+            let name = ((body["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseUrl = ((body["baseUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let apiFormat = (body["apiFormat"] as? String) ?? "responses"
+            let defaultModel = ((body["defaultModel"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let defaultEffort = ((body["defaultEffort"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let apiKey = body["apiKey"] as? String
+            guard !name.isEmpty, !baseUrl.isEmpty else { return }
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let prof = VerifyApiProfile(
+                    id: id,
+                    name: name,
+                    baseUrl: baseUrl,
+                    apiFormat: apiFormat,
+                    defaultModel: defaultModel,
+                    defaultEffort: defaultEffort
+                )
+                _ = self.store.verifyStore.saveProfile(prof, apiKey: apiKey)
+                self.pushVerifyOverview(refreshEnv: false)
+            }
+
+        case "deleteVerifyProfile":
+            if let pid = body["id"] as? String, !pid.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.store.verifyStore.deleteProfile(id: pid)
+                    self.pushVerifyOverview(refreshEnv: false)
+                }
+            }
+
+        case "deleteVerifyRecord":
+            if let rid = body["id"] as? String, !rid.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.store.verifyStore.deleteRecord(id: rid)
+                    self.pushVerifyOverview(refreshEnv: false)
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "clearVerifyHistory":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.store.verifyStore.clearHistory()
+                self.pushVerifyOverview(refreshEnv: false)
+                self.pushLiveUpdate()
+            }
+
+        case "setVerifyExcludeProbes":
+            if let enabled = body["enabled"] as? Bool {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.store.settingsStore.update { $0.excludeVerifyProbeSessions = enabled }
+                    self.pushVerifyOverview(refreshEnv: false)
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "saveVerifySettings":
+            let excludeProbes = body["excludeProbeSessions"] as? Bool
+            let showTab = body["showVerifyTab"] as? Bool
+            let defaultSamples = (body["defaultSamples"] as? NSNumber)?.intValue
+            let timeoutSec = (body["timeoutSec"] as? NSNumber)?.intValue
+            let defaultTok = body["defaultTokenizer"] as? Bool
+            let defaultImg = body["defaultImageMode"] as? Bool
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.store.settingsStore.update { s in
+                    if let v = excludeProbes { s.excludeVerifyProbeSessions = v }
+                    if let v = showTab { s.showVerifyTab = v }
+                    if let v = defaultSamples { s.verifyDefaultSamples = v }
+                    if let v = timeoutSec { s.verifyTimeoutSec = v }
+                    if let v = defaultTok { s.verifyDefaultTokenizer = v }
+                    if let v = defaultImg { s.verifyDefaultImageMode = v }
+                }
+                self.pushVerifyOverview(refreshEnv: false)
+                self.pushLiveUpdate()
+            }
+
+        case "installLmfpd":
+            verifyQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.verifyRunner.installOrUpdateLmfpd()
+                if let data = try? self.encoder.encode(res),
+                   let jsStr = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.__pulseReceiveVerifyInstallResult && window.__pulseReceiveVerifyInstallResult(\(jsStr));")
+                    }
+                }
+                self.pushVerifyOverview(refreshEnv: true)
+            }
+
+        case "exportVerifyJSON":
+            let recordId = (body["recordId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let pretty = JSONEncoder()
+                pretty.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                let data: Data?
+                let defaultName: String
+                if let rid = recordId, let rec = self.store.verifyStore.record(id: rid) {
+                    data = try? pretty.encode(rec)
+                    defaultName = "agent-pulse-verify-\(rec.normalizedClaimedModel)-\(String(rid.prefix(8))).json"
+                } else {
+                    let all = self.store.verifyStore.allRecords()
+                    data = try? pretty.encode(all)
+                    defaultName = "agent-pulse-verify-history.json"
+                }
+                guard let outData = data else { return }
+                DispatchQueue.main.async {
+                    self.saveWithPanel(defaultName: defaultName, content: outData, contentType: .json)
+                }
+            }
+
+        case "getRepoMeta":
+            let force = (body["force"] as? Bool) ?? false
+            updateQueue.async { [weak self] in
+                self?.refreshRepoMeta(force: force)
+            }
+
+        case "getUpdateStatus":
+            pushUpdateStatus(latestUpdateStatus)
+
+        case "checkForUpdates":
+            let force = (body["force"] as? Bool) ?? true
+            updateQueue.async { [weak self] in
+                guard let self = self else { return }
+                let s = self.store.settingsStore.get()
+                self.performUpdateCheck(force: force, allowAutoDownload: s.updateAutoDownload)
+            }
+
+        case "downloadUpdate":
+            updateQueue.async { [weak self] in
+                guard let self = self else { return }
+                let s = self.store.settingsStore.get()
+                let st = self.updater.downloadUpdate(settings: s) { [weak self] prog in
+                    self?.pushUpdateStatus(prog)
+                }
+                self.pushUpdateStatus(st)
+            }
+
+        case "installUpdate":
+            updateQueue.async { [weak self] in
+                guard let self = self else { return }
+                var st = self.updater.currentStatus()
+                guard let zipPath = st.downloadedZipPath, !zipPath.isEmpty else {
+                    st.state = "error"
+                    st.message = L10n.t("未找到已下载的更新包，请重新下载", "Downloaded package not found, please download again", self.currentLanguage)
+                    self.pushUpdateStatus(st)
+                    return
+                }
+                st.state = "installing"
+                self.pushUpdateStatus(st)
+                let res = self.updater.prepareAndLaunchInstaller(zipPath: zipPath)
+                if res.ok {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        NSApp.terminate(nil)
+                    }
+                } else {
+                    st.state = "error"
+                    st.message = res.message
+                    self.pushUpdateStatus(st)
+                }
+            }
+
+        case "openReleasePage":
+            let raw = latestUpdateStatus.releaseUrl ?? "\(AppInfo.repoURL)/releases"
+            if let url = URL(string: raw) {
+                NSWorkspace.shared.open(url)
+            }
+
+        case "getChangelog":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                struct ChangelogPayload: Codable {
+                    let ok: Bool
+                    let version: String
+                    let content: String
+                    let repoUrl: String
+                }
+                let url = self.resolveChangelogURL()
+                let content = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                let payload = ChangelogPayload(
+                    ok: !content.isEmpty,
+                    version: AppInfo.version,
+                    content: content,
+                    repoUrl: AppInfo.repoURL
+                )
+                guard let data = try? self.encoder.encode(payload),
+                      let jsStr = String(data: data, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveChangelog && window.__pulseReceiveChangelog(\(jsStr));")
+                }
+            }
+
         default:
             break
+        }
+    }
+
+    private func pushVerifyOverview(refreshEnv: Bool) {
+        let env: VerifyEnvironmentStatus
+        if refreshEnv || cachedVerifyEnv == nil {
+            env = verifyRunner.detectEnvironment()
+            cachedVerifyEnv = env
+        } else {
+            env = cachedVerifyEnv!
+        }
+        let curSettings = store.settingsStore.get()
+        let overview = store.verifyStore.buildOverview(
+            env: env,
+            targetFilter: currentVerifyTargetFilter,
+            verdictFilter: currentVerifyVerdictFilter,
+            excludeProbeSessions: curSettings.excludeVerifyProbeSessions,
+            activeJob: verifyRunner.currentProgress(),
+            agentModelHints: VerifyModelCatalog.buildHints(historyByAgent: store.recentModelsByVerifyAgent()),
+            strategy: VerifyStrategyConfig(settings: curSettings)
+        )
+        guard let data = try? encoder.encode(overview),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveVerify && window.__pulseReceiveVerify(\(jsStr));")
+        }
+    }
+
+    private func pushVerifyProgress(_ progress: VerifyProgressEvent) {
+        guard let data = try? encoder.encode(progress),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseVerifyProgress && window.__pulseVerifyProgress(\(jsStr));")
+        }
+    }
+
+    private func pushVerifyFinished(_ record: VerifyRecord) {
+        guard let data = try? encoder.encode(record),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseVerifyFinished && window.__pulseVerifyFinished(\(jsStr));")
         }
     }
 
@@ -778,42 +1793,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
     }
 
+    private func refreshRepoMeta(force: Bool) {
+        let meta = updater.fetchRepoMeta(force: force)
+        DispatchQueue.main.async { [weak self] in
+            self?.latestRepoMeta = meta
+        }
+        guard let data = try? encoder.encode(meta),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveRepoMeta && window.__pulseReceiveRepoMeta(\(jsStr));")
+        }
+    }
+
+    private func performUpdateCheck(force: Bool, allowAutoDownload: Bool) {
+        var checking = latestUpdateStatus
+        checking.state = "checking"
+        checking.message = nil
+        pushUpdateStatus(checking)
+
+        let settings = store.settingsStore.get()
+        let result = updater.checkForUpdates(settings: settings, force: force)
+        pushUpdateStatus(result)
+
+        if result.hasUpdate && allowAutoDownload && result.state == "available" {
+            let dl = updater.downloadUpdate(settings: settings) { [weak self] prog in
+                self?.pushUpdateStatus(prog)
+            }
+            pushUpdateStatus(dl)
+        }
+    }
+
+    private func pushUpdateStatus(_ status: AppUpdateStatus) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.latestUpdateStatus = status
+            if let snap = self.latestTodaySnapshot {
+                self.statusItem.button?.toolTip = self.buildStatusBarTooltip(snap)
+            }
+        }
+        guard let data = try? encoder.encode(status),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveUpdateStatus && window.__pulseReceiveUpdateStatus(\(jsStr));")
+        }
+    }
+
     // MARK: - App Menu
 
     private func setupMainMenu() {
+        let lang = currentLanguage
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "关于 \(AppInfo.name) v\(AppInfo.version)", action: #selector(menuAbout), keyEquivalent: "")
-        appMenu.addItem(withTitle: "GitHub 仓库 (\(AppInfo.repoName))", action: #selector(menuOpenGitHub), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.t("关于 \(AppInfo.name) (v\(AppInfo.version))", "About \(AppInfo.name) (v\(AppInfo.version))", lang), action: #selector(menuAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.t("检查更新…", "Check for Updates…", lang), action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.t("更新记录…", "Release Notes…", lang), action: #selector(menuOpenChangelog), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.t("GitHub 仓库 (\(AppInfo.repoName))", "GitHub Repository (\(AppInfo.repoName))", lang), action: #selector(menuOpenGitHub), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "偏好设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
-        appMenu.addItem(withTitle: "显示主大盘", action: #selector(menuShowWindow), keyEquivalent: "0")
-        appMenu.addItem(withTitle: "立即刷新", action: #selector(menuRefresh), keyEquivalent: "r")
+        appMenu.addItem(withTitle: L10n.t("设置…", "Settings…", lang), action: #selector(menuOpenSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: L10n.t("打开总览", "Open Overview", lang), action: #selector(menuShowWindow), keyEquivalent: "0")
+        appMenu.addItem(withTitle: L10n.t("立即刷新", "Refresh Now", lang), action: #selector(menuRefresh), keyEquivalent: "r")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "退出 \(AppInfo.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.t("退出 \(AppInfo.name)", "Quit \(AppInfo.name)", lang), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editMenu = NSMenu(title: L10n.t("编辑", "Edit", lang))
+        editMenu.addItem(withTitle: L10n.t("复制", "Copy", lang), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.t("粘贴", "Paste", lang), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.t("全选", "Select All", lang), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
         let winItem = NSMenuItem()
         mainMenu.addItem(winItem)
-        let winMenu = NSMenu(title: "窗口")
-        winMenu.addItem(withTitle: "关闭窗口（最小化到菜单栏）", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let winMenu = NSMenu(title: L10n.t("窗口", "Window", lang))
+        winMenu.addItem(withTitle: L10n.t("关闭窗口（最小化到菜单栏）", "Close Window (Keep in Menu Bar)", lang), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = winMenu
 
         NSApp.mainMenu = mainMenu
     }
 
-    @objc private func menuShowWindow() { showMainWindow() }
+    @objc private func menuShowWindow() { showMainWindow(selectTab: "overview") }
     @objc private func menuOpenSettings() { showMainWindow(selectTab: "settings") }
+    @objc private func menuOpenChangelog() { showMainWindow(openChangelog: true) }
+    @objc private func menuCheckForUpdates() {
+        showMainWindow(selectTab: "settings", settingsSub: "about")
+        updateQueue.async { [weak self] in
+            guard let self = self else { return }
+            let s = self.store.settingsStore.get()
+            self.performUpdateCheck(force: true, allowAutoDownload: s.updateAutoDownload)
+        }
+    }
     @objc private func menuAbout() {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: AppInfo.name,

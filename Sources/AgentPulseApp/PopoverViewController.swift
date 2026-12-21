@@ -8,6 +8,7 @@ final class PopoverModel: ObservableObject {
     @Published var todayAllSources: [String] = []
     @Published var selectedSource: String = "all"
     @Published var selectedHost: String = "all"
+    @Published var lang: AppLanguage = .zh
 }
 
 final class PopoverViewController: NSViewController {
@@ -65,7 +66,8 @@ final class PopoverViewController: NSViewController {
         agentAllHostsSummary: [NamedBucketItem],
         todayAllSources: [String],
         selectedSource: String,
-        selectedHost: String
+        selectedHost: String,
+        lang: AppLanguage = .zh
     ) {
         model.snap = snap
         model.agentAllHostsSummary = agentAllHostsSummary
@@ -78,32 +80,38 @@ final class PopoverViewController: NSViewController {
         if model.selectedHost != selectedHost {
             model.selectedHost = selectedHost
         }
+        if model.lang != lang {
+            model.lang = lang
+        }
     }
 }
 
 private struct ChannelOption: Identifiable {
     let id: String
-    let label: String
+    let labelZh: String
+    let labelEn: String
+    let dotColor: Color?
+    func label(_ lang: AppLanguage) -> String { lang == .en ? labelEn : labelZh }
 }
 
 private let CHANNEL_OPTIONS: [ChannelOption] = [
-    ChannelOption(id: "all", label: "全部"),
-    ChannelOption(id: "agy", label: "AGY"),
-    ChannelOption(id: "claude", label: "Claude"),
-    ChannelOption(id: "codex", label: "Codex"),
-    ChannelOption(id: "pi", label: "Pi"),
+    ChannelOption(id: "all", labelZh: "全部", labelEn: "All", dotColor: nil),
+    ChannelOption(id: "agy", labelZh: "AGY", labelEn: "AGY", dotColor: .blue),
+    ChannelOption(id: "claude", labelZh: "Claude", labelEn: "Claude", dotColor: Color(red: 0.85, green: 0.47, blue: 0.34)),
+    ChannelOption(id: "codex", labelZh: "Codex", labelEn: "Codex", dotColor: Color(red: 0.06, green: 0.64, blue: 0.50)),
+    ChannelOption(id: "pi", labelZh: "Pi", labelEn: "Pi", dotColor: Color(red: 0.91, green: 0.28, blue: 0.56)),
 ]
 
 private let EXTRA_CHANNEL_OPTIONS: [ChannelOption] = [
-    ChannelOption(id: "gemini-cli", label: "Gemini"),
-    ChannelOption(id: "opencode", label: "OpenCode"),
-    ChannelOption(id: "cline", label: "Cline"),
+    ChannelOption(id: "gemini-cli", labelZh: "Gemini", labelEn: "Gemini", dotColor: Color(red: 0.16, green: 0.52, blue: 0.96)),
+    ChannelOption(id: "opencode", labelZh: "OpenCode", labelEn: "OpenCode", dotColor: Color(red: 0.39, green: 0.40, blue: 0.95)),
+    ChannelOption(id: "cline", labelZh: "Cline", labelEn: "Cline", dotColor: Color(red: 0.08, green: 0.64, blue: 0.46)),
 ]
 
 private let HOST_OPTIONS: [ChannelOption] = [
-    ChannelOption(id: "all", label: "全入口"),
-    ChannelOption(id: "native", label: "原生端"),
-    ChannelOption(id: "orca", label: "Orca"),
+    ChannelOption(id: "all", labelZh: "全入口", labelEn: "All", dotColor: nil),
+    ChannelOption(id: "native", labelZh: "原生端", labelEn: "Native", dotColor: nil),
+    ChannelOption(id: "orca", labelZh: "Orca", labelEn: "Orca", dotColor: .purple),
 ]
 
 struct PopoverContentView: View {
@@ -142,7 +150,7 @@ struct PopoverContentView: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    ProgressView("正在读取本机吞吐…").controlSize(.small)
+                    ProgressView(L10n.t("正在读取本机吞吐…", "Reading local telemetry…", model.lang)).controlSize(.small)
                     Spacer()
                 }
                 Spacer()
@@ -180,7 +188,7 @@ struct PopoverContentView: View {
                     Circle()
                         .fill(isActive ? Color.green : Color.secondary.opacity(0.45))
                         .frame(width: 6, height: 6)
-                    Text(isActive ? "LIVE · \(lp.activeSessionsCount)" : "空闲")
+                    Text(isActive ? "LIVE · \(lp.activeSessionsCount)" : L10n.t("空闲", "Idle", model.lang))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(isActive ? .green : .secondary)
                 }
@@ -198,9 +206,9 @@ struct PopoverContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("立即刷新")
+            .help(L10n.t("立即刷新", "Refresh Now", model.lang))
 
-            Button("主大盘", action: onOpenDashboard)
+            Button(L10n.t("主大盘", "Dashboard", model.lang), action: onOpenDashboard)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }
@@ -226,16 +234,23 @@ struct PopoverContentView: View {
                 Button {
                     onSelectSource(opt.id)
                 } label: {
-                    Text(opt.label)
-                        .font(.system(size: compact ? 10 : 11, weight: selected ? .semibold : .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .foregroundColor(selected ? .accentColor : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
-                        .cornerRadius(6)
-                        .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
+                    HStack(spacing: compact ? 2.5 : 3.5) {
+                        if let dot = opt.dotColor {
+                            Circle()
+                                .fill(dot)
+                                .frame(width: 5.5, height: 5.5)
+                        }
+                        Text(opt.label(model.lang))
+                            .font(.system(size: compact ? 10 : 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundColor(selected ? .accentColor : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                    .cornerRadius(6)
+                    .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
                 }
                 .buttonStyle(.plain)
             }
@@ -253,7 +268,7 @@ struct PopoverContentView: View {
         let orcaPct = hostTot > 0 ? max(0, 100 - nativePct) : 0
 
         return HStack(spacing: 6) {
-            Text("入口")
+            Text(L10n.t("入口", "Host", model.lang))
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(.secondary)
 
@@ -264,7 +279,7 @@ struct PopoverContentView: View {
                     Button {
                         onSelectHost(opt.id)
                     } label: {
-                        Text(opt.label)
+                        Text(opt.label(model.lang))
                             .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                             .foregroundColor(selected ? tint : .secondary)
                             .padding(.horizontal, 8)
@@ -283,7 +298,7 @@ struct PopoverContentView: View {
             Spacer()
 
             if hostTot > 0 && (nativeTok > 0 || orcaTok > 0) {
-                Text("原生 \(nativePct)% · Orca \(orcaPct)%")
+                Text(L10n.t("原生 \(nativePct)% · Orca \(orcaPct)%", "Native \(nativePct)% · Orca \(orcaPct)%", model.lang))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -299,7 +314,7 @@ struct PopoverContentView: View {
         return HStack(spacing: 9) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("今日吞吐")
+                    Text(L10n.t("今日吞吐", "Today's Tokens", model.lang))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -330,11 +345,11 @@ struct PopoverContentView: View {
                 let showSpeed = isLiveSpeed ? lp.liveSpeedTokPerSec : ov.avgOutputTokPerSec
                 let showTtft = lp.liveTtftSec > 0 ? lp.liveTtftSec : ov.avgTtftSec
                 HStack {
-                    Text(isLiveSpeed ? "实时生成速率" : "平均生成速率")
+                    Text(isLiveSpeed ? L10n.t("实时生成速率", "Live Output Speed", model.lang) : L10n.t("平均生成速率", "Avg Output Speed", model.lang))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text(showTtft > 0 ? String(format: "TTFT %.1fs", showTtft) : "近15m波形")
+                    Text(showTtft > 0 ? String(format: "TTFT %.1fs", showTtft) : L10n.t("近15m波形", "15m Spark", model.lang))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(showTtft > 0 ? .accentColor : .secondary)
                 }
@@ -347,7 +362,7 @@ struct PopoverContentView: View {
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(isLiveSpeed ? .green.opacity(0.85) : .secondary)
                     if !isLiveSpeed && showSpeed > 0 {
-                        Text("(今日均)")
+                        Text(L10n.t("(今日均)", "(avg)", model.lang))
                             .font(.system(size: 9.5))
                             .foregroundColor(.secondary)
                     }
@@ -356,9 +371,9 @@ struct PopoverContentView: View {
                     if lp.totalTpm1m > 0 {
                         return "\(formatCompact(lp.totalTpm1m)) TPM · \(lp.rpm1m) RPM"
                     } else if lp.totalTpm5m > 0 {
-                        return "5m均 \(formatCompact(lp.totalTpm5m)) TPM · \(lp.reqs5m) reqs"
+                        return L10n.t("5m均 \(formatCompact(lp.totalTpm5m)) TPM · \(lp.reqs5m) reqs", "5m avg \(formatCompact(lp.totalTpm5m)) TPM · \(lp.reqs5m) reqs", model.lang)
                     } else {
-                        return "空闲 · 今日 \(ov.reqs) reqs"
+                        return L10n.t("空闲 · 今日 \(ov.reqs) reqs", "Idle · \(ov.reqs) reqs today", model.lang)
                     }
                 }()
                 Text(tpmLine)
@@ -389,7 +404,7 @@ struct PopoverContentView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text("缓存效率")
+                Text(L10n.t("缓存效率", "Cache Hit", model.lang))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 Text(String(format: "%.1f%%", ov.cacheHitPct))
@@ -397,7 +412,7 @@ struct PopoverContentView: View {
                     .monospacedDigit()
                     .foregroundColor(hitColor)
                 Spacer()
-                Text(String(format: "缓存省 $%.2f", ov.estCacheSavedUsd))
+                Text(String(format: L10n.t("缓存省 $%.2f", "Saved $%.2f", model.lang), ov.estCacheSavedUsd))
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundColor(.green)
                     .padding(.horizontal, 6)
@@ -426,12 +441,12 @@ struct PopoverContentView: View {
             .frame(height: 7)
 
             HStack(spacing: ov.reasoning > 0 ? 7 : 10) {
-                legendDot(color: .green, label: "缓存读", value: formatCompact(ov.cacheRead))
-                legendDot(color: .blue, label: "新输入", value: formatCompact(ov.input))
-                legendDot(color: .purple, label: "输出", value: formatCompact(ov.output))
+                legendDot(color: .green, label: L10n.t("缓存读", "Cache", model.lang), value: formatCompact(ov.cacheRead))
+                legendDot(color: .blue, label: L10n.t("新输入", "In", model.lang), value: formatCompact(ov.input))
+                legendDot(color: .purple, label: L10n.t("输出", "Out", model.lang), value: formatCompact(ov.output))
                 if ov.reasoning > 0 {
-                    legendDot(color: .orange, label: "思考", value: "\(formatCompact(ov.reasoning))")
-                        .help(String(format: "思考/推理 Token 占总输出 %.1f%%", ov.reasoningPct))
+                    legendDot(color: .orange, label: L10n.t("思考", "Think", model.lang), value: "\(formatCompact(ov.reasoning))")
+                        .help(String(format: L10n.t("思考/推理 Token 占总输出 %.1f%%", "Reasoning tokens: %.1f%% of output", model.lang), ov.reasoningPct))
                 }
                 Spacer(minLength: 0)
             }
@@ -458,7 +473,7 @@ struct PopoverContentView: View {
         let w7 = snap.billingWindows.window7d
         return HStack(spacing: 8) {
             billingBlockHalf(
-                title: "5h 滚动窗",
+                title: L10n.t("5h 滚动窗", "5h Window", model.lang),
                 accent: .accentColor,
                 stats: w5.stats,
                 resetsInSec: w5.resetsInSec,
@@ -467,7 +482,7 @@ struct PopoverContentView: View {
             Divider()
                 .frame(height: 36)
             billingBlockHalf(
-                title: "7d 滚动窗",
+                title: L10n.t("7d 滚动窗", "7d Window", model.lang),
                 accent: .purple,
                 stats: w7.stats,
                 resetsInSec: w7.resetsInSec,
@@ -486,8 +501,8 @@ struct PopoverContentView: View {
         resetsInSec: Int,
         oldestTurnAt: String?
     ) -> some View {
-        let resetText = stats.reqs > 0 ? "\(formatCountdown(resetsInSec))回落" : "空窗"
-        let tip = oldestTurnAt.map { "\(title) 最早记录: \($0)" } ?? "\(title) 暂无消耗"
+        let resetText = stats.reqs > 0 ? L10n.t("\(formatCountdown(resetsInSec))回落", "rolls in \(formatCountdown(resetsInSec))", model.lang) : L10n.t("空窗", "Empty", model.lang)
+        let tip = oldestTurnAt.map { L10n.t("\(title) 最早记录: \($0)", "\(title) oldest turn: \($0)", model.lang) } ?? L10n.t("\(title) 暂无消耗", "No usage in \(title)", model.lang)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 Text(title)
@@ -559,11 +574,13 @@ struct PopoverContentView: View {
         let critTh = snap.settings.contextCriticalThreshold
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(hasLive ? "活跃 & 最近会话（点击查看逐轮曲线）" : "今日最近会话 & 上下文水位（点击下钻）")
+                Text(hasLive
+                     ? L10n.t("活跃 & 最近会话（点击查看逐轮曲线）", "Active & Recent Sessions (Click to inspect)", model.lang)
+                     : L10n.t("今日最近会话 & 上下文水位（点击下钻）", "Today's Sessions & Context (Click to inspect)", model.lang))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.secondary)
                 Spacer()
-                Text("\(snap.overall.sessions) 会话")
+                Text(L10n.t("\(snap.overall.sessions) 会话", "\(snap.overall.sessions) sessions", model.lang))
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.secondary)
             }
@@ -571,7 +588,7 @@ struct PopoverContentView: View {
             if rows.isEmpty {
                 HStack {
                     Spacer()
-                    Text("该渠道今日暂无会话记录")
+                    Text(L10n.t("该渠道今日暂无会话记录", "No sessions for this channel today", model.lang))
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                         .padding(.vertical, 16)
@@ -634,7 +651,7 @@ struct PopoverContentView: View {
                     }
                     .frame(height: 4.5)
 
-                    Text(String(format: "命中 %.0f%% · %@", s.cacheHitPct, formatCompact(s.total)))
+                    Text(String(format: L10n.t("命中 %.0f%% · %@", "Hit %.0f%% · %@", model.lang), s.cacheHitPct, formatCompact(s.total)))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary)
                         .fixedSize()
@@ -655,16 +672,18 @@ struct PopoverContentView: View {
         switch bridge.statusSummary {
         case "attention":
             dotColor = .orange
-            statusLabel = "\(bridge.needsAttentionCount) 待确认"
+            statusLabel = L10n.t("\(bridge.needsAttentionCount) 待确认", "\(bridge.needsAttentionCount) attention", model.lang)
         case "offline":
             dotColor = .red
-            statusLabel = "守护离线"
+            statusLabel = L10n.t("守护离线", "Offline", model.lang)
         case "degraded":
             dotColor = .orange
-            statusLabel = (bridge.health?.geminiResponsive == false) ? "Gemini 卡死" : "运行受限"
+            statusLabel = (bridge.health?.geminiResponsive == false)
+                ? L10n.t("Gemini 卡死", "Unresponsive", model.lang)
+                : L10n.t("运行受限", "Degraded", model.lang)
         default:
             dotColor = .green
-            statusLabel = bridge.activeSlots > 0 ? "运行中" : "就绪"
+            statusLabel = bridge.activeSlots > 0 ? L10n.t("运行中", "Running", model.lang) : L10n.t("就绪", "Ready", model.lang)
         }
 
         return HStack(spacing: 6) {
@@ -676,7 +695,7 @@ struct PopoverContentView: View {
                     Text("Gemini Bridge")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.primary)
-                    Text("槽位 \(bridge.activeSlots)/\(bridge.maxParallelTasks)")
+                    Text(L10n.t("槽位 \(bridge.activeSlots)/\(bridge.maxParallelTasks)", "Slots \(bridge.activeSlots)/\(bridge.maxParallelTasks)", model.lang))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundColor(.accentColor)
                         .padding(.horizontal, 5)
@@ -684,12 +703,12 @@ struct PopoverContentView: View {
                         .background(Color.accentColor.opacity(0.12))
                         .cornerRadius(4)
                     if bridge.queuedCount > 0 {
-                        Text("排队 \(bridge.queuedCount)")
+                        Text(L10n.t("排队 \(bridge.queuedCount)", "Q \(bridge.queuedCount)", model.lang))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
                     if let cur = bridge.usageQuota?.currentUsagePct {
-                        Text("额 \(cur)%")
+                        Text(L10n.t("额 \(cur)%", "Quota \(cur)%", model.lang))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundColor(cur >= 85 ? .red : (cur >= 60 ? .orange : .secondary))
                     }
@@ -706,7 +725,7 @@ struct PopoverContentView: View {
             .buttonStyle(.plain)
 
             if bridge.needsAttentionCount > 0 {
-                Button("去 Gemini", action: onFocusGemini)
+                Button(L10n.t("去 Gemini", "Open Gemini", model.lang), action: onFocusGemini)
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
                     .controlSize(.mini)
@@ -736,7 +755,9 @@ struct PopoverContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: activeAlerts > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 10.5))
-                    Text(activeAlerts > 0 ? "活跃预警 \(activeAlerts)" : "无活跃预警")
+                    Text(activeAlerts > 0
+                         ? L10n.t("活跃预警 \(activeAlerts)", "\(activeAlerts) Alerts", model.lang)
+                         : L10n.t("无活跃预警", "No Alerts", model.lang))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(alertFg)
@@ -748,7 +769,7 @@ struct PopoverContentView: View {
             .buttonStyle(.plain)
 
             if let snap = model.snap {
-                Text("\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件")
+                Text(L10n.t("\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件", "\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) files", model.lang))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
             }
@@ -761,7 +782,7 @@ struct PopoverContentView: View {
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)
-            .help("偏好设置")
+            .help(L10n.t("设置", "Settings", model.lang))
 
             Button(action: onOpenGitHub) {
                 Image(systemName: "arrow.up.right.square")
@@ -771,7 +792,7 @@ struct PopoverContentView: View {
             .buttonStyle(.plain)
             .help(AppInfo.repoURL)
 
-            Button("退出", action: onQuit)
+            Button(L10n.t("退出", "Quit", model.lang), action: onQuit)
                 .buttonStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)

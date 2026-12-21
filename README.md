@@ -40,11 +40,28 @@
    - 实时监测 LaunchAgent 心跳、并发槽位、Pair 配额与任务流水（支持回复正文抽屉），展示 **Gemini.app 当前用量 % / 每周限额 % 双进度条与重置倒计时**，并只读解析 `diagnostic*.log` 展示流式耗时/首包延迟、云端 RPC 延迟、客户端自主工具调用 Top 排行与配额超限告警；`needs_attention` 确认卡片与窗口卡死自动汇入预警中心和状态栏 `⚠` 提醒。
    - 支持一键唤起 `Gemini.app`、重启 LaunchAgent、运行 Doctor 体检、按需刷新额度、切换全局模式与安全热修改并发/节流参数（严格遵循 `.config.lock` + `0o600` 原子替换）。
    - 内置 **3 步引导安装/升级向导**（含远端 `CHANGELOG.md` 版本对比与一键升级）、**分 AI 工具（Antigravity / Claude Code / Codex）`MCP + Skill` 双状态检测与备份写入**，以及支持 Markdown 预览/源码编辑/自动备份还原的 **`SKILL.md` 编辑器抽屉**。
-8. **原生 macOS 极简桌面控制台布局（v0.7.0）**：
-   - 单行 50px 居中胶囊主导航（`总览` / `明细分析` / `预警` / `Gemini Bridge` / `设置`）+ 合并导出下拉；严格按视图作用域显示筛选条与实时脉冲条，切入 `预警` / `Gemini Bridge` / `设置` 零无关信息干扰。
-   - `明细分析` 收口为 `会话流水 | 项目详情 | 模型详情` 二级分段；`设置` 重构为 `常规偏好 | 模型单价 | Gemini Bridge 集成 | 存储与关于` 四段式视图，配备原生质感 Toggle 开关与整宽单价表。
+8. **原生 macOS 极简桌面控制台与状态栏交互（v0.7.0–v0.9.0）**：
+   - 单行 50px 居中胶囊主导航（`总览` / `明细分析` / `预警` / `模型验真` / `Gemini Bridge` / `设置`）+ 合并导出下拉；严格按视图作用域显示筛选条与实时脉冲条，切入 `预警` / `模型验真` / `Gemini Bridge` / `设置` 零无关信息干扰。
+   - `明细分析` 收口为 `会话流水 | 项目详情 | 模型详情` 二级分段；`设置` 重构为 `常规偏好 | 模型单价 | Gemini Bridge 集成 | 模型验真集成 | 关于与更新` 五段式视图，配备原生质感 Toggle 开关与整宽单价表。
+   - **原生可交互系统通知与状态栏快捷操作**：基于 `UNUserNotificationCenter` 的状态跃迁与冷却引擎（冷启动静默基线、支持 `needs_attention` 确认卡片直达 `Gemini.app` 与防旧版双弹窗联动）；状态栏支持左键弹窗、右键/`Ctrl+左键` 原生快捷菜单、`⌥+左键` 零延迟直达总览、多行悬停摘要以及内置单一真源 `CHANGELOG.md` 更新记录抽屉。
+9. **模型指纹验真（Dubias `lmfpd` 集成，v0.9.0）**：
+   - 松耦合调用 `fpd` / `lmfpd`（自动回退 `bunx` / `npx`），同时支持 **第三方 HTTP API**（`responses` / `chatcompletion` / `message` / `gemini`，可选 Tokenizer 与 Image 模式）与 **本机 4 大 Agent CLI**（`codex`、`pi`、`claude`、`agy` 隔离无工具采集，模型候选列表与默认值随所选 Agent 自动联动本地配置与分源历史）。
+   - 提供 **5 态判定**（一致 / 存疑 / 疑似偏移 / 未收录参考库 / 失败）、**macOS Keychain API Key 托管**（绝不明文落盘）、**自动排除自发探针会话**（不污染吞吐/热力图/账单）。
+   - 采用与 `Gemini Bridge` 对齐的双区拆分：主大盘 `模型验真` 专注 4 卡统计 KPI + 5 色占比条 + 精简发起条 + 全局时间轴 / 目标偏移轨迹双视图 + Top-5 候选指纹抽屉；低频配置统一收口至 **`设置 → 模型验真集成`**（一键安装/更新 `lmfpd`、探测策略/轮数/超时与顶栏 Tab 显隐开关、macOS Keychain API 密钥库）。
 
-## 构建与安装（macOS 13+, Swift 5.10+）
+## 下载与安装（macOS 13+）
+
+### 方式一：直接下载安装包（推荐）
+前往 [GitHub Releases](https://github.com/dff652/agent-pulse/releases/latest) 下载：
+- **`AgentPulse-vX.Y.Z-macos-universal.dmg`**（Apple Silicon + Intel 通用，双击拖入 `Applications` 即可）
+- **`AgentPulse-vX.Y.Z-macos-universal.zip`**（内含 `AgentPulse.app` 与 `agent-pulse` 命令行工具）
+
+> 首次打开提示「无法验证开发者 / 已损坏」（开源 ad-hoc 签名未公证）时，执行一次放行命令即可正常打开：
+> ```bash
+> xattr -cr /Applications/AgentPulse.app
+> ```
+
+### 方式二：从源码构建（Swift 5.10+）
 
 ```bash
 # 运行单元测试
@@ -65,6 +82,10 @@ agent-pulse -H orca                               # 查看 Orca 全部 Agent（A
 agent-pulse live                                  # 终端 2 秒实时速率监控（真实 tok/s / TTFT / TPM / RPM）
 agent-pulse drilldown <session-id>                # 查看单个会话逐轮上下文与缓存命中曲线
 agent-pulse bridge [--json]                       # 查看 Gemini Task Bridge 守护状态、槽位、用量限额、吞吐与客户端遥测
+agent-pulse verify env [--json]                   # 检测 Dubias (lmfpd/npx/bunx) 与本机 Agent CLI 验真环境
+agent-pulse verify --agent codex -m gpt-6.2-astra # 验真本机 Agent CLI（支持 codex / pi / claude / agy）
+agent-pulse verify -b https://api.example.com/v1 -m claude-opus-5 --format message --tokenizer  # 验真第三方 HTTP API（API_KEY 走环境变量）
+agent-pulse verify history [--limit 20] [--json]  # 查看模型验真历史记录与统计汇总
 agent-pulse export-csv report.csv                 # 导出 UTF-8 CSV
 agent-pulse open                                  # 打开 AgentPulse.app 桌面端
 agent-pulse --version                             # 查看版本与仓库信息
@@ -74,6 +95,6 @@ agent-pulse --version                             # 查看版本与仓库信息
 
 ## 项目文档
 
-- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.7.0` 版本演进记录
+- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.9.0` 版本演进记录
 - [开发日志与踩坑复盘（docs/DEVLOG.md）](docs/DEVLOG.md) — 完整开发进展、架构决策、核心踩坑与解决方案记录
 - [规划与插件路线图（docs/TODO.md）](docs/TODO.md) — 竞品调研结论、`token-monitor` 插件化演进与后续待办

@@ -8,6 +8,29 @@ public struct AppSettings: Codable, Equatable {
     public var cacheCliffDropPct: Double
     public var activeAlertWindowMinutes: Int
     public var mutedAlertIds: [String]
+    public var notificationsEnabled: Bool
+    public var notifyBridgeEvents: Bool
+    public var notifyTokenAlerts: Bool
+    public var notifySoundEnabled: Bool
+    public var notifyCooldownMinutes: Int
+    public var excludeVerifyProbeSessions: Bool
+    public var showVerifyTab: Bool
+    public var verifyDefaultSamples: Int
+    public var verifyTimeoutSec: Int
+    public var verifyDefaultTokenizer: Bool
+    public var verifyDefaultImageMode: Bool
+    /// "system" | "zh-Hans" | "en"
+    public var language: String
+    public var updateAutoCheck: Bool
+    /// 1 | 6 | 24
+    public var updateCheckIntervalHours: Int
+    /// "stable" | "prerelease"
+    public var updateChannel: String
+    public var updateAutoDownload: Bool
+    public var updateShowButton: Bool
+    /// "before" | "after" | "never"
+    public var updateNotesTiming: String
+    public var updateDownloadMirror: String
 
     public static let `default` = AppSettings(
         menuBarMode: "throughput",
@@ -15,7 +38,26 @@ public struct AppSettings: Codable, Equatable {
         contextCriticalThreshold: 250_000,
         cacheCliffDropPct: 35.0,
         activeAlertWindowMinutes: 30,
-        mutedAlertIds: []
+        mutedAlertIds: [],
+        notificationsEnabled: true,
+        notifyBridgeEvents: true,
+        notifyTokenAlerts: true,
+        notifySoundEnabled: true,
+        notifyCooldownMinutes: 15,
+        excludeVerifyProbeSessions: true,
+        showVerifyTab: true,
+        verifyDefaultSamples: 3,
+        verifyTimeoutSec: 120,
+        verifyDefaultTokenizer: false,
+        verifyDefaultImageMode: false,
+        language: "system",
+        updateAutoCheck: true,
+        updateCheckIntervalHours: 6,
+        updateChannel: "stable",
+        updateAutoDownload: false,
+        updateShowButton: true,
+        updateNotesTiming: "after",
+        updateDownloadMirror: ""
     )
 
     public init(
@@ -24,7 +66,26 @@ public struct AppSettings: Codable, Equatable {
         contextCriticalThreshold: Int64 = 250_000,
         cacheCliffDropPct: Double = 35.0,
         activeAlertWindowMinutes: Int = 30,
-        mutedAlertIds: [String] = []
+        mutedAlertIds: [String] = [],
+        notificationsEnabled: Bool = true,
+        notifyBridgeEvents: Bool = true,
+        notifyTokenAlerts: Bool = true,
+        notifySoundEnabled: Bool = true,
+        notifyCooldownMinutes: Int = 15,
+        excludeVerifyProbeSessions: Bool = true,
+        showVerifyTab: Bool = true,
+        verifyDefaultSamples: Int = 3,
+        verifyTimeoutSec: Int = 120,
+        verifyDefaultTokenizer: Bool = false,
+        verifyDefaultImageMode: Bool = false,
+        language: String = "system",
+        updateAutoCheck: Bool = true,
+        updateCheckIntervalHours: Int = 6,
+        updateChannel: String = "stable",
+        updateAutoDownload: Bool = false,
+        updateShowButton: Bool = true,
+        updateNotesTiming: String = "after",
+        updateDownloadMirror: String = ""
     ) {
         self.menuBarMode = menuBarMode
         self.contextWarnThreshold = contextWarnThreshold
@@ -32,6 +93,25 @@ public struct AppSettings: Codable, Equatable {
         self.cacheCliffDropPct = cacheCliffDropPct
         self.activeAlertWindowMinutes = activeAlertWindowMinutes
         self.mutedAlertIds = mutedAlertIds
+        self.notificationsEnabled = notificationsEnabled
+        self.notifyBridgeEvents = notifyBridgeEvents
+        self.notifyTokenAlerts = notifyTokenAlerts
+        self.notifySoundEnabled = notifySoundEnabled
+        self.notifyCooldownMinutes = notifyCooldownMinutes
+        self.excludeVerifyProbeSessions = excludeVerifyProbeSessions
+        self.showVerifyTab = showVerifyTab
+        self.verifyDefaultSamples = verifyDefaultSamples
+        self.verifyTimeoutSec = verifyTimeoutSec
+        self.verifyDefaultTokenizer = verifyDefaultTokenizer
+        self.verifyDefaultImageMode = verifyDefaultImageMode
+        self.language = language
+        self.updateAutoCheck = updateAutoCheck
+        self.updateCheckIntervalHours = updateCheckIntervalHours
+        self.updateChannel = updateChannel
+        self.updateAutoDownload = updateAutoDownload
+        self.updateShowButton = updateShowButton
+        self.updateNotesTiming = updateNotesTiming
+        self.updateDownloadMirror = updateDownloadMirror
     }
 
     enum CodingKeys: String, CodingKey {
@@ -41,6 +121,55 @@ public struct AppSettings: Codable, Equatable {
         case cacheCliffDropPct = "cache_cliff_drop_pct"
         case activeAlertWindowMinutes = "active_alert_window_minutes"
         case mutedAlertIds = "muted_alert_ids"
+        case notificationsEnabled = "notifications_enabled"
+        case notifyBridgeEvents = "notify_bridge_events"
+        case notifyTokenAlerts = "notify_token_alerts"
+        case notifySoundEnabled = "notify_sound_enabled"
+        case notifyCooldownMinutes = "notify_cooldown_minutes"
+        case excludeVerifyProbeSessions = "exclude_verify_probe_sessions"
+        case showVerifyTab = "show_verify_tab"
+        case verifyDefaultSamples = "verify_default_samples"
+        case verifyTimeoutSec = "verify_timeout_sec"
+        case verifyDefaultTokenizer = "verify_default_tokenizer"
+        case verifyDefaultImageMode = "verify_default_image_mode"
+        case language = "language"
+        case updateAutoCheck = "update_auto_check"
+        case updateCheckIntervalHours = "update_check_interval_hours"
+        case updateChannel = "update_channel"
+        case updateAutoDownload = "update_auto_download"
+        case updateShowButton = "update_show_button"
+        case updateNotesTiming = "update_notes_timing"
+        case updateDownloadMirror = "update_download_mirror"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let def = AppSettings.default
+        self.menuBarMode = (try? c.decodeIfPresent(String.self, forKey: .menuBarMode)) ?? def.menuBarMode
+        self.contextWarnThreshold = (try? c.decodeIfPresent(Int64.self, forKey: .contextWarnThreshold)) ?? def.contextWarnThreshold
+        self.contextCriticalThreshold = (try? c.decodeIfPresent(Int64.self, forKey: .contextCriticalThreshold)) ?? def.contextCriticalThreshold
+        self.cacheCliffDropPct = (try? c.decodeIfPresent(Double.self, forKey: .cacheCliffDropPct)) ?? def.cacheCliffDropPct
+        self.activeAlertWindowMinutes = (try? c.decodeIfPresent(Int.self, forKey: .activeAlertWindowMinutes)) ?? def.activeAlertWindowMinutes
+        self.mutedAlertIds = (try? c.decodeIfPresent([String].self, forKey: .mutedAlertIds)) ?? def.mutedAlertIds
+        self.notificationsEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled)) ?? def.notificationsEnabled
+        self.notifyBridgeEvents = (try? c.decodeIfPresent(Bool.self, forKey: .notifyBridgeEvents)) ?? def.notifyBridgeEvents
+        self.notifyTokenAlerts = (try? c.decodeIfPresent(Bool.self, forKey: .notifyTokenAlerts)) ?? def.notifyTokenAlerts
+        self.notifySoundEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .notifySoundEnabled)) ?? def.notifySoundEnabled
+        self.notifyCooldownMinutes = (try? c.decodeIfPresent(Int.self, forKey: .notifyCooldownMinutes)) ?? def.notifyCooldownMinutes
+        self.excludeVerifyProbeSessions = (try? c.decodeIfPresent(Bool.self, forKey: .excludeVerifyProbeSessions)) ?? def.excludeVerifyProbeSessions
+        self.showVerifyTab = (try? c.decodeIfPresent(Bool.self, forKey: .showVerifyTab)) ?? def.showVerifyTab
+        self.verifyDefaultSamples = (try? c.decodeIfPresent(Int.self, forKey: .verifyDefaultSamples)) ?? def.verifyDefaultSamples
+        self.verifyTimeoutSec = (try? c.decodeIfPresent(Int.self, forKey: .verifyTimeoutSec)) ?? def.verifyTimeoutSec
+        self.verifyDefaultTokenizer = (try? c.decodeIfPresent(Bool.self, forKey: .verifyDefaultTokenizer)) ?? def.verifyDefaultTokenizer
+        self.verifyDefaultImageMode = (try? c.decodeIfPresent(Bool.self, forKey: .verifyDefaultImageMode)) ?? def.verifyDefaultImageMode
+        self.language = (try? c.decodeIfPresent(String.self, forKey: .language)) ?? def.language
+        self.updateAutoCheck = (try? c.decodeIfPresent(Bool.self, forKey: .updateAutoCheck)) ?? def.updateAutoCheck
+        self.updateCheckIntervalHours = (try? c.decodeIfPresent(Int.self, forKey: .updateCheckIntervalHours)) ?? def.updateCheckIntervalHours
+        self.updateChannel = (try? c.decodeIfPresent(String.self, forKey: .updateChannel)) ?? def.updateChannel
+        self.updateAutoDownload = (try? c.decodeIfPresent(Bool.self, forKey: .updateAutoDownload)) ?? def.updateAutoDownload
+        self.updateShowButton = (try? c.decodeIfPresent(Bool.self, forKey: .updateShowButton)) ?? def.updateShowButton
+        self.updateNotesTiming = (try? c.decodeIfPresent(String.self, forKey: .updateNotesTiming)) ?? def.updateNotesTiming
+        self.updateDownloadMirror = (try? c.decodeIfPresent(String.self, forKey: .updateDownloadMirror)) ?? def.updateDownloadMirror
     }
 
     public mutating func sanitize() {
@@ -50,8 +179,23 @@ public struct AppSettings: Codable, Equatable {
         contextCriticalThreshold = max(contextWarnThreshold + 20_000, min(2_000_000, contextCriticalThreshold))
         cacheCliffDropPct = max(10.0, min(90.0, cacheCliffDropPct))
         activeAlertWindowMinutes = max(5, min(240, activeAlertWindowMinutes))
+        notifyCooldownMinutes = max(1, min(120, notifyCooldownMinutes))
+        verifyDefaultSamples = max(1, min(3, verifyDefaultSamples))
+        verifyTimeoutSec = max(30, min(300, verifyTimeoutSec))
         if mutedAlertIds.count > 500 {
             mutedAlertIds = Array(mutedAlertIds.suffix(500))
+        }
+        let validLangs: Set<String> = ["system", "zh-Hans", "en"]
+        if !validLangs.contains(language) { language = "system" }
+        let validIntervals: Set<Int> = [1, 6, 24]
+        if !validIntervals.contains(updateCheckIntervalHours) { updateCheckIntervalHours = 6 }
+        let validChannels: Set<String> = ["stable", "prerelease"]
+        if !validChannels.contains(updateChannel) { updateChannel = "stable" }
+        let validTimings: Set<String> = ["before", "after", "never"]
+        if !validTimings.contains(updateNotesTiming) { updateNotesTiming = "after" }
+        updateDownloadMirror = updateDownloadMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !updateDownloadMirror.isEmpty && !updateDownloadMirror.hasPrefix("https://") {
+            updateDownloadMirror = ""
         }
     }
 }

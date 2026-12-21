@@ -213,6 +213,42 @@ public struct BridgeTaskItem: Codable, Equatable {
     public var errorReason: String?
     public var attentionEpisode: Int
 
+    public init(
+        taskId: String,
+        pairId: String,
+        geminiTitle: String,
+        ownerScope: String,
+        adapter: String = "local",
+        status: String,
+        createdAt: String = "",
+        dispatchedAt: String? = nil,
+        completedAt: String? = nil,
+        updatedAt: String = "",
+        elapsedSec: Int = 0,
+        captureChannel: String? = nil,
+        messageBytes: Int? = nil,
+        hasPayload: Bool = false,
+        errorReason: String? = nil,
+        attentionEpisode: Int = 0
+    ) {
+        self.taskId = taskId
+        self.pairId = pairId
+        self.geminiTitle = geminiTitle
+        self.ownerScope = ownerScope
+        self.adapter = adapter
+        self.status = status
+        self.createdAt = createdAt
+        self.dispatchedAt = dispatchedAt
+        self.completedAt = completedAt
+        self.updatedAt = updatedAt
+        self.elapsedSec = elapsedSec
+        self.captureChannel = captureChannel
+        self.messageBytes = messageBytes
+        self.hasPayload = hasPayload
+        self.errorReason = errorReason
+        self.attentionEpisode = attentionEpisode
+    }
+
     enum CodingKeys: String, CodingKey {
         case adapter, status
         case taskId = "task_id"
@@ -516,6 +552,13 @@ public struct BridgeActionResult: Codable, Equatable {
     public var action: String
     public var message: String
     public var output: String?
+
+    public init(ok: Bool, action: String, message: String, output: String? = nil) {
+        self.ok = ok
+        self.action = action
+        self.message = message
+        self.output = output
+    }
 }
 
 // MARK: - BridgeStore
@@ -1847,7 +1890,8 @@ public final class BridgeStore {
     public func updateConfig(
         maxParallelTasks: Int? = nil,
         inProgressCardProbeSeconds: Double? = nil,
-        pollIntervalSeconds: Double? = nil
+        pollIntervalSeconds: Double? = nil,
+        notifications: Bool? = nil
     ) -> BridgeActionResult {
         guard paths.isInstalled else {
             return BridgeActionResult(ok: false, action: "updateConfig", message: "未检测到 Bridge 数据目录", output: nil)
@@ -1880,6 +1924,9 @@ public final class BridgeStore {
         }
         if let poll = pollIntervalSeconds {
             obj["poll_interval_seconds"] = (max(0.5, min(30.0, poll)) * 10.0).rounded() / 10.0
+        }
+        if let notify = notifications {
+            obj["notifications"] = notify
         }
 
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else {

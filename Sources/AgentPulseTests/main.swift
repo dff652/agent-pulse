@@ -1040,7 +1040,7 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.7.0", "AppInfo.version bumped to 0.7.0")
+    expect(AppInfo.version == "0.9.0", "AppInfo.version bumped to 0.9.0")
 }
 
 // Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
@@ -1326,17 +1326,510 @@ do {
     expect(dash.alerts.contains { $0.kind == "bridge_needs_attention" && $0.source == "gemini-bridge" && $0.severity == "critical" },
            "Bridge needs_attention alert merged into active alerts")
 
-    // Locked atomic config update
-    let upd = bStore.updateConfig(maxParallelTasks: 3, inProgressCardProbeSeconds: 15.0, pollIntervalSeconds: 1.5)
+    // Locked atomic config update (including legacy notifications toggle)
+    let upd = bStore.updateConfig(maxParallelTasks: 3, inProgressCardProbeSeconds: 15.0, pollIntervalSeconds: 1.5, notifications: false)
     expect(upd.ok, "updateConfig succeeds under .config.lock: \(upd.message)")
     let bSnap2 = bStore.snapshot(now: now)
-    expect(bSnap2.config.maxParallelTasks == 3 && bSnap2.config.inProgressCardProbeSeconds == 15.0 && bSnap2.config.pollIntervalSeconds == 1.5,
-           "Updated bridge_config.json persisted and re-read cleanly")
+    expect(bSnap2.config.maxParallelTasks == 3 && bSnap2.config.inProgressCardProbeSeconds == 15.0 && bSnap2.config.pollIntervalSeconds == 1.5 && bSnap2.config.notifications == false,
+           "Updated bridge_config.json persisted and re-read cleanly including notifications=false")
 
     // Stale heartbeat detection
     let staleSnap = bStore.snapshot(now: now.addingTimeInterval(60))
     expect(staleSnap.health?.isStale == true && staleSnap.statusSummary == "offline", "Heartbeat > 20s marks daemon stale/offline")
     expect(bStore.activeAlerts(from: staleSnap).contains { $0.kind == "bridge_daemon_stale" }, "Stale daemon raises bridge_daemon_stale alert")
+
+    // Backwards-compatible AppSettings decoding (older JSON without notification fields)
+    let legacySettingsData = #"{"menu_bar_mode":"cost","context_warn_threshold":120000}"#.data(using: .utf8)!
+    let decodedLegacy = try JSONDecoder().decode(AppSettings.self, from: legacySettingsData)
+    expect(decodedLegacy.menuBarMode == "cost" && decodedLegacy.notificationsEnabled == true && decodedLegacy.notifyBridgeEvents == true && decodedLegacy.notifyCooldownMinutes == 15,
+           "Legacy settings.json decodes cleanly with notification defaults")
+
+    // NotificationEngine: silent startup baseline, transition detection, cooldown, and toggle guards
+    let engine = NotificationEngine()
+    let t0: TimeInterval = 1_700_000_000
+    let seedEvents = engine.evaluate(snapshot: dash, now: t0)
+    expect(seedEvents.isEmpty, "NotificationEngine first evaluation seeds silently without flooding")
+
+    // Transition: new task enters needs_attention & another times out
+    var dash2 = dash
+    if var br = dash2.geminiBridge {
+        br.activeTasks.append(BridgeTaskItem(
+            taskId: "t-new-attn",
+            pairId: "codex-pair",
+            geminiTitle: "Refactor Worker",
+            ownerScope: "codex",
+            status: "needs_attention",
+            elapsedSec: 45,
+            errorReason: "card_detected"
+        ))
+        br.recentTasks.append(BridgeTaskItem(
+            taskId: "t-timeout-1",
+            pairId: "agy-pair",
+            geminiTitle: "Build Fixer",
+            ownerScope: "antigravity",
+            status: "timed_out",
+            elapsedSec: 1800,
+            errorReason: "max_task_wait_exceeded"
+        ))
+        if var h = br.health {
+            h.geminiResponsive = false
+            br.health = h
+        }
+        dash2.geminiBridge = br
+    }
+    let evs1 = engine.evaluate(snapshot: dash2, now: t0 + 10)
+    expect(evs1.contains { $0.actionKind == "focus_gemini" && $0.targetId == "t-new-attn" }, "New needs_attention task triggers focus_gemini notification")
+    expect(evs1.contains { $0.actionKind == "open_bridge_task" && $0.targetId == "t-timeout-1" }, "New timed_out task triggers open_bridge_task notification")
+    expect(evs1.contains { $0.dedupKey == "bridge_unresponsive" }, "Unresponsive Gemini window triggers notification")
+
+    // Repeating same state does not re-fire
+    let evsRepeat = engine.evaluate(snapshot: dash2, now: t0 + 20)
+    expect(evsRepeat.isEmpty, "Unchanged active states do not emit duplicate notifications")
+
+    // Condition recovers then re-enters within cooldown -> suppressed; after cooldown -> fires again
+    var dashRecovered = dash2
+    if var br = dashRecovered.geminiBridge, var h = br.health {
+        h.geminiResponsive = true
+        br.health = h
+        dashRecovered.geminiBridge = br
+    }
+    _ = engine.evaluate(snapshot: dashRecovered, now: t0 + 30)
+    let evsCooldown = engine.evaluate(snapshot: dash2, now: t0 + 60)
+    expect(!evsCooldown.contains { $0.dedupKey == "bridge_unresponsive" }, "Cooldown suppresses repeated condition notification")
+    _ = engine.evaluate(snapshot: dashRecovered, now: t0 + 15 * 60)
+    let evsAfterCooldown = engine.evaluate(snapshot: dash2, now: t0 + 16 * 60)
+    expect(evsAfterCooldown.contains { $0.dedupKey == "bridge_unresponsive" }, "Notification fires again after cooldown expires")
+    expect(decodedLegacy.excludeVerifyProbeSessions == true, "Legacy settings.json defaults excludeVerifyProbeSessions=true")
+    expect(decodedLegacy.showVerifyTab == true && decodedLegacy.verifyDefaultSamples == 3 && decodedLegacy.verifyTimeoutSec == 120 && decodedLegacy.verifyDefaultTokenizer == false && decodedLegacy.verifyDefaultImageMode == false,
+           "Legacy settings.json decodes with safe verify strategy defaults")
+    var clampSettings = AppSettings(verifyDefaultSamples: 99, verifyTimeoutSec: 5)
+    clampSettings.sanitize()
+    expect(clampSettings.verifyDefaultSamples == 3 && clampSettings.verifyTimeoutSec == 30,
+           "AppSettings.sanitize clamps verifyDefaultSamples (1..3) and verifyTimeoutSec (30..300)")
+}
+
+// Test Dubias Model Fingerprint Verification (Verdict Engine, Challenge Generator, Parsers, VerifyStore, Keychain Isolation, Stats & Drift Tracks, Probe Exclusion)
+do {
+    // 1. Model normalization & effort splitting
+    let s1 = VerifyVerdictEngine.splitModelAndEffort("google-ai-ultra/gemini-4-neon-xhigh")
+    expect(s1.model == "gemini-4-neon" && s1.effort == "xhigh", "Splits provider prefix and -xhigh effort: \(s1)")
+    let s2 = VerifyVerdictEngine.splitModelAndEffort("claude-opus-5:high")
+    expect(s2.model == "claude-opus-5" && s2.effort == "high", "Splits colon effort :high: \(s2)")
+    let s3 = VerifyVerdictEngine.splitModelAndEffort("claude-sonnet-4-20250514")
+    expect(s3.model == "claude-sonnet-4" && s3.effort == nil, "Strips 8-digit release date suffix: \(s3)")
+    let s4 = VerifyVerdictEngine.splitModelAndEffort("google/models/gemini-4-helium[1m]")
+    expect(s4.model == "gemini-4-helium" && s4.effort == nil, "Strips provider prefix and [1m] context tag: \(s4)")
+    expect(VerifyVerdictEngine.modelsMatch("claude-opus-4-6", "claude-opus-4.6"), "Matches hyphen vs dot version")
+    expect(VerifyVerdictEngine.modelsMatch("gemini-4-neon-preview", "google/models/gemini-4-neon-xhigh"), "Matches preview & effort/provider variants")
+    expect(!VerifyVerdictEngine.modelsMatch("claude-opus-5", "claude-sonnet-5"), "Distinguishes distinct models")
+
+    // 2. 5-State Verdict Engine
+    let bank: [VerifyCandidate] = [
+        VerifyCandidate(model: "claude-opus-5", displayName: "Claude Opus 5", family: "anthropic", familyName: "Anthropic", probability: 0.91, score: 12.4),
+        VerifyCandidate(model: "claude-sonnet-5", displayName: "Claude Sonnet 5", family: "anthropic", familyName: "Anthropic", probability: 0.06, score: 3.1),
+        VerifyCandidate(model: "gemini-4-neon", displayName: "Gemini 4 Neon", family: "google", familyName: "Google", probability: 0.03, score: 1.2),
+    ]
+    let vMatched = VerifyVerdictEngine.evaluate(
+        claimedModel: "anthropic/claude-opus-5-high", bankModels: bank,
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.91,
+        usedOutputs: 3, evidenceInsufficient: false, errorMessage: nil
+    )
+    expect(vMatched.verdict == .matched && vMatched.claimedInBank, "High-confidence matching model -> matched")
+
+    let vMismatch = VerifyVerdictEngine.evaluate(
+        claimedModel: "claude-sonnet-5", bankModels: bank,
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.91,
+        usedOutputs: 3, evidenceInsufficient: false, errorMessage: nil
+    )
+    expect(vMismatch.verdict == .mismatch && vMismatch.claimedInBank, "High-confidence different bank model -> mismatch")
+
+    let vUncertainLowProb = VerifyVerdictEngine.evaluate(
+        claimedModel: "claude-opus-5", bankModels: bank,
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.42,
+        usedOutputs: 3, evidenceInsufficient: false, errorMessage: nil
+    )
+    expect(vUncertainLowProb.verdict == .uncertain, "Low probability (<0.55) -> uncertain")
+
+    let vUncertainFew = VerifyVerdictEngine.evaluate(
+        claimedModel: "claude-opus-5", bankModels: bank,
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.95,
+        usedOutputs: 2, evidenceInsufficient: true, errorMessage: nil
+    )
+    expect(vUncertainFew.verdict == .uncertain, "Fewer than 3 valid outputs -> uncertain")
+
+    let vOutOfBank = VerifyVerdictEngine.evaluate(
+        claimedModel: "gpt-6.3-astra", bankModels: bank,
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.91,
+        usedOutputs: 3, evidenceInsufficient: false, errorMessage: nil
+    )
+    expect(vOutOfBank.verdict == .outOfBank && !vOutOfBank.claimedInBank, "Unenrolled model (gpt-6.3-astra) -> outOfBank (no false alarm)")
+
+    let vErr = VerifyVerdictEngine.evaluate(
+        claimedModel: "claude-opus-5", bankModels: bank,
+        topPrediction: nil, topPredictionName: nil, topProbability: nil,
+        usedOutputs: 0, evidenceInsufficient: true, errorMessage: "HTTP 401"
+    )
+    expect(vErr.verdict == .error && vErr.reason == "HTTP 401", "Missing prediction with error -> error")
+
+    // 3. Dubias Challenge Generator & Number Parser
+    let chs = DubiasChallengeGenerator.generate(count: 3)
+    expect(chs.count == 3, "Generates 3 challenges")
+    let chLens = Set(chs.map { $0.expectedCount })
+    expect(chLens.count == 3 && chs.allSatisfy { (292...332).contains($0.expectedCount) && !$0.prompt.isEmpty },
+           "3 distinct challenge lengths in 292...332 with non-empty prompts")
+    let parsedNums = DubiasChallengeGenerator.parseValidIntegers("Result: 1, 42, 355, 0, 356, -9, 12.5, foo77bar, 99\n200")
+    expect(parsedNums == [1, 42, 355, 99, 200], "Parses only clean integers in 1...355, got \(parsedNums)")
+    expect(DubiasChallengeGenerator.minimumNumbers(expectedCount: 300) == 165, "minimumNumbers matches Dubias 0.55 threshold")
+
+    // 4. AGY JSON print output parser (including leading log noise & tool_calls detection)
+    let agyClean = """
+    [info] starting headless session
+    {"conversation_id":"conv-probe-001","result":"12, 88, 241","tool_calls":[]}
+    """
+    let agyParsed1 = ModelVerifyRunner.parseAgyPrintOutput(agyClean)
+    expect(agyParsed1.text == "12, 88, 241" && agyParsed1.sessionId == "conv-probe-001" && agyParsed1.toolCallsDetected == 0,
+           "parseAgyPrintOutput extracts text, conversation_id, and 0 tool_calls despite leading log line")
+    let agyWithTool = #"{"conversation_id":"conv-probe-002","result":"1, 2, 3","tool_calls":[{"name":"python"}]}"#
+    let agyParsed2 = ModelVerifyRunner.parseAgyPrintOutput(agyWithTool)
+    expect(agyParsed2.toolCallsDetected == 1 && agyParsed2.sessionId == "conv-probe-002",
+           "parseAgyPrintOutput flags tool_calls > 0")
+
+    // 5. Dubias fpd-detection-v1 & fpd-detection-batch-v1 JSON parser (with tokenizer + transportSessionId)
+    let fpdV1JSON = """
+    {
+      "schema": "fpd-detection-v1",
+      "bank": { "models": 78, "reference_sha256": "abc123def456" },
+      "analysis": {
+        "prediction": "gemini-4-neon",
+        "prediction_name": "Gemini 4 Neon",
+        "family_prediction_name": "Google",
+        "probability": 0.94,
+        "used_outputs": 3,
+        "evidence": { "insufficient": false },
+        "results": [
+          { "model": "gemini-4-neon", "display_name": "Gemini 4 Neon", "family": "google", "family_name": "Google", "probability": 0.94, "score": 15.2 },
+          { "model": "gemini-4-carbon", "display_name": "Gemini 4 Carbon", "family": "google", "family_name": "Google", "probability": 0.05, "score": 4.1 },
+          { "model": "claude-opus-5", "display_name": "Claude Opus 5", "family": "anthropic", "family_name": "Anthropic", "probability": 0.01, "score": 0.8 }
+        ]
+      },
+      "rounds": [{
+        "samples": [
+          { "state": "complete", "parsed_numbers": 310, "expected_count": 310, "transportSessionId": "codex-probe-sid-1" },
+          { "state": "complete", "parsed_numbers": 298, "expected_count": 298, "transportSessionId": "codex-probe-sid-2" },
+          { "state": "truncated", "parsed_numbers": 320, "expected_count": 320, "transportSessionId": "codex-probe-sid-3" }
+        ]
+      }],
+      "tokenizer": {
+        "verdict": {
+          "status": "match",
+          "summary": "Tokenizer token counts match reference",
+          "expected_tokenizer": "gemini-spm"
+        },
+        "posterior": {
+          "top": [{ "tokenizer": "gemini-spm", "probability": 0.99 }]
+        }
+      }
+    }
+    """.data(using: .utf8)!
+    let reqCodex = VerifyRequest(targetKind: .codex, claimedModel: "gemini-4-neon-xhigh", enableTokenizer: true)
+    let parsedRec1 = ModelVerifyRunner.parseDubiasDetectionJSON(
+        fpdV1JSON, request: reqCodex, targetId: "cli:codex", targetLabel: "Codex CLI",
+        endpointHost: nil, normalizedModel: "gemini-4-neon", effort: "xhigh",
+        durationSec: 21.4, extraSamples: nil, extraProbeSessionIds: []
+    )
+    expect(parsedRec1 != nil && parsedRec1?.verdict == .matched, "Parsed fpd-detection-v1 as matched")
+    expect(parsedRec1?.bankModelCount == 78 && parsedRec1?.bankSha256 == "abc123def456", "Parsed bank metadata")
+    expect(parsedRec1?.candidates.count == 3 && parsedRec1?.samples.count == 3, "Parsed top candidates & 3 samples")
+    expect(parsedRec1?.tokenizer?.status == "match" && parsedRec1?.tokenizer?.expectedTokenizer == "gemini-spm", "Parsed tokenizer summary")
+    expect(Set(parsedRec1?.probeSessionIds ?? []) == Set(["codex-probe-sid-1", "codex-probe-sid-2", "codex-probe-sid-3"]),
+           "Extracted all 3 transportSessionIds into probeSessionIds")
+
+    // Batch envelope (fpd-detection-batch-v1)
+    let batchJSON = """
+    {
+      "schema": "fpd-detection-batch-v1",
+      "results": [
+        {
+          "schema": "fpd-detection-v1",
+          "bank": { "models": 78 },
+          "analysis": {
+            "prediction": "claude-sonnet-5",
+            "prediction_name": "Claude Sonnet 5",
+            "probability": 0.89,
+            "used_outputs": 3,
+            "evidence": { "insufficient": false },
+            "results": [
+              { "model": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "family": "anthropic", "family_name": "Anthropic", "probability": 0.89, "score": 11.1 },
+              { "model": "claude-opus-5", "display_name": "Claude Opus 5", "family": "anthropic", "family_name": "Anthropic", "probability": 0.11, "score": 2.3 }
+            ]
+          }
+        }
+      ]
+    }
+    """.data(using: .utf8)!
+    let reqApi = VerifyRequest(targetKind: .api, baseUrl: "https://relay.example.com/v1", apiFormat: "message", claimedModel: "claude-opus-5")
+    let parsedRec2 = ModelVerifyRunner.parseDubiasDetectionJSON(
+        batchJSON, request: reqApi, targetId: "api:relay", targetLabel: "Relay Proxy",
+        endpointHost: "relay.example.com", normalizedModel: "claude-opus-5", effort: nil,
+        durationSec: 18.2, extraSamples: nil, extraProbeSessionIds: []
+    )
+    expect(parsedRec2?.verdict == .mismatch && parsedRec2?.topPrediction == "claude-sonnet-5",
+           "Parsed fpd-detection-batch-v1 mismatch (claimed claude-opus-5, got claude-sonnet-5)")
+
+    // 6. VerifyStore: Keychain/Secret isolation, 0o600 permissions, KPI stats, drift tracks & unfiltered availableTargets
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let histURL = tmp.appendingPathComponent("verify-history.json")
+    let profURL = tmp.appendingPathComponent("verify-profiles.json")
+    let memSecrets = InMemoryVerifySecretStore()
+    let vStore = VerifyStore(historyURL: histURL, profilesURL: profURL, secretStore: memSecrets)
+
+    let savedProf = vStore.saveProfile(
+        VerifyApiProfile(id: "prof-relay", name: "Relay Proxy", baseUrl: "https://relay.example.com/v1", apiFormat: "responses", defaultModel: "claude-opus-5"),
+        apiKey: "sk-super-secret-token-999"
+    )
+    expect(savedProf.hasKeychainKey == true, "Profile marks hasKeychainKey=true")
+    expect(vStore.apiKey(forProfileId: "prof-relay") == "sk-super-secret-token-999", "Secret retrievable from secretStore")
+    let rawProfFile = (try? String(contentsOf: profURL, encoding: .utf8)) ?? ""
+    expect(!rawProfFile.contains("sk-super-secret-token-999"), "API key MUST NEVER appear in plaintext verify-profiles.json")
+    let profAttrs = try FileManager.default.attributesOfItem(atPath: profURL.path)
+    let profPerm = (profAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    expect((profPerm & 0o777) == 0o600, "verify-profiles.json has 0o600 permissions, got \(String(profPerm, radix: 8))")
+
+    // Append 3 records across 2 targets (including a drift on api:relay!)
+    let tBase: TimeInterval = 1_766_300_000
+    let r1 = VerifyRecord(
+        id: "rec-1", timestamp: tBase, timestampText: "2026-12-21 10:00:00",
+        targetKind: .api, targetId: "api:relay", targetLabel: "Relay Proxy",
+        claimedModel: "claude-opus-5", normalizedClaimedModel: "claude-opus-5",
+        verdict: .matched, verdictReason: "match",
+        topPrediction: "claude-opus-5", topPredictionName: "Claude Opus 5", topProbability: 0.92,
+        claimedInBank: true,
+        tokenizer: VerifyTokenizerSummary(enabled: true, status: "match"), durationSec: 15.0
+    )
+    let r2 = VerifyRecord(
+        id: "rec-2", timestamp: tBase + 3600, timestampText: "2026-12-21 11:00:00",
+        targetKind: .api, targetId: "api:relay", targetLabel: "Relay Proxy",
+        claimedModel: "claude-opus-5", normalizedClaimedModel: "claude-opus-5",
+        verdict: .mismatch, verdictReason: "drift to sonnet",
+        topPrediction: "claude-sonnet-5", topPredictionName: "Claude Sonnet 5", topProbability: 0.88,
+        claimedInBank: true,
+        tokenizer: VerifyTokenizerSummary(enabled: true, status: "mismatch"), durationSec: 21.0
+    )
+    let r3 = VerifyRecord(
+        id: "rec-3", timestamp: tBase + 7200, timestampText: "2026-12-21 12:00:00",
+        targetKind: .codex, targetId: "cli:codex", targetLabel: "Codex CLI",
+        claimedModel: "gpt-6.3-astra", normalizedClaimedModel: "gpt-6.3-astra",
+        verdict: .outOfBank, verdictReason: "not in bank",
+        topPrediction: "gpt-6.2-astra", topPredictionName: "GPT-6.2 Astra", topProbability: 0.70,
+        claimedInBank: false,
+        durationSec: 24.0, probeSessionIds: ["probe-codex-session-xyz"]
+    )
+    vStore.appendRecord(r1)
+    vStore.appendRecord(r2)
+    vStore.appendRecord(r3)
+
+    let dummyEnv = VerifyEnvironmentStatus(
+        npxAvailable: true,
+        nodeVersion: "v26.13.1",
+        runnerMode: "npx",
+        ready: true
+    )
+    let ovAll = vStore.buildOverview(env: dummyEnv)
+    expect(ovAll.stats.totalRuns == 3 && ovAll.stats.matchedCount == 1 && ovAll.stats.mismatchCount == 1 && ovAll.stats.outOfBankCount == 1,
+           "VerifyStatsSummary counts all verdicts accurately")
+    expect(abs(ovAll.stats.matchRatePct - 50.0) < 0.01, "matchRatePct excludes outOfBank (1 / (1+1) = 50%), got \(ovAll.stats.matchRatePct)")
+    expect(ovAll.stats.uniqueTargets == 2 && ovAll.stats.tokenizerRuns == 2 && ovAll.stats.tokenizerMatchCount == 1,
+           "Unique targets & tokenizer summary exact")
+    expect(abs(ovAll.stats.avgDurationSec - 20.0) < 0.01, "avgDurationSec == 20.0s")
+    expect(ovAll.stats.lastMismatchAt == "2026-12-21 11:00:00", "Tracks most recent mismatch timestamp")
+
+    // Drift tracks: api:relay has 2 chronological points and point[1].driftFromPrevious == true
+    let relayTrack = ovAll.driftTracks.first { $0.targetId == "api:relay" }
+    expect(relayTrack != nil && relayTrack?.points.count == 2 && relayTrack?.mismatchCount == 1,
+           "Drift track detects model switch on api:relay (1 mismatch)")
+    expect(relayTrack?.points[0].recordId == "rec-1" && relayTrack?.points[1].recordId == "rec-2" && relayTrack?.points[1].driftFromPrevious == true,
+           "Drift track points ordered oldest -> newest with driftFromPrevious flagged")
+
+    // Filtering by single target still preserves all availableTargets for dropdown
+    let ovFiltered = vStore.buildOverview(env: dummyEnv, targetFilter: "cli:codex")
+    expect(ovFiltered.timeline.count == 1 && ovFiltered.availableTargets.count == 2,
+           "Filtered overview retains full availableTargets list (2) for dropdown switching")
+
+    // 7. TelemetryStore E2E probe-session exclusion
+    let fakeHome = tmp.appendingPathComponent("fake-home")
+    let codexDir = fakeHome.appendingPathComponent(".codex/sessions/2026/12/21")
+    try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+
+    let now = Date()
+    let isoFmt = ISO8601DateFormatter()
+    isoFmt.formatOptions = [.withInternetDateTime]
+    let tsIso = isoFmt.string(from: now.addingTimeInterval(-30))
+
+    let probeLines = [
+        #"{"timestamp":"\#(tsIso)","type":"session_meta","payload":{"id":"probe-codex-session-xyz","cwd":"/tmp/ap-probe","originator":"codex_cli_rs"}}"#,
+        #"{"timestamp":"\#(tsIso)","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"timestamp":"\#(tsIso)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":400,"reasoning_output_tokens":0},"total_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":400,"reasoning_output_tokens":0}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    let realLines = [
+        #"{"timestamp":"\#(tsIso)","type":"session_meta","payload":{"id":"real-codex-session-001","cwd":"/Users/dev/my-app","originator":"codex_cli_rs"}}"#,
+        #"{"timestamp":"\#(tsIso)","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        #"{"timestamp":"\#(tsIso)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3000,"cached_input_tokens":1000,"output_tokens":600,"reasoning_output_tokens":100},"total_token_usage":{"input_tokens":3000,"cached_input_tokens":1000,"output_tokens":600,"reasoning_output_tokens":100}}}}"#,
+    ].joined(separator: "\n") + "\n"
+    try probeLines.write(to: codexDir.appendingPathComponent("rollout-probe.jsonl"), atomically: true, encoding: .utf8)
+    try realLines.write(to: codexDir.appendingPathComponent("rollout-real.jsonl"), atomically: true, encoding: .utf8)
+
+    let sStore = SettingsStore(fileURL: tmp.appendingPathComponent("settings.json"))
+    let tStore = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(fakeHome),
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("pricing.json")),
+        settingsStore: sStore,
+        bridgeStore: BridgeStore(paths: BridgePaths(rootURL: tmp.appendingPathComponent("no-bridge"))),
+        verifyStore: vStore
+    )
+    _ = tStore.refreshIncremental()
+
+    let snapExcluded = tStore.snapshot(range: .today, sourceFilter: "codex", now: now)
+    expect(snapExcluded.overall.reqs == 1 && snapExcluded.sessionsList.count == 1 && snapExcluded.sessionsList.first?.conversationId == "real-codex-session-001",
+           "TelemetryStore excludes verify probe sessions by default (reqs=\(snapExcluded.overall.reqs))")
+    let pulseExcluded = tStore.livePulse(sourceFilter: "codex", now: now)
+    expect(pulseExcluded.reqs5m == 1 && pulseExcluded.activeSessionsCount == 1, "livePulse also excludes verify probe sessions when enabled")
+
+    sStore.update { $0.excludeVerifyProbeSessions = false }
+    let snapIncluded = tStore.snapshot(range: .today, sourceFilter: "codex", now: now)
+    expect(snapIncluded.overall.reqs == 2 && snapIncluded.sessionsList.count == 2,
+           "Disabling excludeVerifyProbeSessions restores probe sessions in TelemetryStore (reqs=\(snapIncluded.overall.reqs))")
+
+    // 8. Per-agent model catalog (reads local Codex/Pi/Claude configs + per-agent TelemetryStore history without cross-leaking)
+    let codexCfgDir = fakeHome.appendingPathComponent(".codex")
+    let piCfgDir = fakeHome.appendingPathComponent(".pi/agent")
+    let claudeCfgDir = fakeHome.appendingPathComponent(".claude")
+    try FileManager.default.createDirectory(at: codexCfgDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: piCfgDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: claudeCfgDir, withIntermediateDirectories: true)
+
+    let codexToml = """
+    model = "gpt-6.3-astra"
+    model_reasoning_effort = "high"
+
+    [desktop]
+    model = "should-not-override"
+    """
+    try codexToml.write(to: codexCfgDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+    try #"{"defaultProvider":"google-ai-ultra","defaultModel":"gemini-4-hydrogen"}"#.write(
+        to: piCfgDir.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8
+    )
+    try #"{"google-ai-ultra":{"models":[{"id":"gemini-3.5-flash-lite"},{"id":"gemini-4-neon"}]},"other":{"models":[{"id":"custom-pi-model"}]}}"#.write(
+        to: piCfgDir.appendingPathComponent("models-store.json"), atomically: true, encoding: .utf8
+    )
+    try #"{"effortLevel":"high","model":"google/models/gemini-4-helium[1m]","modelPicker":{"options":[{"model":"google/models/gemini-4-neon[1m]"},{"model":"claude-opus-5-5"}]}}"#.write(
+        to: claudeCfgDir.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8
+    )
+
+    let recentByAgent = tStore.recentModelsByVerifyAgent()
+    expect(recentByAgent["codex"] == ["gpt-6.3-astra"], "TelemetryStore groups Codex models under codex key")
+    expect(recentByAgent["agy"] == nil, "Unobserved agent has no leaked models from Codex")
+
+    let hints = VerifyModelCatalog.buildHints(
+        home: fakeHome,
+        historyByAgent: ["codex": ["gpt-6.3-astra"], "agy": ["gemini-4-neon-xhigh", "gemini-4-carbon-high"]]
+    )
+    expect(hints["codex"]?.defaultModel == "gpt-6.3-astra" && hints["codex"]?.defaultEffort == "high",
+           "Codex hint reads top-level TOML model & effort without being overwritten by [desktop]")
+    expect(!(hints["codex"]?.models.contains("gemini-4-neon-xhigh") ?? true),
+           "Codex model list MUST NOT contain AGY gemini-4-neon-xhigh")
+    expect(hints["pi"]?.defaultModel == "gemini-4-hydrogen" && hints["pi"]?.models.first == "gemini-4-hydrogen" && (hints["pi"]?.models.contains("gemini-3.5-flash-lite") ?? false),
+           "Pi hint reads settings.json defaultModel + models-store.json models")
+    expect(hints["claude"]?.defaultModel == "google/models/gemini-4-helium[1m]" && hints["claude"]?.defaultEffort == "high" && (hints["claude"]?.models.contains("google/models/gemini-4-neon[1m]") ?? false),
+           "Claude hint preserves custom modelPicker.options & effortLevel")
+    expect(hints["agy"]?.defaultModel == "gemini-4-neon-xhigh" && !(hints["agy"]?.models.contains("gpt-6.3-astra") ?? true),
+           "AGY hint prioritizes AGY telemetry history and excludes Codex models")
+
+    // 9. VerifyStrategyConfig propagation in VerifyOverviewPayload
+    let customStrategy = VerifyStrategyConfig(
+        excludeProbeSessions: false, showVerifyTab: false, defaultSamples: 1, timeoutSec: 60, defaultTokenizer: true, defaultImageMode: true
+    )
+    let ovStrat = vStore.buildOverview(env: dummyEnv, strategy: customStrategy)
+    expect(ovStrat.strategy == customStrategy && ovStrat.excludeProbeSessions == false,
+           "VerifyOverviewPayload carries VerifyStrategyConfig and mirrors excludeProbeSessions")
+}
+
+// MARK: - 14. UpdateEngine & Bilingual/Updater Settings
+
+do {
+    expect(UpdateEngineHelpers.compareSemVer("v0.9.0", "0.10.0") == -1, "SemVer compares minor numerically (0.9.0 < 0.10.0)")
+    expect(UpdateEngineHelpers.compareSemVer("1.0.0", "1.0.0-beta.1") == 1, "SemVer treats stable > prerelease")
+    expect(UpdateEngineHelpers.compareSemVer("v0.9.0", "0.9.0") == 0, "SemVer strips v prefix")
+
+    expect(UpdateEngineHelpers.applyDownloadMirror(url: "https://github.com/a/b.zip", mirrorPrefix: "https://ghproxy.net") == "https://ghproxy.net/https://github.com/a/b.zip",
+           "Mirror prefix appends slash cleanly")
+    expect(UpdateEngineHelpers.applyDownloadMirror(url: "https://github.com/a/b.zip", mirrorPrefix: "http://insecure.local") == "https://github.com/a/b.zip",
+           "Non-HTTPS mirror prefix is ignored for safety")
+
+    let sampleJSON = """
+    [
+      {
+        "tag_name": "v0.10.0-beta.1",
+        "name": "AgentPulse v0.10.0 Beta 1",
+        "draft": false,
+        "prerelease": true,
+        "body": "### Beta\\n- Preview feature",
+        "html_url": "https://github.com/dff652/agent-pulse/releases/tag/v0.10.0-beta.1",
+        "published_at": "2026-12-22T08:00:00Z",
+        "assets": [
+          {"name": "AgentPulse-v0.10.0-beta.1-macos-universal.zip", "browser_download_url": "https://example.com/beta.zip", "size": 5000000},
+          {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt", "size": 200}
+        ]
+      },
+      {
+        "tag_name": "v0.9.1",
+        "name": "AgentPulse v0.9.1",
+        "draft": false,
+        "prerelease": false,
+        "body": "### Fixed\\n- Bug fix",
+        "html_url": "https://github.com/dff652/agent-pulse/releases/tag/v0.9.1",
+        "published_at": "2026-12-21T10:00:00Z",
+        "assets": [
+          {"name": "AgentPulse-v0.9.1-macos-universal.zip", "browser_download_url": "https://example.com/stable.zip", "size": 4900000},
+          {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt", "size": 200}
+        ]
+      },
+      {
+        "tag_name": "v9.9.9",
+        "draft": true,
+        "prerelease": false,
+        "assets": []
+      }
+    ]
+    """
+    let stableRes = UpdateEngineHelpers.parseGitHubReleases(data: Data(sampleJSON.utf8), currentVersion: "0.9.0", channel: "stable")
+    expect(stableRes.hasUpdate && stableRes.latestVersion == "0.9.1" && stableRes.state == "available" && stableRes.assetName == "AgentPulse-v0.9.1-macos-universal.zip",
+           "Stable channel ignores draft & prerelease and picks v0.9.1")
+    let preRes = UpdateEngineHelpers.parseGitHubReleases(data: Data(sampleJSON.utf8), currentVersion: "0.9.0", channel: "prerelease")
+    expect(preRes.hasUpdate && preRes.latestVersion == "0.10.0-beta.1" && preRes.isPrerelease,
+           "Prerelease channel picks v0.10.0-beta.1")
+    let upToDate = UpdateEngineHelpers.parseGitHubReleases(data: Data(sampleJSON.utf8), currentVersion: "0.9.1", channel: "stable")
+    expect(!upToDate.hasUpdate && upToDate.state == "up_to_date", "Matching version reports up_to_date")
+
+    let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("ap-sha-test-\(UUID().uuidString).bin")
+    defer { try? FileManager.default.removeItem(at: tmpFile) }
+    try Data("agent-pulse-checksum".utf8).write(to: tmpFile)
+    let digest = UpdateEngineHelpers.sha256Hex(fileURL: tmpFile) ?? ""
+    let sums = "\(digest)  AgentPulse-v0.9.1-macos-universal.zip\n"
+    expect(digest.count == 64 && UpdateEngineHelpers.parseSHA256Sums(sums, filename: "AgentPulse-v0.9.1-macos-universal.zip") == digest,
+           "SHA256 file digest matches parsed SHA256SUMS.txt entry")
+
+    var s = AppSettings.default
+    s.language = "fr"
+    s.updateCheckIntervalHours = 99
+    s.updateChannel = "nightly"
+    s.updateNotesTiming = "bogus"
+    s.updateDownloadMirror = "http://bad.example"
+    s.sanitize()
+    expect(s.language == "system" && s.updateCheckIntervalHours == 6 && s.updateChannel == "stable" && s.updateNotesTiming == "after" && s.updateDownloadMirror == "",
+           "AppSettings.sanitize enforces valid language & updater values")
+} catch {
+    expect(false, "UpdateEngine test threw unexpected error: \(error)")
 }
 
 print("AgentPulseTests: \(passed) passed, \(failed) failed")
