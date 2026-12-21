@@ -357,12 +357,16 @@ public struct BridgeSetupHost: Codable, Equatable {
     public var name: String
     public var detected: Bool
     public var configured: Bool
+    public var skillConfigured: Bool
     public var configPath: String
+    public var skillPath: String
     public var registerCommand: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, detected, configured
+        case skillConfigured = "skill_configured"
         case configPath = "config_path"
+        case skillPath = "skill_path"
         case registerCommand = "register_command"
     }
 }
@@ -373,6 +377,8 @@ public struct BridgeSetupStatus: Codable, Equatable {
     public var rootPath: String
     public var sourceDir: String
     public var defaultRepoUrl: String
+    public var localVersion: String?
+    public var skillPath: String?
     public var doctorReady: Bool
     public var doctorStage: String
     public var doctorNext: String?
@@ -386,11 +392,47 @@ public struct BridgeSetupStatus: Codable, Equatable {
         case rootPath = "root_path"
         case sourceDir = "source_dir"
         case defaultRepoUrl = "default_repo_url"
+        case localVersion = "local_version"
+        case skillPath = "skill_path"
         case doctorReady = "doctor_ready"
         case doctorStage = "doctor_stage"
         case doctorNext = "doctor_next"
         case tccPythonPath = "tcc_python_path"
         case tccAppPath = "tcc_app_path"
+    }
+}
+
+public struct BridgeUpdateInfo: Codable, Equatable {
+    public var ok: Bool
+    public var repoUrl: String
+    public var localVersion: String
+    public var remoteVersion: String?
+    public var updateAvailable: Bool
+    public var changelogPreview: String
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error
+        case repoUrl = "repo_url"
+        case localVersion = "local_version"
+        case remoteVersion = "remote_version"
+        case updateAvailable = "update_available"
+        case changelogPreview = "changelog_preview"
+    }
+}
+
+public struct BridgeSkillDocument: Codable, Equatable {
+    public var exists: Bool
+    public var path: String
+    public var version: String?
+    public var isGitTracked: Bool
+    public var hasBackup: Bool
+    public var content: String
+
+    enum CodingKeys: String, CodingKey {
+        case exists, path, version, content
+        case isGitTracked = "is_git_tracked"
+        case hasBackup = "has_backup"
     }
 }
 
@@ -1102,8 +1144,12 @@ public final class BridgeStore {
             return nil
         }()
         let cliPathStr = resolvedCLI?.path ?? home.appendingPathComponent(".local/bin/gemini-task-bridge").path
-        let srcDir = home.appendingPathComponent(".local/share/gemini-task-bridge-src").path
-        let defaultRepo = "https://github.com/xsj0413abc-ui/gemini-task-bridge.git"
+        let resolvedSrc = resolveSourceRepoDir(home: home)
+        let srcDir = resolvedSrc.path
+        let detectedOrigin = Self.detectGitOriginURL(repoDir: resolvedSrc)
+        let defaultRepo = detectedOrigin ?? "https://github.com/xsj0413abc-ui/gemini-task-bridge.git"
+        let localVersion = readDaemonHealth(now: Date())?.bridgeVersion
+        let canonicalSkillFile = resolveSkillFileURL(home: home)
 
         var doctorReady = false
         var doctorStage = resolvedCLI == nil ? "not_installed" : "daemon"
@@ -1130,18 +1176,24 @@ public final class BridgeStore {
             }
         }
 
-        // Detect hosts (read-only)
+        // Detect hosts (MCP + Skill dual detection, read-only)
         let claudeConfig = home.appendingPathComponent(".claude.json")
+        let claudeSkill = home.appendingPathComponent(".claude/skills/gemini-task-bridge")
         let claudeDetected = fm.fileExists(atPath: home.appendingPathComponent(".claude").path) || Self.findInPath("claude") != nil
         let claudeConfigured = (try? String(contentsOf: claudeConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+        let claudeSkillOk = fm.fileExists(atPath: claudeSkill.appendingPathComponent("SKILL.md").path)
 
         let codexConfig = home.appendingPathComponent(".codex/config.toml")
+        let codexSkill = home.appendingPathComponent(".codex/skills/gemini-task-bridge")
         let codexDetected = fm.fileExists(atPath: home.appendingPathComponent(".codex").path) || Self.findInPath("codex") != nil
         let codexConfigured = (try? String(contentsOf: codexConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+        let codexSkillOk = fm.fileExists(atPath: codexSkill.appendingPathComponent("SKILL.md").path)
 
         let agyConfig = home.appendingPathComponent(".gemini/config/mcp_config.json")
+        let agySkill = home.appendingPathComponent(".gemini/config/skills/gemini-task-bridge")
         let agyDetected = fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path) || fm.fileExists(atPath: "/Applications/Antigravity.app")
         let agyConfigured = (try? String(contentsOf: agyConfig, encoding: .utf8))?.contains("gemini-task-bridge") ?? false
+        let agySkillOk = fm.fileExists(atPath: agySkill.appendingPathComponent("SKILL.md").path)
 
         let hosts: [BridgeSetupHost] = [
             BridgeSetupHost(
@@ -1149,15 +1201,19 @@ public final class BridgeStore {
                 name: "Antigravity",
                 detected: agyDetected,
                 configured: agyConfigured,
+                skillConfigured: agySkillOk,
                 configPath: agyConfig.path,
-                registerCommand: "# 在 ~/.gemini/config/mcp_config.json 的 mcpServers 中合并 gemini-task-bridge 条目"
+                skillPath: agySkill.path,
+                registerCommand: "# 在 ~/.gemini/config/mcp_config.json 的 mcpServers 中合并 gemini-task-bridge，并将 Skill 软链至 ~/.gemini/config/skills/gemini-task-bridge"
             ),
             BridgeSetupHost(
                 id: "claude-code",
                 name: "Claude Code",
                 detected: claudeDetected,
                 configured: claudeConfigured,
+                skillConfigured: claudeSkillOk,
                 configPath: claudeConfig.path,
+                skillPath: claudeSkill.path,
                 registerCommand: #"env -u CLAUDE_CONFIG_DIR claude mcp add --transport stdio --scope user gemini-task-bridge -- "\#(cliPathStr)" mcp --scope claude-code"#
             ),
             BridgeSetupHost(
@@ -1165,7 +1221,9 @@ public final class BridgeStore {
                 name: "Codex",
                 detected: codexDetected,
                 configured: codexConfigured,
+                skillConfigured: codexSkillOk,
                 configPath: codexConfig.path,
+                skillPath: codexSkill.path,
                 registerCommand: #"codex mcp add gemini-task-bridge -- "\#(cliPathStr)" mcp --scope codex"#
             ),
         ]
@@ -1176,6 +1234,8 @@ public final class BridgeStore {
             rootPath: paths.rootURL.path,
             sourceDir: srcDir,
             defaultRepoUrl: defaultRepo,
+            localVersion: localVersion,
+            skillPath: canonicalSkillFile?.path,
             doctorReady: doctorReady,
             doctorStage: doctorStage,
             doctorNext: doctorNext,
@@ -1183,6 +1243,310 @@ public final class BridgeStore {
             tccAppPath: tccApp,
             hosts: hosts
         )
+    }
+
+    public func checkBridgeUpdate(
+        repoUrl rawUrl: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> BridgeUpdateInfo {
+        let resolvedSrc = resolveSourceRepoDir(home: home)
+        let fallbackOrigin = Self.detectGitOriginURL(repoDir: resolvedSrc) ?? "https://github.com/xsj0413abc-ui/gemini-task-bridge.git"
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repoUrl = trimmed.isEmpty ? fallbackOrigin : trimmed
+        let localVer = readDaemonHealth(now: Date())?.bridgeVersion ?? "0.0.0"
+
+        guard Self.isSafeGitHubRepoURL(repoUrl),
+              let (owner, repo) = Self.parseGitHubOwnerRepo(repoUrl) else {
+            return BridgeUpdateInfo(
+                ok: false,
+                repoUrl: repoUrl,
+                localVersion: localVer,
+                remoteVersion: nil,
+                updateAvailable: false,
+                changelogPreview: "",
+                error: "无效的 GitHub 仓库地址"
+            )
+        }
+
+        let rawURLStr = "https://raw.githubusercontent.com/\(owner)/\(repo)/main/CHANGELOG.md"
+        guard let url = URL(string: rawURLStr) else {
+            return BridgeUpdateInfo(ok: false, repoUrl: repoUrl, localVersion: localVer, remoteVersion: nil, updateAvailable: false, changelogPreview: "", error: "URL 构造失败")
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        var fetchedText: String? = nil
+        var fetchErr: String? = nil
+        var req = URLRequest(url: url, timeoutInterval: 8.0)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            defer { sem.signal() }
+            if let err = err {
+                fetchErr = err.localizedDescription
+                return
+            }
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                fetchErr = "HTTP \(http.statusCode)"
+                return
+            }
+            if let data = data, let text = String(data: data, encoding: .utf8) {
+                fetchedText = text
+            }
+        }.resume()
+        _ = sem.wait(timeout: .now() + 9.0)
+
+        guard let changelog = fetchedText else {
+            return BridgeUpdateInfo(
+                ok: false,
+                repoUrl: repoUrl,
+                localVersion: localVer,
+                remoteVersion: nil,
+                updateAvailable: false,
+                changelogPreview: "",
+                error: fetchErr ?? "请求远端 CHANGELOG 超时"
+            )
+        }
+
+        let parsed = Self.parseChangelogTopRelease(changelog)
+        let avail = parsed.version.map { Self.compareSemver($0, localVer) > 0 } ?? false
+        return BridgeUpdateInfo(
+            ok: true,
+            repoUrl: repoUrl,
+            localVersion: localVer,
+            remoteVersion: parsed.version,
+            updateAvailable: avail,
+            changelogPreview: parsed.preview,
+            error: nil
+        )
+    }
+
+    public func readSkillDocument(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> BridgeSkillDocument {
+        let fm = FileManager.default
+        guard let url = resolveSkillFileURL(home: home), fm.fileExists(atPath: url.path) else {
+            let fallback = resolveSourceRepoDir(home: home).appendingPathComponent("skills/gemini-task-bridge/SKILL.md")
+            return BridgeSkillDocument(exists: false, path: fallback.path, version: nil, isGitTracked: false, hasBackup: false, content: "")
+        }
+        let content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let ver = Self.extractSkillFrontmatterVersion(content)
+        let resolvedDir = url.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let isGit = fm.fileExists(atPath: resolvedDir.appendingPathComponent(".git").path)
+        let hasBak = latestSkillBackupURL(for: url) != nil
+        return BridgeSkillDocument(
+            exists: true,
+            path: url.resolvingSymlinksInPath().path,
+            version: ver,
+            isGitTracked: isGit,
+            hasBackup: hasBak,
+            content: content
+        )
+    }
+
+    public func saveSkillDocument(
+        content: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> BridgeActionResult {
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return BridgeActionResult(ok: false, action: "bridgeSaveSkill", message: "SKILL.md 内容不能为空", output: nil)
+        }
+        guard let url = resolveSkillFileURL(home: home) else {
+            return BridgeActionResult(ok: false, action: "bridgeSaveSkill", message: "未找到已安装的 SKILL.md，请先完成 Step 1 安装", output: nil)
+        }
+        let target = url.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        let stampFmt = DateFormatter()
+        stampFmt.dateFormat = "yyyyMMdd-HHmmss"
+        let bakURL = URL(fileURLWithPath: target.path + ".bak.\(stampFmt.string(from: Date()))")
+        if fm.fileExists(atPath: target.path) {
+            try? fm.copyItem(at: target, to: bakURL)
+        }
+        do {
+            try content.write(to: target, atomically: true, encoding: .utf8)
+            return BridgeActionResult(
+                ok: true,
+                action: "bridgeSaveSkill",
+                message: "已保存 SKILL.md（自动备份至 \(bakURL.lastPathComponent)），所有软链宿主新开会话即生效",
+                output: target.path
+            )
+        } catch {
+            return BridgeActionResult(ok: false, action: "bridgeSaveSkill", message: "保存失败：\(error.localizedDescription)", output: nil)
+        }
+    }
+
+    public func restoreSkillDocument(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> BridgeActionResult {
+        guard let url = resolveSkillFileURL(home: home) else {
+            return BridgeActionResult(ok: false, action: "bridgeRestoreSkill", message: "未找到 SKILL.md", output: nil)
+        }
+        let target = url.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        let repoRoot = target.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        if fm.fileExists(atPath: repoRoot.appendingPathComponent(".git").path) {
+            let res = Self.runExecutable("/usr/bin/git", args: ["-C", repoRoot.path, "checkout", "--", "skills/gemini-task-bridge/SKILL.md"], timeoutSec: 15.0)
+            if res.exitCode == 0 {
+                return BridgeActionResult(ok: true, action: "bridgeRestoreSkill", message: "已从 Git 仓库还原默认 SKILL.md", output: target.path)
+            }
+        }
+        if let bak = latestSkillBackupURL(for: target) {
+            do {
+                let data = try Data(contentsOf: bak)
+                try data.write(to: target, options: .atomic)
+                return BridgeActionResult(ok: true, action: "bridgeRestoreSkill", message: "已从备份 \(bak.lastPathComponent) 还原 SKILL.md", output: target.path)
+            } catch {
+                return BridgeActionResult(ok: false, action: "bridgeRestoreSkill", message: "还原失败：\(error.localizedDescription)", output: nil)
+            }
+        }
+        return BridgeActionResult(ok: false, action: "bridgeRestoreSkill", message: "未找到可用的 Git 仓库或历史备份文件", output: nil)
+    }
+
+    public func installSkillForHost(
+        hostId: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> (ok: Bool, detail: String) {
+        let fm = FileManager.default
+        let srcSkill = resolveSourceRepoDir(home: home).appendingPathComponent("skills/gemini-task-bridge")
+        guard fm.fileExists(atPath: srcSkill.appendingPathComponent("SKILL.md").path) else {
+            return (false, "未找到源码中的 skills/gemini-task-bridge 目录")
+        }
+
+        // 1. Ensure canonical ~/.agents/skills/gemini-task-bridge symlink
+        let canonicalParent = home.appendingPathComponent(".agents/skills")
+        let canonicalLink = canonicalParent.appendingPathComponent("gemini-task-bridge")
+        try? fm.createDirectory(at: canonicalParent, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: canonicalLink.appendingPathComponent("SKILL.md").path) {
+            try? fm.removeItem(at: canonicalLink)
+            try? fm.createSymbolicLink(atPath: canonicalLink.path, withDestinationPath: srcSkill.path)
+        }
+
+        // 2. Link host-specific skill dir to canonical ~/.agents/skills/gemini-task-bridge
+        let hostLink: URL
+        switch hostId {
+        case "antigravity":
+            hostLink = home.appendingPathComponent(".gemini/config/skills/gemini-task-bridge")
+        case "claude-code":
+            hostLink = home.appendingPathComponent(".claude/skills/gemini-task-bridge")
+        case "codex":
+            hostLink = home.appendingPathComponent(".codex/skills/gemini-task-bridge")
+        default:
+            return (false, "未知宿主 \(hostId)")
+        }
+
+        try? fm.createDirectory(at: hostLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: hostLink.path) {
+            let isSym = (try? fm.attributesOfItem(atPath: hostLink.path)[.type] as? FileAttributeType) == .typeSymbolicLink
+            if isSym {
+                try? fm.removeItem(at: hostLink)
+            } else {
+                let bak = URL(fileURLWithPath: hostLink.path + ".bak.\(Int(Date().timeIntervalSince1970))")
+                try? fm.moveItem(at: hostLink, to: bak)
+            }
+        }
+        do {
+            try fm.createSymbolicLink(atPath: hostLink.path, withDestinationPath: canonicalLink.path)
+            return (true, "Skill 已软链至 \(hostLink.path)")
+        } catch {
+            return (false, "Skill 软链失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func resolveSourceRepoDir(home: URL) -> URL {
+        let fm = FileManager.default
+        let symlinkCandidates = [
+            home.appendingPathComponent(".agents/skills/gemini-task-bridge"),
+            home.appendingPathComponent(".gemini/config/skills/gemini-task-bridge"),
+            home.appendingPathComponent(".claude/skills/gemini-task-bridge"),
+            home.appendingPathComponent(".codex/skills/gemini-task-bridge"),
+        ]
+        for cand in symlinkCandidates {
+            let resolved = cand.resolvingSymlinksInPath()
+            if fm.fileExists(atPath: resolved.appendingPathComponent("SKILL.md").path) {
+                let repoCandidate = resolved.deletingLastPathComponent().deletingLastPathComponent()
+                if fm.fileExists(atPath: repoCandidate.appendingPathComponent("skills/gemini-task-bridge/scripts/install.sh").path) {
+                    return repoCandidate
+                }
+            }
+        }
+        return home.appendingPathComponent(".local/share/gemini-task-bridge-src")
+    }
+
+    private func resolveSkillFileURL(home: URL) -> URL? {
+        let fm = FileManager.default
+        let candidates = [
+            home.appendingPathComponent(".agents/skills/gemini-task-bridge/SKILL.md"),
+            home.appendingPathComponent(".gemini/config/skills/gemini-task-bridge/SKILL.md"),
+            home.appendingPathComponent(".claude/skills/gemini-task-bridge/SKILL.md"),
+            home.appendingPathComponent(".codex/skills/gemini-task-bridge/SKILL.md"),
+            resolveSourceRepoDir(home: home).appendingPathComponent("skills/gemini-task-bridge/SKILL.md"),
+        ]
+        return candidates.first { fm.fileExists(atPath: $0.path) }
+    }
+
+    private func latestSkillBackupURL(for skillURL: URL) -> URL? {
+        let target = skillURL.resolvingSymlinksInPath()
+        let dir = target.deletingLastPathComponent()
+        let prefix = target.lastPathComponent + ".bak."
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return nil }
+        guard let newest = items.filter({ $0.hasPrefix(prefix) }).sorted().last else { return nil }
+        return dir.appendingPathComponent(newest)
+    }
+
+    private static func detectGitOriginURL(repoDir: URL) -> String? {
+        guard FileManager.default.fileExists(atPath: repoDir.appendingPathComponent(".git").path) else { return nil }
+        let res = runExecutable("/usr/bin/git", args: ["-C", repoDir.path, "remote", "get-url", "origin"], timeoutSec: 5.0)
+        guard res.exitCode == 0, !res.stdout.isEmpty else { return nil }
+        let url = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isSafeGitHubRepoURL(url) ? url : nil
+    }
+
+    public static func parseGitHubOwnerRepo(_ url: String) -> (owner: String, repo: String)? {
+        guard let range = url.range(of: "https://github.com/") else { return nil }
+        let tail = String(url[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let parts = tail.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return nil }
+        let repo = parts[1].hasSuffix(".git") ? String(parts[1].dropLast(4)) : parts[1]
+        return (parts[0], repo)
+    }
+
+    public static func parseChangelogTopRelease(_ markdown: String) -> (version: String?, preview: String) {
+        let lines = markdown.components(separatedBy: .newlines)
+        var version: String? = nil
+        var body: [String] = []
+        var collecting = false
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("## ") {
+                if collecting { break }
+                let head = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                if let m = head.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) {
+                    version = String(head[m])
+                    collecting = true
+                    body.append(trimmed)
+                }
+            } else if collecting {
+                body.append(line)
+                if body.count >= 18 { break }
+            }
+        }
+        return (version, body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public static func compareSemver(_ a: String, _ b: String) -> Int {
+        let pa = a.split(separator: ".").compactMap { Int($0) }
+        let pb = b.split(separator: ".").compactMap { Int($0) }
+        let n = max(pa.count, pb.count)
+        for i in 0..<n {
+            let va = i < pa.count ? pa[i] : 0
+            let vb = i < pb.count ? pb[i] : 0
+            if va != vb { return va > vb ? 1 : -1 }
+        }
+        return 0
+    }
+
+    private static func extractSkillFrontmatterVersion(_ content: String) -> String? {
+        for line in content.components(separatedBy: .newlines).prefix(20) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("version:") {
+                return t.dropFirst(8).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            }
+        }
+        return nil
     }
 
     public func installOrUpgrade(
@@ -1195,7 +1559,7 @@ public final class BridgeStore {
             return BridgeActionResult(ok: false, action: "bridgeInstall", message: "仅允许标准的 https://github.com/<owner>/<repo> 地址", output: nil)
         }
 
-        let srcURL = home.appendingPathComponent(".local/share/gemini-task-bridge-src")
+        let srcURL = resolveSourceRepoDir(home: home)
         let fm = FileManager.default
         var logLines: [String] = []
 
@@ -1238,6 +1602,7 @@ public final class BridgeStore {
 
     public func configureHost(
         hostId: String,
+        includeSkill: Bool = true,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> BridgeActionResult {
         let fm = FileManager.default
@@ -1249,6 +1614,8 @@ public final class BridgeStore {
         let stampFmt = DateFormatter()
         stampFmt.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = stampFmt.string(from: Date())
+        let skillRes: (ok: Bool, detail: String) = includeSkill ? installSkillForHost(hostId: hostId, home: home) : (true, "")
+        let skillSuffix = includeSkill ? (skillRes.ok ? " + Skill 已同步" : "（Skill: \(skillRes.detail)）") : ""
 
         switch hostId {
         case "antigravity":
@@ -1278,7 +1645,7 @@ public final class BridgeStore {
             }
             do {
                 try outData.write(to: cfgURL, options: .atomic)
-                return BridgeActionResult(ok: true, action: "bridgeConfigureHost", message: "已写入 Antigravity MCP 配置\(backupNote)，新开会话生效", output: cfgURL.path)
+                return BridgeActionResult(ok: true, action: "bridgeConfigureHost", message: "已写入 Antigravity MCP 配置\(backupNote)\(skillSuffix)，新开会话生效", output: cfgURL.path + (skillRes.detail.isEmpty ? "" : "\n" + skillRes.detail))
             } catch {
                 return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "写入失败：\(error.localizedDescription)", output: nil)
             }
@@ -1290,11 +1657,11 @@ public final class BridgeStore {
             var env = ProcessInfo.processInfo.environment
             env.removeValue(forKey: "CLAUDE_CONFIG_DIR")
             let res = Self.runExecutable(claudeBin, args: ["mcp", "add", "--transport", "stdio", "--scope", "user", "gemini-task-bridge", "--", cliPath, "mcp", "--scope", "claude-code"], env: env, timeoutSec: 20.0)
-            let out = [res.stdout, res.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            let out = [res.stdout, res.stderr, skillRes.detail].filter { !$0.isEmpty }.joined(separator: "\n")
             return BridgeActionResult(
                 ok: res.exitCode == 0,
                 action: "bridgeConfigureHost",
-                message: res.exitCode == 0 ? "已注册到 Claude Code（user scope）" : "Claude Code 注册失败（exit \(res.exitCode)）",
+                message: res.exitCode == 0 ? "已注册到 Claude Code\(skillSuffix)" : "Claude Code 注册失败（exit \(res.exitCode)）",
                 output: out
             )
 
@@ -1303,11 +1670,11 @@ public final class BridgeStore {
                 return BridgeActionResult(ok: false, action: "bridgeConfigureHost", message: "未在 PATH 中找到 codex 命令，请复制命令手动执行", output: nil)
             }
             let res = Self.runExecutable(codexBin, args: ["mcp", "add", "gemini-task-bridge", "--", cliPath, "mcp", "--scope", "codex"], timeoutSec: 20.0)
-            let out = [res.stdout, res.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            let out = [res.stdout, res.stderr, skillRes.detail].filter { !$0.isEmpty }.joined(separator: "\n")
             return BridgeActionResult(
                 ok: res.exitCode == 0,
                 action: "bridgeConfigureHost",
-                message: res.exitCode == 0 ? "已注册到 Codex" : "Codex 注册失败（exit \(res.exitCode)）",
+                message: res.exitCode == 0 ? "已注册到 Codex\(skillSuffix)" : "Codex 注册失败（exit \(res.exitCode)）",
                 output: out
             )
 

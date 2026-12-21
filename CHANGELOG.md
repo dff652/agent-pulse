@@ -2,6 +2,24 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.7.0] - 2026-12-21
+
+### Changed
+- **全局桌面端极简架构重构（对标原生 macOS 控制台质感）**：
+  - 合并顶部多行 Chrome 为单行 50px 统一顶栏：左侧极简品牌、居中 5 项圆角胶囊主导航（`总览` / `明细分析` / `预警` / `Gemini Bridge` / `设置`）、右侧状态刷新胶囊 + 合并后的 `⤓ 导出`（CSV/JSON 下拉）+ 主题切换。
+  - 严格绑定控件作用域：Token 筛选条（Agent × 入口 × 时间区间）仅在 `总览` 与 `明细分析` 显示；实时速率脉冲条仅在 `总览` 显示，切入 `预警` / `Gemini Bridge` / `设置` 彻底零无关信息干扰。
+  - 将 `会话流水` / `项目详情` / `模型详情` 收口进 `明细分析` 二级分段胶囊（完全兼容菜单栏弹窗直达跳转）。
+  - 重构 `⚙ 设置` 页为 4 项二级分段（`常规偏好` / `模型单价` / `Gemini Bridge 集成` / `存储与关于`），引入 macOS 原生质感 Toggle 开关与整宽模型单价表。
+
+### Added
+- **Bridge 版本对比、远端更新日志与一键升级**：
+  - 自动识别本机已有 `gemini-task-bridge` 源码目录与 Git 远端地址，一键拉取远端 `CHANGELOG.md` 对比语义化版本、展示更新摘要并提供一键升级。
+- **分 AI 工具 `MCP + Skill` 双状态检测与同步接入**：
+  - 针对 Antigravity / Claude Code / Codex 分别检测并展示 `MCP` 与 `Skill` 两枚状态徽章，点击接入时在自动备份原配置的前提下同步完成 MCP 注册与共享 Skill 单一真源软链。
+- **内置 `SKILL.md` 预览 / 在线编辑抽屉**：
+  - 支持从 `Gemini Bridge` 监控页与 `设置 → Bridge 集成` 打开，提供 Markdown 渲染预览、源码编辑、保存前自动 `.bak` 备份以及从 Git/备份一键还原。
+- **规划文档**：新增 `docs/TODO.md`，记录与 `token-monitor` 的调研对比及后续插件化演进路线；单元测试扩展至 **246 项全通过**。
+
 ## [v0.6.0] - 2026-12-21
 
 ### Added

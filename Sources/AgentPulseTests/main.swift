@@ -1040,7 +1040,7 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.6.0", "AppInfo.version bumped to 0.6.0")
+    expect(AppInfo.version == "0.7.0", "AppInfo.version bumped to 0.7.0")
 }
 
 // Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
@@ -1271,6 +1271,27 @@ do {
     expect(mergedRaw.contains("\"existing\"") && mergedRaw.contains("\"gemini-task-bridge\""), "Existing MCP servers preserved alongside gemini-task-bridge")
     let agyFiles = (try? FileManager.default.contentsOfDirectory(atPath: agyDir.path)) ?? []
     expect(agyFiles.contains { $0.hasPrefix("mcp_config.json.bak.") }, "Backup file created before writing mcp_config.json")
+
+    // Semver & Changelog parser + Skill symlink + SKILL.md read/save/restore
+    let parsedCl = BridgeStore.parseChangelogTopRelease("# Changelog\n\n## 2.4.0\n\n- Added quota\n\n## 2.3.2\n- Old\n")
+    expect(parsedCl.version == "2.4.0" && parsedCl.preview.contains("Added quota"), "Changelog top release parsed cleanly")
+    expect(BridgeStore.compareSemver("2.4.0", "2.3.2") > 0 && BridgeStore.compareSemver("2.4.0", "2.4.0") == 0, "Semver comparison exact")
+    let parsedGH = BridgeStore.parseGitHubOwnerRepo("https://github.com/dff652/gemini-task-bridge.git")
+    expect(parsedGH?.owner == "dff652" && parsedGH?.repo == "gemini-task-bridge", "GitHub owner/repo parsed")
+
+    let mockSrcSkill = tmp.appendingPathComponent(".local/share/gemini-task-bridge-src/skills/gemini-task-bridge")
+    try FileManager.default.createDirectory(at: mockSrcSkill, withIntermediateDirectories: true)
+    try "---\nname: gemini-task-bridge\nmetadata:\n  version: \"2.4.0\"\n---\n# Original Skill\n".write(
+        to: mockSrcSkill.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8
+    )
+    let skillLinkRes = bStoreWithCli.installSkillForHost(hostId: "antigravity", home: tmp)
+    expect(skillLinkRes.ok, "installSkillForHost(antigravity) creates symlink: \(skillLinkRes.detail)")
+    let doc1 = bStoreWithCli.readSkillDocument(home: tmp)
+    expect(doc1.exists && doc1.version == "2.4.0" && doc1.content.contains("# Original Skill"), "readSkillDocument resolves symlinked SKILL.md")
+    let saveRes = bStoreWithCli.saveSkillDocument(content: "# Edited Skill\n", home: tmp)
+    expect(saveRes.ok && bStoreWithCli.readSkillDocument(home: tmp).content.contains("# Edited Skill"), "saveSkillDocument updates SKILL.md with backup")
+    let restoreRes = bStoreWithCli.restoreSkillDocument(home: tmp)
+    expect(restoreRes.ok && bStoreWithCli.readSkillDocument(home: tmp).content.contains("# Original Skill"), "restoreSkillDocument reverts from backup")
 
     // Task detail + traversal guard
     let detail = bStore.taskDetail(taskId: "t-done", now: now)

@@ -610,87 +610,204 @@ tbody tr:hover { background: var(--surface-soft); }
 .stage-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .host-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 7px 0; border-bottom: 1px solid var(--border);
+  padding: 8px 0; border-bottom: 1px solid var(--border);
 }
 .host-row:last-child { border-bottom: none; padding-bottom: 0; }
+
+/* v0.7.0 Antigravity-Manager-inspired Single-Row Topbar & Sub-tabs */
+.topbar-v7 {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 50px; margin-bottom: 14px; flex-wrap: wrap;
+}
+.brand-v7 { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
+.brand-v7 .logo { width: 32px; height: 32px; border-radius: 9px; font-size: 14px; }
+.brand-v7 .brand-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.2px; }
+.nav-pill-bar {
+  display: inline-flex; align-items: center; gap: 3px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px; box-shadow: var(--shadow);
+}
+.nav-pill-bar .tab-btn {
+  border-radius: 999px; padding: 6px 13px; font-size: 12.5px;
+}
+.nav-pill-bar .tab-btn.active {
+  background: var(--surface-soft); color: var(--text); font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  border: 1px solid var(--border);
+}
+[data-theme="dark"] .nav-pill-bar .tab-btn.active {
+  background: rgba(59, 130, 246, 0.20); color: #fff; border-color: rgba(96, 165, 250, 0.35);
+}
+.filter-bar-v7 {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 7px 11px; margin-bottom: 14px; box-shadow: var(--shadow);
+}
+.subtab-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.subtab-pills {
+  display: inline-flex; align-items: center; gap: 3px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 11px; padding: 4px; box-shadow: var(--shadow);
+}
+.subtab-pills button {
+  border: none; background: transparent; color: var(--muted);
+  padding: 6px 13px; border-radius: 8px; cursor: pointer;
+  font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px;
+}
+.subtab-pills button:hover { color: var(--text); }
+.subtab-pills button.active {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.meta-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+/* Export Dropdown */
+.export-wrap { position: relative; display: inline-flex; }
+.export-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 45;
+  min-width: 146px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 5px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+.export-menu button {
+  width: 100%; border: none; background: transparent; color: var(--text);
+  padding: 7px 10px; border-radius: 7px; cursor: pointer; text-align: left;
+  font-size: 12px; display: flex; align-items: center; gap: 7px;
+}
+.export-menu button:hover { background: var(--surface-soft); color: var(--accent); }
+/* Native macOS Toggle Switch */
+.mac-switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.mac-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.mac-slider {
+  width: 40px; height: 22px; border-radius: 999px;
+  background: var(--border); transition: background 0.18s; position: relative;
+}
+.mac-slider::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.22); transition: transform 0.18s;
+}
+.mac-switch input:checked + .mac-slider { background: var(--accent); }
+.mac-switch input:checked + .mac-slider::after { transform: translateX(18px); }
+/* Skill Preview & Editor */
+.skill-md-preview {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px 20px; max-height: 74vh; overflow: auto; user-select: text;
+  font-size: 13px; line-height: 1.65;
+}
+.skill-md-preview h1 { font-size: 18px; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.skill-md-preview h2 { font-size: 15px; margin: 16px 0 8px; }
+.skill-md-preview h3 { font-size: 13.5px; margin: 12px 0 6px; }
+.skill-md-preview pre {
+  background: #0d1322; color: #e2e8f0; border-radius: 8px; padding: 10px 12px;
+  overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+}
+.skill-md-preview code {
+  background: var(--surface-soft); border: 1px solid var(--border);
+  border-radius: 4px; padding: 1px 4px; font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.skill-md-preview pre code { background: transparent; border: none; padding: 0; }
+.skill-editor-ta {
+  width: 100%; min-height: 70vh; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); padding: 14px 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px; line-height: 1.6; resize: vertical; user-select: text;
+}
+.update-box {
+  margin-top: 10px; background: var(--accent-soft); border: 1px solid rgba(37, 99, 235, 0.28);
+  border-radius: 10px; padding: 11px 14px;
+}
+.update-box.up-to-date { background: var(--green-soft); border-color: rgba(16, 185, 129, 0.30); }
+.price-input { width: 88px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="topbar">
-    <div class="brand">
+  <div class="topbar-v7">
+    <div class="brand-v7">
       <div class="logo">⚡</div>
-      <div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <div class="brand-title">AgentPulse · 全渠道 AI 吞吐监控台</div>
-          <span class="ver-pill" id="appVerPill">v0.6.0</span>
-        </div>
-        <div class="brand-sub">AGY · Claude Code · Codex · Pi · Gemini CLI · OpenCode · Cline（原生端 × Orca 实时只读监控）</div>
-      </div>
+      <div class="brand-title">AgentPulse</div>
     </div>
-    <div class="top-actions">
-      <span class="pill-status"><span class="dot pulse" id="liveDot"></span><span id="scanMeta">初始化中…</span></span>
-      <button class="btn" id="btnRefresh">↻ 刷新</button>
-      <button class="btn" id="btnExportCSV">⤓ CSV</button>
-      <button class="btn" id="btnExportJSON">⤓ JSON</button>
-      <button class="btn" id="btnGitHub" title="打开 GitHub 仓库 dff652/agent-pulse">↗ GitHub</button>
-      <button class="btn" id="btnTheme">☾ 主题</button>
-    </div>
-  </div>
 
-  <div class="toolbar">
-    <div class="tabs" id="navTabs">
-      <button class="tab-btn active" data-tab="overview">全局大盘</button>
-      <button class="tab-btn" data-tab="alerts">预警中心 <span class="badge" id="cntAlerts">0</span></button>
-      <button class="tab-btn" data-tab="projects">项目详情 <span class="badge" id="cntProjects">0</span></button>
-      <button class="tab-btn" data-tab="models">模型详情 <span class="badge" id="cntModels">0</span></button>
-      <button class="tab-btn" data-tab="sessions">会话流水 <span class="badge" id="cntSessions">0</span></button>
+    <div class="nav-pill-bar" id="navTabs">
+      <button class="tab-btn active" data-tab="overview">总览</button>
+      <button class="tab-btn" data-tab="analytics">明细分析</button>
+      <button class="tab-btn" data-tab="alerts">预警 <span class="badge hidden" id="cntAlerts">0</span></button>
       <button class="tab-btn hidden" id="tabBtnBridge" data-tab="bridge">Gemini Bridge <span class="badge" id="cntBridge">0/1</span></button>
       <button class="tab-btn" data-tab="settings">⚙ 设置</button>
     </div>
-    <div class="controls" id="tokenControls">
-      <div class="seg" id="sourceSeg" title="按 Agent 引擎筛选">
-        <button class="active" data-source="all">全部</button>
-        <button data-source="agy">AGY</button>
-        <button data-source="claude">Claude</button>
-        <button data-source="codex">Codex</button>
-        <button data-source="pi">Pi</button>
-        <button data-source="gemini-cli">Gemini</button>
-        <button data-source="opencode">OpenCode</button>
-        <button data-source="cline">Cline</button>
+
+    <div class="top-actions">
+      <button class="pill-status" id="btnRefresh" style="cursor:pointer" title="点击立即刷新本机全渠道数据">
+        <span class="dot pulse" id="liveDot"></span>
+        <span id="appVerPill">v0.7.0</span>
+        <span class="muted" id="scanMeta">· 初始化</span>
+      </button>
+      <div class="export-wrap" id="exportWrap">
+        <button class="btn" id="btnExportMenu" title="导出当前筛选区间数据">⤓ 导出</button>
+        <div class="export-menu hidden" id="exportMenu">
+          <button id="btnExportCSV">⤓ 导出 CSV 表格</button>
+          <button id="btnExportJSON">⤓ 导出 JSON 快照</button>
+        </div>
       </div>
-      <div class="seg" id="hostSeg" title="按启动入口 / 宿主筛选（可与 Agent 交叉组合）">
-        <button class="active" data-host="all">全入口</button>
-        <button data-host="native">原生端</button>
-        <button data-host="orca">Orca</button>
+      <button class="btn" id="btnTheme" title="切换浅色 / 深色主题">☾</button>
+    </div>
+  </div>
+
+  <div class="filter-bar-v7" id="tokenControls">
+    <div class="controls" style="width:100%;justify-content:space-between">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div class="seg" id="sourceSeg" title="按 Agent 引擎筛选">
+          <button class="active" data-source="all">全部</button>
+          <button data-source="agy">AGY</button>
+          <button data-source="claude">Claude</button>
+          <button data-source="codex">Codex</button>
+          <button data-source="pi">Pi</button>
+          <button data-source="gemini-cli">Gemini</button>
+          <button data-source="opencode">OpenCode</button>
+          <button data-source="cline">Cline</button>
+        </div>
+        <div class="seg" id="hostSeg" title="按启动入口 / 宿主筛选（可与 Agent 交叉组合）">
+          <button class="active" data-host="all">全入口</button>
+          <button data-host="native">原生端</button>
+          <button data-host="orca">Orca</button>
+        </div>
       </div>
-      <div class="seg" id="rangeSeg">
-        <button data-range="5h">近 5 小时</button>
-        <button class="active" data-range="today">今天</button>
-        <button data-range="7d">近 7 天</button>
-        <button data-range="30d">近 30 天</button>
-        <button data-range="all">全部</button>
-      </div>
-      <div class="date-wrap" id="dateWrap">
-        <button class="date-trigger" id="btnDateRange" title="选择自定义开始/结束日期或快捷区间">📅 自定义区间</button>
-        <div class="date-popover hidden" id="datePopover">
-          <div style="font-size:12px;font-weight:600;margin-bottom:8px">自定义时间范围查询</div>
-          <div class="dp-presets">
-            <button class="dp-preset" data-preset="yesterday">昨天</button>
-            <button class="dp-preset" data-preset="this_week">本周</button>
-            <button class="dp-preset" data-preset="last_week">上周</button>
-            <button class="dp-preset" data-preset="14d">近 14 天</button>
-            <button class="dp-preset" data-preset="this_month">本月</button>
-          </div>
-          <div class="dp-grid">
-            <label class="dp-field">开始日期<input type="date" id="dpStart" /></label>
-            <label class="dp-field">结束日期<input type="date" id="dpEnd" /></label>
-          </div>
-          <div class="dp-actions">
-            <button class="btn btn-sm" id="dpSameDay" title="将结束日期同步为开始日期，仅查单日">单日</button>
-            <div style="display:flex;gap:6px">
-              <button class="btn btn-sm" id="dpClear">清除</button>
-              <button class="btn btn-sm btn-primary" id="dpApply">应用查询</button>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div class="seg" id="rangeSeg">
+          <button data-range="5h">近 5 小时</button>
+          <button class="active" data-range="today">今天</button>
+          <button data-range="7d">近 7 天</button>
+          <button data-range="30d">近 30 天</button>
+          <button data-range="all">全部</button>
+        </div>
+        <div class="date-wrap" id="dateWrap">
+          <button class="date-trigger" id="btnDateRange" title="选择自定义开始/结束日期或快捷区间">📅 自定义区间</button>
+          <div class="date-popover hidden" id="datePopover">
+            <div style="font-size:12px;font-weight:600;margin-bottom:8px">自定义时间范围查询</div>
+            <div class="dp-presets">
+              <button class="dp-preset" data-preset="yesterday">昨天</button>
+              <button class="dp-preset" data-preset="this_week">本周</button>
+              <button class="dp-preset" data-preset="last_week">上周</button>
+              <button class="dp-preset" data-preset="14d">近 14 天</button>
+              <button class="dp-preset" data-preset="this_month">本月</button>
+            </div>
+            <div class="dp-grid">
+              <label class="dp-field">开始日期<input type="date" id="dpStart" /></label>
+              <label class="dp-field">结束日期<input type="date" id="dpEnd" /></label>
+            </div>
+            <div class="dp-actions">
+              <button class="btn btn-sm" id="dpSameDay" title="将结束日期同步为开始日期，仅查单日">单日</button>
+              <div style="display:flex;gap:6px">
+                <button class="btn btn-sm" id="dpClear">清除</button>
+                <button class="btn btn-sm btn-primary" id="dpApply">应用查询</button>
+              </div>
             </div>
           </div>
         </div>
@@ -920,6 +1037,16 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
+  <!-- TAB 3-5 Unified Analytics Sub-bar -->
+  <div class="subtab-bar hidden" id="analyticsSubBar">
+    <div class="subtab-pills" id="analyticsSubPills">
+      <button class="active" data-asub="sessions">会话流水 <span class="badge" id="cntSessions">0</span></button>
+      <button data-asub="projects">项目详情 <span class="badge" id="cntProjects">0</span></button>
+      <button data-asub="models">模型详情 <span class="badge" id="cntModels">0</span></button>
+    </div>
+    <span class="meta-pill">按当前筛选维度实时聚合</span>
+  </div>
+
   <!-- TAB 3: Projects -->
   <section id="tab-projects" class="hidden">
     <div class="card">
@@ -1034,6 +1161,7 @@ tbody tr:hover { background: var(--surface-soft); }
           <button class="btn btn-sm btn-primary" id="btnBrFocusGemini">↗ 唤起 Gemini.app</button>
           <button class="btn btn-sm" id="btnBrRestart">↻ 重启服务</button>
           <button class="btn btn-sm" id="btnBrDoctor">🩺 Doctor 体检</button>
+          <button class="btn btn-sm" id="btnBrSkillOpen">📖 SKILL.md</button>
           <button class="btn btn-sm" id="btnBrOpenRoot">📂 数据目录</button>
           <select class="form-select" id="brModeSelect" style="height:26px;font-size:12px" title="切换全局路由模式">
             <option value="hybrid">模式: hybrid</option>
@@ -1214,129 +1342,148 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
-  <!-- TAB 6: Settings & Visual Pricing Editor -->
+  <!-- TAB 6: Settings (Antigravity-Manager-inspired Segmented Sub-tabs) -->
   <section id="tab-settings" class="hidden">
-    <div class="settings-grid">
-      <div class="card">
-        <div class="panel-head">
-          <span class="panel-title">常规与预警设置</span>
-          <button class="btn btn-sm btn-primary" id="btnSaveSettings">保存设置</button>
-        </div>
+    <div class="subtab-bar">
+      <div class="subtab-pills" id="settingsSubPills">
+        <button class="active" data-ssub="general">⚙ 常规偏好</button>
+        <button data-ssub="pricing">💲 模型单价</button>
+        <button data-ssub="bridge">⚡ Gemini Bridge 集成</button>
+        <button data-ssub="about">ℹ 存储与关于</button>
+      </div>
+      <span class="meta-pill">~/.config/agent-pulse · 实时同步</span>
+    </div>
 
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">开机自动启动</div>
-            <div class="muted" style="font-size:11.5px">使用 macOS 原生 SMAppService（从 /Applications 运行生效）</div>
-          </div>
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+    <!-- Settings Sub 1: General Preferences -->
+    <div id="ssub-general" class="card">
+      <div class="panel-head">
+        <div>
+          <span class="panel-title">常规与预警偏好</span>
+          <span class="panel-sub" style="margin-left:8px">系统常驻、菜单栏样式与上下文 / 缓存预警阈值</span>
+        </div>
+        <button class="btn btn-sm btn-primary" id="btnSaveSettings">保存设置</button>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">登录系统时自动启动</div>
+          <div class="muted" style="font-size:11.5px">使用 macOS 原生 SMAppService（从 /Applications/AgentPulse.app 运行生效）</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="setLaunchLoginLabel" class="muted" style="font-size:12px">已关闭</span>
+          <label class="mac-switch">
             <input type="checkbox" id="setLaunchLogin" />
-            <span id="setLaunchLoginLabel" class="muted">关闭</span>
+            <span class="mac-slider"></span>
           </label>
-        </div>
-
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">菜单栏显示内容</div>
-            <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
-          </div>
-          <select class="form-select" id="setMenuBarMode">
-            <option value="throughput">智能速率（活跃显真实 tok/s，空闲显今日总量）</option>
-            <option value="output_tps">常显真实生成速率 (tok/s)</option>
-            <option value="live_tpm">实时 TPM 速率</option>
-            <option value="cost">今日等效费用 ($)</option>
-            <option value="icon_only">仅显示图标</option>
-          </select>
-        </div>
-
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">上下文预警线 / 高危线 (tokens)</div>
-            <div class="muted" style="font-size:11.5px">默认 150,000（橙色预警）/ 250,000（红色建议 /compact）</div>
-          </div>
-          <div style="display:flex;gap:6px;align-items:center">
-            <input type="number" class="form-input" id="setWarnTh" style="width:92px" step="10000" min="20000" />
-            <span class="muted">/</span>
-            <input type="number" class="form-input" id="setCritTh" style="width:92px" step="10000" min="40000" />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">缓存命中率断崖判定跌幅 (%)</div>
-            <div class="muted" style="font-size:11.5px">上一轮 ≥70% 且本轮骤降超过该百分点时标红</div>
-          </div>
-          <input type="number" class="form-input" id="setCliffPct" style="width:80px" step="5" min="10" max="90" />
-        </div>
-
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">活跃预警窗口 (分钟)</div>
-            <div class="muted" style="font-size:11.5px">仅该时间窗内活跃过的会话预警才计入顶栏红标</div>
-          </div>
-          <input type="number" class="form-input" id="setActiveWin" style="width:80px" step="5" min="5" max="240" />
-        </div>
-
-        <div class="form-row">
-          <div>
-            <div style="font-weight:600">关于 AgentPulse</div>
-            <div class="muted" style="font-size:11.5px">开源 MIT · 配置文件 <code>~/.config/agent-pulse/</code></div>
-          </div>
-          <a class="link-inline" id="aboutGitHubLink">github.com/dff652/agent-pulse ↗</a>
         </div>
       </div>
 
-      <div class="card">
-        <div class="panel-head">
-          <div>
-            <span class="panel-title">模型参考单价表（USD / 1M tokens）</span>
-            <span class="panel-sub" style="margin-left:6px">保存后立即重算全站费用</span>
-          </div>
-          <div style="display:flex;gap:6px">
-            <button class="btn btn-sm" id="btnResetPricing">恢复默认</button>
-            <button class="btn btn-sm btn-primary" id="btnSavePricing">保存单价</button>
-          </div>
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">菜单栏显示内容</div>
+          <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
         </div>
-        <div class="table-wrap" style="max-height:420px;overflow-y:auto">
-          <table>
-            <thead>
-              <tr>
-                <th>模型前缀</th>
-                <th class="num">新输入</th>
-                <th class="num">缓存读</th>
-                <th class="num">缓存写</th>
-                <th class="num">输出</th>
-                <th class="num">窗口</th>
-              </tr>
-            </thead>
-            <tbody id="pricingTableBody"></tbody>
-          </table>
+        <select class="form-select" id="setMenuBarMode">
+          <option value="throughput">智能速率（活跃显真实 tok/s，空闲显今日总量）</option>
+          <option value="output_tps">常显真实生成速率 (tok/s)</option>
+          <option value="live_tpm">实时 TPM 速率</option>
+          <option value="cost">今日等效费用 ($)</option>
+          <option value="icon_only">仅显示图标</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">上下文预警线 / 高危线 (tokens)</div>
+          <div class="muted" style="font-size:11.5px">默认 150,000（橙色预警）/ 250,000（红色建议 /compact）</div>
         </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <input type="number" class="form-input" id="setWarnTh" style="width:104px" step="10000" min="20000" />
+          <span class="muted">/</span>
+          <input type="number" class="form-input" id="setCritTh" style="width:104px" step="10000" min="40000" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">缓存命中率断崖判定跌幅 (%)</div>
+          <div class="muted" style="font-size:11.5px">上一轮 ≥70% 且本轮骤降超过该百分点时触发缓存失效预警</div>
+        </div>
+        <input type="number" class="form-input" id="setCliffPct" style="width:92px" step="5" min="10" max="90" />
+      </div>
+
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">活跃预警窗口 (分钟)</div>
+          <div class="muted" style="font-size:11.5px">仅该时间窗内活跃过的会话预警才计入顶栏红标</div>
+        </div>
+        <input type="number" class="form-input" id="setActiveWin" style="width:92px" step="5" min="5" max="240" />
       </div>
     </div>
 
-    <!-- Companion Tool: Gemini Task Bridge 3-Step Guided Setup Wizard -->
-    <div class="card" id="bridgeSetupCard" style="margin-top:14px">
+    <!-- Settings Sub 2: Full-Width Model Pricing Table -->
+    <div id="ssub-pricing" class="card hidden">
       <div class="panel-head">
         <div>
-          <span class="panel-title">伴侣扩展 · Gemini Task Bridge（macOS 桌面任务桥接）</span>
-          <span class="panel-sub" style="margin-left:8px">透明可控 3 步引导：独立运行、不扩大 AgentPulse 权限</span>
+          <span class="panel-title">模型参考单价表（USD / 1M tokens）</span>
+          <span class="panel-sub" style="margin-left:8px">整宽编辑，保存后立即重算全站等效费用与缓存节省</span>
+        </div>
+        <div style="display:flex;gap:7px">
+          <button class="btn btn-sm" id="btnResetPricing">恢复默认</button>
+          <button class="btn btn-sm btn-primary" id="btnSavePricing">保存单价</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height:560px;overflow-y:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>模型前缀</th>
+              <th class="num">新输入 ($/1M)</th>
+              <th class="num">缓存读 ($/1M)</th>
+              <th class="num">缓存写 ($/1M)</th>
+              <th class="num">输出 ($/1M)</th>
+              <th class="num">上下文窗口</th>
+            </tr>
+          </thead>
+          <tbody id="pricingTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Settings Sub 3: Gemini Task Bridge Integration, Updates, MCP+Skill & SKILL.md Editor -->
+    <div id="ssub-bridge" class="card hidden">
+      <div class="panel-head">
+        <div>
+          <span class="panel-title">Gemini Task Bridge · 安装、更新与宿主接入</span>
+          <span class="panel-sub" style="margin-left:8px">独立后台运行 · 不扩大 AgentPulse 权限 · 支持版本更新检查与 SKILL.md 在线编辑</span>
         </div>
         <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
           <span class="bridge-status-pill bs-muted" id="brSetupBadge">检测中…</span>
-          <button class="btn btn-sm" id="btnBrSetupRefresh">↻ 刷新检测</button>
+          <span class="mono muted" id="brSetupVerPill">v-</span>
+          <button class="btn btn-sm" id="btnBrCheckUpdate">🔍 检查更新</button>
+          <button class="btn btn-sm" id="btnBrSetupSkill">📖 预览 / 编辑 SKILL.md</button>
+          <button class="btn btn-sm" id="btnBrSetupRefresh">↻ 刷新</button>
           <button class="btn btn-sm btn-primary hidden" id="btnBrSetupOpenTab">打开监控面板 ›</button>
         </div>
       </div>
 
+      <div id="brUpdateBox" class="update-box hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="font-weight:700;font-size:13px" id="brUpdateTitle">-</div>
+          <button class="btn btn-sm btn-primary hidden" id="btnBrUpdateNow">⬇ 立即一键升级</button>
+        </div>
+        <pre id="brUpdateChangelog" class="mono" style="margin:8px 0 0;white-space:pre-wrap;font-size:11.5px;max-height:170px;overflow:auto"></pre>
+      </div>
+
       <div class="setup-steps">
         <div class="setup-step">
-          <div class="setup-step-title">Step 1 · 安装 / 升级 CLI 与后台服务</div>
-          <div class="muted" style="font-size:11.5px">克隆或拉取仓库至 <code>~/.local/share/gemini-task-bridge-src</code> 并执行 <code>install.sh --install-service --add-to-path</code>。</div>
+          <div class="setup-step-title">Step 1 · 安装 / 一键升级 CLI 与服务</div>
+          <div class="muted" style="font-size:11.5px">自动识别本机源码目录（<code id="brSetupSrcDir">~/.local/share/gemini-task-bridge-src</code>），执行 <code>git pull</code> + <code>install.sh --install-service</code>。</div>
           <input type="text" class="form-input mono" id="brSetupRepo" value="https://github.com/xsj0413abc-ui/gemini-task-bridge.git" style="width:100%;font-size:11px" />
-          <div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11px">
             <a class="link-inline" onclick="document.getElementById('brSetupRepo').value='https://github.com/xsj0413abc-ui/gemini-task-bridge.git'">官方源</a>
             <span class="muted">·</span>
-            <a class="link-inline" onclick="document.getElementById('brSetupRepo').value='https://github.com/dff652/gemini-task-bridge.git'">dff652 Fork（含额度采集）</a>
+            <a class="link-inline" onclick="document.getElementById('brSetupRepo').value='https://github.com/dff652/gemini-task-bridge.git'">dff652 Fork（v2.4.0 含额度采集）</a>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
             <button class="btn btn-sm btn-primary" id="btnBrSetupInstall">⬇ 一键安装 / 升级</button>
@@ -1345,8 +1492,8 @@ tbody tr:hover { background: var(--surface-soft); }
         </div>
 
         <div class="setup-step">
-          <div class="setup-step-title">Step 2 · 开启辅助功能权限 & 实时体检</div>
-          <div class="muted" style="font-size:11.5px">仅后台 LaunchAgent 绑定的 <code>Python.app</code> 需要辅助功能权限；勾选后自动变绿。</div>
+          <div class="setup-step-title">Step 2 · 辅助功能权限 & 5 阶段体检</div>
+          <div class="muted" style="font-size:11.5px">仅后台 LaunchAgent 绑定的 <code>Python.app</code> 需要辅助功能权限；勾选后页面每 3s 自动变绿。</div>
           <div class="stage-pills" id="brSetupStages"></div>
           <div class="muted" id="brSetupNext" style="font-size:11.5px;line-height:1.45">-</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
@@ -1355,20 +1502,50 @@ tbody tr:hover { background: var(--surface-soft); }
         </div>
 
         <div class="setup-step">
-          <div class="setup-step-title">Step 3 · 按需接入 AI 宿主（自动先备份）</div>
-          <div class="muted" style="font-size:11.5px">勾选你想接入的宿主，写入前自动备份原配置文件，也可复制命令自行执行。</div>
+          <div class="setup-step-title">Step 3 · 按 AI 工具接入（MCP + Skill）</div>
+          <div class="muted" style="font-size:11.5px">同时检测各宿主的 MCP 配置与 Skill 软链；写入前自动备份原配置。</div>
           <div id="brSetupHosts"></div>
         </div>
       </div>
 
       <div id="brSetupLog" class="bridge-out-box hidden"></div>
     </div>
+
+    <!-- Settings Sub 4: Storage & About -->
+    <div id="ssub-about" class="card hidden">
+      <div class="panel-head">
+        <span class="panel-title">数据存储与关于</span>
+        <a class="link-inline" id="aboutGitHubLink">github.com/dff652/agent-pulse ↗</a>
+      </div>
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">应用版本与开源协议</div>
+          <div class="muted" style="font-size:11.5px">原生 macOS 轻量多 Agent 监控工作台（Swift + AppKit + WKWebView，零 Electron）</div>
+        </div>
+        <span class="meta-pill" id="aboutVerPill">AgentPulse v0.7.0 · MIT</span>
+      </div>
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">配置与定价目录</div>
+          <div class="muted" style="font-size:11.5px">用户自定义预警阈值、静音列表与模型单价覆盖</div>
+        </div>
+        <code class="mono">~/.config/agent-pulse/</code>
+      </div>
+      <div class="form-row">
+        <div>
+          <div style="font-weight:600">纯只读监控数据源</div>
+          <div class="muted" style="font-size:11.5px;line-height:1.6">
+            Antigravity（<code>~/.gemini/antigravity</code>）· Orca（<code>~/Library/Application Support/orca/agy-sessions</code>）· Claude Code（<code>~/.claude/projects</code>）· Codex（<code>~/.codex/sessions</code>）· Pi（<code>~/.pi/agent/sessions</code>）· Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline · Gemini Task Bridge（<code>~/.local/share/gemini-task-bridge</code>）
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <div class="footer-note">
-    <span>数据源：Antigravity / Orca · Claude Code · Codex · Pi · Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline · Gemini Bridge</span>
+    <span>纯本地只读 · 零侵入多 Agent 监控</span>
     <span>
-      <b id="footerVer">AgentPulse v0.6.0</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.7.0</b> · MIT ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -1438,6 +1615,32 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
     <div id="bdrErrBox" class="bridge-banner critical hidden" style="margin-bottom:10px"></div>
     <div class="bridge-reply-pre" id="bdrMessage">加载中…</div>
+  </div>
+</div>
+
+<!-- SKILL.md Preview & Editor Drawer -->
+<div class="drawer-mask hidden" id="skillDrawerMask">
+  <div class="drawer" style="width:min(840px, 94vw)">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="bridge-status-pill bs-run" id="skVerPill">SKILL.md</span>
+          <h3 style="margin:0;font-size:16px">Gemini Task Bridge 操作规范（SKILL.md）</h3>
+        </div>
+        <div class="muted mono" id="skPathSub" style="margin-top:4px">-</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <div class="seg" id="skillModeSeg">
+          <button class="active" data-smode="preview">预览</button>
+          <button data-smode="edit">编辑源码</button>
+        </div>
+        <button class="btn btn-sm" id="btnSkillRestore" title="从 Git 仓库或自动备份还原默认 SKILL.md">↺ 还原</button>
+        <button class="btn btn-sm btn-primary hidden" id="btnSkillSave">保存（自动备份）</button>
+        <button class="btn btn-sm" id="btnCloseSkillDrawer">✕ 关闭</button>
+      </div>
+    </div>
+    <div id="skPreviewBox" class="skill-md-preview">加载中…</div>
+    <textarea id="skEditArea" class="skill-editor-ta hidden" spellcheck="false"></textarea>
   </div>
 </div>
 
@@ -1602,24 +1805,70 @@ function openBridgeTask(taskId) {
 }
 window.openBridgeTask = openBridgeTask;
 
-function switchTab(tab) {
-  state.tab = tab;
-  document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tab);
+function switchAnalyticsSub(sub) {
+  state.analyticsSub = sub;
+  document.querySelectorAll("#analyticsSubPills button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.asub === sub);
   });
-  ["overview", "alerts", "projects", "models", "sessions", "bridge", "settings"].forEach((t) => {
+  ["sessions", "projects", "models"].forEach((t) => {
     const el = document.getElementById("tab-" + t);
-    if (el) el.classList.toggle("hidden", t !== tab);
+    if (el) el.classList.toggle("hidden", t !== sub);
   });
-  const isBridge = tab === "bridge";
+}
+window.switchAnalyticsSub = switchAnalyticsSub;
+
+function switchSettingsSub(sub) {
+  state.settingsSub = sub;
+  document.querySelectorAll("#settingsSubPills button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ssub === sub);
+  });
+  ["general", "pricing", "bridge", "about"].forEach((t) => {
+    const el = document.getElementById("ssub-" + t);
+    if (el) el.classList.toggle("hidden", t !== sub);
+  });
+  if (sub === "bridge") postNative({ action: "getBridgeSetupStatus" });
+}
+window.switchSettingsSub = switchSettingsSub;
+
+function switchTab(tab) {
+  // Backwards-compatible mapping for direct jumps ('sessions' | 'projects' | 'models' -> 'analytics')
+  let topTab = tab;
+  if (["sessions", "projects", "models"].includes(tab)) {
+    topTab = "analytics";
+    state.analyticsSub = tab;
+  }
+  state.tab = topTab;
+  document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === topTab);
+  });
+  const showAnalytics = topTab === "analytics";
+  const aBar = document.getElementById("analyticsSubBar");
+  if (aBar) aBar.classList.toggle("hidden", !showAnalytics);
+
+  ["overview", "alerts", "bridge", "settings"].forEach((t) => {
+    const el = document.getElementById("tab-" + t);
+    if (el) el.classList.toggle("hidden", t !== topTab);
+  });
+  if (showAnalytics) {
+    switchAnalyticsSub(state.analyticsSub || "sessions");
+  } else {
+    ["sessions", "projects", "models"].forEach((t) => {
+      const el = document.getElementById("tab-" + t);
+      if (el) el.classList.add("hidden");
+    });
+  }
+
+  // Scope-bound chrome: token filter bar ONLY on overview/analytics; live pulse ONLY on overview
   const tc = document.getElementById("tokenControls");
   const pb = document.getElementById("pulseBanner");
-  if (tc) tc.classList.toggle("hidden", isBridge);
-  if (pb) pb.classList.toggle("hidden", isBridge);
-  if (tab === "overview" && state.data) renderChart();
-  if (tab === "bridge" && state.data) renderBridge(state.data.gemini_bridge, true);
-  if (tab === "settings" && state.data) {
+  if (tc) tc.classList.toggle("hidden", !(topTab === "overview" || topTab === "analytics"));
+  if (pb) pb.classList.toggle("hidden", topTab !== "overview");
+
+  if (topTab === "overview" && state.data) renderChart();
+  if (topTab === "bridge" && state.data) renderBridge(state.data.gemini_bridge, true);
+  if (topTab === "settings" && state.data) {
     hydrateSettingsForm(state.data, true);
+    switchSettingsSub(state.settingsSub || "general");
     postNative({ action: "getBridgeSetupStatus" });
   }
   updateSetupAutoPoll();
@@ -1630,6 +1879,14 @@ window.__pulseReceiveBridgeSetupStatus = function (st) {
   state.bridgeSetup = st;
   renderBridgeSetup(st);
   updateSetupAutoPoll();
+};
+
+window.__pulseReceiveBridgeUpdateInfo = function (info) {
+  renderBridgeUpdateInfo(info);
+};
+
+window.__pulseReceiveBridgeSkill = function (doc) {
+  renderBridgeSkillDoc(doc);
 };
 
 function updateSetupAutoPoll() {
@@ -2039,8 +2296,8 @@ function renderAll() {
   }
   if (d.repo_url) state.repoUrl = d.repo_url;
 
-  document.getElementById("scanMeta").textContent =
-    `实时监控 · ${d.generated_at.slice(11)} · 增量 ${d.scan_ms}ms`;
+  document.getElementById("scanMeta").textContent = `· ${d.generated_at.slice(11)}`;
+  document.getElementById("btnRefresh").title = `点击立即刷新 · 上次扫描 ${d.generated_at} (增量 ${d.scan_ms}ms)`;
 
   // Live pulse banner (Prominent true output tok/s + TTFT + small K/M TPM & RPM subtext)
   const fmtRate = (v) => {
@@ -2092,11 +2349,14 @@ function renderAll() {
         </span>`).join("")
     : '<span class="muted" style="font-size:12px">当前空闲 · 有 Agent 写入日志时 1–2s 自动跳动</span>';
 
-  // Badges (only active alerts trigger red warn pill!)
+  // Badges (only active alerts trigger red warn pill; hide when 0!)
   const alertCnt = (d.alerts || []).length;
   const alertBadge = document.getElementById("cntAlerts");
   alertBadge.textContent = alertCnt;
+  alertBadge.classList.toggle("hidden", alertCnt === 0);
   alertBadge.classList.toggle("badge-warn", alertCnt > 0);
+  const aboutVer = document.getElementById("aboutVerPill");
+  if (aboutVer && d.app_version) aboutVer.textContent = `AgentPulse v${d.app_version} · MIT`;
   document.getElementById("cntProjects").textContent = (d.by_project || []).length;
   document.getElementById("cntModels").textContent = (d.by_model || []).length;
   document.getElementById("cntSessions").textContent = ov.sessions;
@@ -2535,6 +2795,14 @@ function renderBridgeSetup(st) {
   const badge = document.getElementById("brSetupBadge");
   const openBtn = document.getElementById("btnBrSetupOpenTab");
   openBtn.classList.toggle("hidden", !st.installed);
+  document.getElementById("brSetupVerPill").textContent = st.local_version ? `v${st.local_version}` : "未安装";
+  const srcEl = document.getElementById("brSetupSrcDir");
+  if (srcEl && st.source_dir) srcEl.textContent = st.source_dir;
+  const repoInp = document.getElementById("brSetupRepo");
+  if (repoInp && st.default_repo_url && !state.brRepoTouched) {
+    repoInp.value = st.default_repo_url;
+  }
+
   if (!st.installed) {
     badge.textContent = "未安装";
     badge.className = "bridge-status-pill bs-muted";
@@ -2575,22 +2843,124 @@ function renderBridgeSetup(st) {
     : (st.doctor_next || "请依次完成 Step 1 安装并在系统设置中勾选 Python.app 辅助功能权限。");
 
   const hosts = st.hosts || [];
-  document.getElementById("brSetupHosts").innerHTML = hosts.map((h) => `
+  document.getElementById("brSetupHosts").innerHTML = hosts.map((h) => {
+    const fullyOk = h.configured && h.skill_configured;
+    return `
     <div class="host-row">
-      <div>
-        <div style="font-weight:600;font-size:12.5px">
-          ${esc(h.name)}
-          ${h.configured
-            ? '<span class="bridge-status-pill bs-ok" style="margin-left:4px">已接入 ✓</span>'
-            : (h.detected ? '<span class="bridge-status-pill bs-muted" style="margin-left:4px">未接入</span>' : '<span class="muted" style="font-size:11px;margin-left:4px">未检测到</span>')}
+      <div style="min-width:0">
+        <div style="font-weight:600;font-size:12.5px;display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+          <span>${esc(h.name)}</span>
+          <span class="bridge-status-pill ${h.configured ? 'bs-ok' : 'bs-muted'}" style="font-size:10px;padding:1px 6px">MCP ${h.configured ? '✓' : '—'}</span>
+          <span class="bridge-status-pill ${h.skill_configured ? 'bs-ok' : 'bs-muted'}" style="font-size:10px;padding:1px 6px">Skill ${h.skill_configured ? '✓' : '—'}</span>
         </div>
         <div class="mono muted" style="font-size:10.5px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(h.config_path)}">${esc(h.config_path)}</div>
       </div>
       <div style="display:flex;gap:5px;white-space:nowrap">
         <button class="btn btn-sm" onclick="copyBridgeHostCmd('${esc(h.id)}')">复制</button>
-        <button class="btn btn-sm ${h.configured ? '' : 'btn-primary'}" onclick="configureBridgeHost('${esc(h.id)}')">${h.configured ? '重写' : '接入'}</button>
+        <button class="btn btn-sm ${fullyOk ? '' : 'btn-primary'}" onclick="configureBridgeHost('${esc(h.id)}')">${fullyOk ? '同步' : '接入'}</button>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
+}
+
+function renderBridgeUpdateInfo(info) {
+  const box = document.getElementById("brUpdateBox");
+  const title = document.getElementById("brUpdateTitle");
+  const pre = document.getElementById("brUpdateChangelog");
+  const btn = document.getElementById("btnBrUpdateNow");
+  box.classList.remove("hidden");
+  if (!info || !info.ok) {
+    box.classList.remove("up-to-date");
+    title.textContent = `检查更新失败：${(info && info.error) || "无法连接 GitHub"}`;
+    pre.textContent = "";
+    btn.classList.add("hidden");
+    return;
+  }
+  if (info.update_available) {
+    box.classList.remove("up-to-date");
+    title.textContent = `发现新版本：v${info.local_version} → v${info.remote_version}`;
+    btn.classList.remove("hidden");
+  } else {
+    box.classList.add("up-to-date");
+    title.textContent = `已是最新版本（本地 v${info.local_version}${info.remote_version ? " / 远端 v" + info.remote_version : ""}）`;
+    btn.classList.add("hidden");
+  }
+  pre.textContent = info.changelog_preview || "（远端未返回变更日志摘要）";
+}
+
+function renderSimpleMarkdown(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  let out = [];
+  let inCode = false;
+  let codeBuf = [];
+  let inList = false;
+  const inlineFmt = (s) => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const closeList = () => { if (inList) { out.push("</ul>"); inList = false; } };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      closeList();
+      if (inCode) {
+        out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+        codeBuf = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    const t = line.trim();
+    if (!t) { closeList(); continue; }
+    if (t === "---") { closeList(); out.push('<hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>'); continue; }
+    if (t.startsWith("### ")) { closeList(); out.push(`<h3>${inlineFmt(t.slice(4))}</h3>`); continue; }
+    if (t.startsWith("## ")) { closeList(); out.push(`<h2>${inlineFmt(t.slice(3))}</h2>`); continue; }
+    if (t.startsWith("# ")) { closeList(); out.push(`<h1>${inlineFmt(t.slice(2))}</h1>`); continue; }
+    if (t.startsWith("- ") || t.startsWith("* ")) {
+      if (!inList) { out.push('<ul style="margin:6px 0 8px 18px;padding:0">'); inList = true; }
+      out.push(`<li style="margin-bottom:4px">${inlineFmt(t.slice(2))}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p style="margin:6px 0">${inlineFmt(line)}</p>`);
+  }
+  closeList();
+  if (inCode) out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+  return out.join("");
+}
+
+function openSkillDrawer() {
+  document.getElementById("skillDrawerMask").classList.remove("hidden");
+  document.getElementById("skPreviewBox").innerHTML = '<div class="empty">正在读取 SKILL.md…</div>';
+  setSkillDrawerMode("preview");
+  postNative({ action: "bridgeGetSkill" });
+}
+window.openSkillDrawer = openSkillDrawer;
+
+function setSkillDrawerMode(mode) {
+  document.querySelectorAll("#skillModeSeg button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.smode === mode);
+  });
+  const isEdit = mode === "edit";
+  document.getElementById("skPreviewBox").classList.toggle("hidden", isEdit);
+  document.getElementById("skEditArea").classList.toggle("hidden", !isEdit);
+  document.getElementById("btnSkillSave").classList.toggle("hidden", !isEdit);
+  if (!isEdit) {
+    document.getElementById("skPreviewBox").innerHTML = renderSimpleMarkdown(document.getElementById("skEditArea").value);
+  }
+}
+
+function renderBridgeSkillDoc(doc) {
+  if (!doc) return;
+  document.getElementById("skVerPill").textContent = doc.version ? `SKILL v${doc.version}` : "SKILL.md";
+  document.getElementById("skPathSub").textContent = doc.path || "-";
+  const ta = document.getElementById("skEditArea");
+  ta.value = doc.content || "";
+  document.getElementById("skPreviewBox").innerHTML = doc.exists
+    ? renderSimpleMarkdown(doc.content)
+    : '<div class="empty">未找到 SKILL.md，请先在设置 → Gemini Bridge 集成中完成 Step 1 安装。</div>';
 }
 
 function copyBridgeHostCmd(hostId) {
@@ -2601,8 +2971,8 @@ function copyBridgeHostCmd(hostId) {
 window.copyBridgeHostCmd = copyBridgeHostCmd;
 
 function configureBridgeHost(hostId) {
-  showToast(`正在为 ${hostId} 安全配置 MCP…`);
-  postNative({ action: "bridgeConfigureHost", hostId });
+  showToast(`正在为 ${hostId} 安全配置 MCP + Skill…`);
+  postNative({ action: "bridgeConfigureHost", hostId, includeSkill: true });
 }
 window.configureBridgeHost = configureBridgeHost;
 
@@ -2869,19 +3239,38 @@ document.querySelectorAll("#seriesPills .series-pill").forEach((b) => {
   });
 });
 document.getElementById("btnRefresh").addEventListener("click", () => requestStats(true));
+const exportMenu = document.getElementById("exportMenu");
+document.getElementById("btnExportMenu").addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  exportMenu.classList.toggle("hidden");
+});
+document.addEventListener("click", (ev) => {
+  if (!document.getElementById("exportWrap").contains(ev.target)) {
+    exportMenu.classList.add("hidden");
+  }
+});
 document.getElementById("btnExportCSV").addEventListener("click", () => {
+  exportMenu.classList.add("hidden");
   postNative({ action: "exportCSV", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source, host: state.host });
 });
 document.getElementById("btnExportJSON").addEventListener("click", () => {
+  exportMenu.classList.add("hidden");
   postNative({ action: "exportJSON", range: state.range, date: state.date, startDate: state.startDate, endDate: state.endDate, source: state.source, host: state.host });
 });
 
 function openGitHubRepo() {
   postNative({ action: "openExternalURL", url: state.repoUrl });
 }
-document.getElementById("btnGitHub").addEventListener("click", openGitHubRepo);
 document.getElementById("footerGitHub").addEventListener("click", openGitHubRepo);
 document.getElementById("aboutGitHubLink").addEventListener("click", openGitHubRepo);
+
+// Analytics & Settings sub-tab wiring
+document.querySelectorAll("#analyticsSubPills button").forEach((b) => {
+  b.addEventListener("click", () => switchAnalyticsSub(b.dataset.asub));
+});
+document.querySelectorAll("#settingsSubPills button").forEach((b) => {
+  b.addEventListener("click", () => switchSettingsSub(b.dataset.ssub));
+});
 
 // Alerts controls
 document.getElementById("btnToggleHist").addEventListener("click", () => {
@@ -2949,6 +3338,36 @@ document.getElementById("btnBridgeBannerRestart").addEventListener("click", () =
 document.getElementById("btnBrDoctor").addEventListener("click", () => {
   showToast("正在运行 gemini-task-bridge doctor…");
   postNative({ action: "bridgeRunDoctor" });
+});
+document.getElementById("btnBrSkillOpen").addEventListener("click", openSkillDrawer);
+document.getElementById("btnBrSetupSkill").addEventListener("click", openSkillDrawer);
+document.getElementById("btnBrCheckUpdate").addEventListener("click", () => {
+  const repoUrl = (document.getElementById("brSetupRepo").value || "").trim();
+  showToast("正在检查远端最新版本号与更新日志…");
+  postNative({ action: "bridgeCheckUpdate", repoUrl });
+});
+document.getElementById("btnBrUpdateNow").addEventListener("click", () => {
+  document.getElementById("btnBrSetupInstall").click();
+});
+document.getElementById("brSetupRepo").addEventListener("input", () => {
+  state.brRepoTouched = true;
+});
+document.querySelectorAll("#skillModeSeg button").forEach((b) => {
+  b.addEventListener("click", () => setSkillDrawerMode(b.dataset.smode));
+});
+document.getElementById("btnSkillSave").addEventListener("click", () => {
+  const content = document.getElementById("skEditArea").value;
+  postNative({ action: "bridgeSaveSkill", content });
+});
+document.getElementById("btnSkillRestore").addEventListener("click", () => {
+  if (!confirm("确定还原默认 SKILL.md 吗？（未保存的编辑将被替换）")) return;
+  postNative({ action: "bridgeRestoreSkill" });
+});
+document.getElementById("btnCloseSkillDrawer").addEventListener("click", () => {
+  document.getElementById("skillDrawerMask").classList.add("hidden");
+});
+document.getElementById("skillDrawerMask").addEventListener("click", (ev) => {
+  if (ev.target.id === "skillDrawerMask") document.getElementById("skillDrawerMask").classList.add("hidden");
 });
 document.getElementById("btnBrRefreshQuota").addEventListener("click", () => {
   showToast("正在安全刷新 Gemini.app 用量限额…");

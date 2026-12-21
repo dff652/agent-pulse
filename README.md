@@ -70,5 +70,6 @@ agent-pulse --version                             # 查看版本与仓库信息
 
 ## 项目文档
 
-- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.6.0` 版本演进记录
+- [变更日志（CHANGELOG.md）](CHANGELOG.md) — `v0.1.0` 至 `v0.7.0` 版本演进记录
 - [开发日志与踩坑复盘（docs/DEVLOG.md）](docs/DEVLOG.md) — 完整开发进展、架构决策、核心踩坑与解决方案记录
+- [规划与插件路线图（docs/TODO.md）](docs/TODO.md) — 竞品调研结论、`token-monitor` 插件化演进与后续待办

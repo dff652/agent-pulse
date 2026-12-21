@@ -654,11 +654,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         case "bridgeConfigureHost":
             if let hostId = body["hostId"] as? String, !hostId.isEmpty {
+                let includeSkill = (body["includeSkill"] as? Bool) ?? true
                 bgQueue.async { [weak self] in
                     guard let self = self else { return }
-                    let res = self.store.bridgeStore.configureHost(hostId: hostId)
+                    let res = self.store.bridgeStore.configureHost(hostId: hostId, includeSkill: includeSkill)
                     self.pushBridgeActionResult(res)
                     self.pushBridgeSetupStatus()
+                }
+            }
+
+        case "bridgeCheckUpdate":
+            let repoUrl = (body["repoUrl"] as? String) ?? ""
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let info = self.store.bridgeStore.checkBridgeUpdate(repoUrl: repoUrl)
+                guard let data = try? self.encoder.encode(info),
+                      let jsStr = String(data: data, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveBridgeUpdateInfo && window.__pulseReceiveBridgeUpdateInfo(\(jsStr));")
+                }
+            }
+
+        case "bridgeGetSkill":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let doc = self.store.bridgeStore.readSkillDocument()
+                guard let data = try? self.encoder.encode(doc),
+                      let jsStr = String(data: data, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveBridgeSkill && window.__pulseReceiveBridgeSkill(\(jsStr));")
+                }
+            }
+
+        case "bridgeSaveSkill":
+            if let content = body["content"] as? String {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.store.bridgeStore.saveSkillDocument(content: content)
+                    self.pushBridgeActionResult(res)
+                    let doc = self.store.bridgeStore.readSkillDocument()
+                    if let data = try? self.encoder.encode(doc),
+                       let jsStr = String(data: data, encoding: .utf8) {
+                        DispatchQueue.main.async {
+                            self.webView?.evaluateJavaScript("window.__pulseReceiveBridgeSkill && window.__pulseReceiveBridgeSkill(\(jsStr));")
+                        }
+                    }
+                }
+            }
+
+        case "bridgeRestoreSkill":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.restoreSkillDocument()
+                self.pushBridgeActionResult(res)
+                let doc = self.store.bridgeStore.readSkillDocument()
+                if let data = try? self.encoder.encode(doc),
+                   let jsStr = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.__pulseReceiveBridgeSkill && window.__pulseReceiveBridgeSkill(\(jsStr));")
+                    }
                 }
             }
 
