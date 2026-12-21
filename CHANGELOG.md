@@ -2,6 +2,17 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.6.0] - 2026-12-21
+
+### Added
+- **Gemini Task Bridge 实时监控与轻控制（解耦伴侣集成，零额外权限）**：
+  - 新增 `BridgeStore`（`AgentPulseCore`）：自动探测 `~/.local/share/gemini-task-bridge`（兼容 `t3-gemini-bridge` 与 `GEMINI_TASK_BRIDGE_ROOT`），接入 `FSEvents` 实时监听，只读解析 `.daemon_health.json`、`bridge_config.json`、`pairs.json`、`ledger.json`、`control/*`、`sent/payloads/*` 与 `logs/bridge.log`。
+  - **统一预警与菜单栏状态条**：自动将 `needs_attention`（等待人工确认卡）、`gemini_not_responding`（窗口卡死）、Daemon 心跳超时、AX 权限缺失、锁屏暂停与配额超限（`over quota`）并入 AgentPulse 活跃预警与状态栏 `⚠` 提示；Popover 底部新增紧凑 **Gemini Bridge** 状态条（支持一键唤起 `Gemini.app`）。
+  - **主大盘 `Gemini Bridge` 专属 Tab**：切入该 Tab 时自动隐藏全局 Token 筛选栏与实时速率横幅，避免口径混淆；提供健康状态 KPI、任务吞吐与回复表观估算（不混入主大盘精确账单）、进行中/排队任务、任务流水与回复正文抽屉、Pair 配额与解绑、控制面队列和实时日志。
+  - **Gemini.app 客户端诊断日志遥测（只读 `diagnostic*.log`）**：统计 `[ClientTools]` 自主调用本地工具 Top 排行（`view_file`、`run_command`、`grep_search` 等）、`[Stream]` 流式完成轮数/耗时/首包延迟（`RECV#1`）/帧数、云端 RPC 平均延迟以及 `over quota` 配额超限状态。
+  - **安全轻控制 & CLI**：支持唤起 `Gemini.app`、通过本机 `gemini-task-bridge` CLI 执行服务重启 / Doctor 体检 / 模式切换 / Pair 解绑，并在 `.config.lock`（`flock(LOCK_EX)`）下原子写回 `bridge_config.json` 热加载并发与探测节流参数；CLI 新增 `agent-pulse bridge [--json]` 子命令。
+  - **单测扩展**：新增 `BridgeStore` 全链路断言（含目录探测、预警联动、回复读取防路径穿越、锁保护配置更新、中英混合估算与 `diagnostic*.log` 解析），单元测试增至 **233 项全通过**。
+
 ## [v0.5.0] - 2026-12-17
 
 ### Added

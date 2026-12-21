@@ -1040,7 +1040,243 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.5.0", "AppInfo.version bumped to 0.5.0")
+    expect(AppInfo.version == "0.6.0", "AppInfo.version bumped to 0.6.0")
+}
+
+// Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
+do {
+    let tmp = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    // 1) Uninstalled directory
+    let emptyBridge = BridgeStore(paths: BridgePaths(rootURL: tmp.appendingPathComponent("missing-bridge")))
+    let emptySnap = emptyBridge.snapshot()
+    expect(!emptySnap.installed && emptySnap.statusSummary == "uninstalled", "Uninstalled bridge root returns installed=false")
+    expect(emptyBridge.activeAlerts(from: emptySnap).isEmpty, "Uninstalled bridge produces 0 alerts")
+
+    // 2) Populated bridge root
+    let bRoot = tmp.appendingPathComponent("gemini-task-bridge")
+    for sub in ["inbox", "outbox", "sending", "sent/payloads", "failed", "control/inbox", "control/in_flight", "control/done", "logs"] {
+        try FileManager.default.createDirectory(at: bRoot.appendingPathComponent(sub), withIntermediateDirectories: true)
+    }
+
+    let now = Date()
+    let isoFmt = ISO8601DateFormatter()
+    isoFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let nowIso = isoFmt.string(from: now.addingTimeInterval(-3))
+    let earlierIso = isoFmt.string(from: now.addingTimeInterval(-95))
+
+    let healthJSON = """
+    {
+      "schemaVersion": 1,
+      "bridgeVersion": "2.3.2",
+      "capabilities": ["local_adapter", "daemon_control_plane", "chat_image"],
+      "pid": 12345,
+      "startedAt": "\(earlierIso)",
+      "lastScanAt": "\(nowIso)",
+      "axTrusted": true,
+      "screenLocked": false,
+      "geminiRunning": true,
+      "geminiResponsive": true,
+      "geminiPid": 999,
+      "globalMode": "hybrid",
+      "lastError": null
+    }
+    """
+    try healthJSON.write(to: bRoot.appendingPathComponent(".daemon_health.json"), atomically: true, encoding: .utf8)
+
+    let cfgJSON = """
+    {
+      "schemaVersion": 2,
+      "global_mode": "hybrid",
+      "poll_interval_seconds": 2.0,
+      "max_parallel_tasks": 4,
+      "in_progress_card_probe_seconds": 20.0,
+      "max_task_wait_seconds": 1800,
+      "notifications": true
+    }
+    """
+    try cfgJSON.write(to: bRoot.appendingPathComponent("bridge_config.json"), atomically: true, encoding: .utf8)
+
+    let pairsJSON = """
+    {
+      "schemaVersion": 2,
+      "pairs": {
+        "pair-alpha": {
+          "pairId": "pair-alpha",
+          "adapter": "local",
+          "label": "Alpha Reviewer",
+          "geminiTitle": "Alpha Review Chat",
+          "workspacePath": "/Users/test/repo-a",
+          "route": "gemini",
+          "replyMode": "auto",
+          "enabled": true,
+          "ownerScope": "antigravity",
+          "createdVia": "mcp",
+          "updatedAt": "\(earlierIso)"
+        },
+        "pair-beta": {
+          "pairId": "pair-beta",
+          "adapter": "local",
+          "label": "Beta Worker",
+          "geminiTitle": "Beta Worker Chat",
+          "workspacePath": "/Users/test/repo-b",
+          "route": "gemini",
+          "replyMode": "auto",
+          "enabled": true,
+          "ownerScope": "antigravity",
+          "createdVia": "cli",
+          "updatedAt": "\(earlierIso)"
+        }
+      }
+    }
+    """
+    try pairsJSON.write(to: bRoot.appendingPathComponent("pairs.json"), atomically: true, encoding: .utf8)
+
+    let ledgerJSON = """
+    {
+      "schemaVersion": 2,
+      "tasks": {
+        "t-done": {
+          "status": "sent",
+          "adapter": "local",
+          "pairId": "pair-beta",
+          "captureChannel": "ax_capture_sentinel",
+          "payloadRelPath": "sent/payloads/t-done.json",
+          "messageBytes": 42,
+          "updatedAt": "\(nowIso)"
+        }
+      },
+      "dispatches": {
+        "t-attn": {
+          "status": "needs_attention",
+          "pairId": "pair-alpha",
+          "adapter": "local",
+          "geminiTitle": "Alpha Review Chat",
+          "createdAt": "\(earlierIso)",
+          "dispatchedAt": "\(earlierIso)",
+          "updatedAt": "\(nowIso)",
+          "attentionEpisode": 1
+        },
+        "t-run": {
+          "status": "in_flight",
+          "pairId": "pair-beta",
+          "adapter": "local",
+          "geminiTitle": "Beta Worker Chat",
+          "createdAt": "\(earlierIso)",
+          "dispatchedAt": "\(earlierIso)",
+          "updatedAt": "\(nowIso)"
+        },
+        "t-queued": {
+          "status": "queued",
+          "pairId": "pair-beta",
+          "adapter": "local",
+          "geminiTitle": "Beta Worker Chat",
+          "createdAt": "\(nowIso)",
+          "updatedAt": "\(nowIso)"
+        },
+        "t-done": {
+          "status": "completed",
+          "pairId": "pair-beta",
+          "adapter": "local",
+          "geminiTitle": "Beta Worker Chat",
+          "createdAt": "\(earlierIso)",
+          "dispatchedAt": "\(earlierIso)",
+          "completedAt": "\(nowIso)",
+          "updatedAt": "\(nowIso)"
+        }
+      }
+    }
+    """
+    try ledgerJSON.write(to: bRoot.appendingPathComponent("ledger.json"), atomically: true, encoding: .utf8)
+
+    let payloadJSON = """
+    {"schemaVersion": 1, "taskId": "t-done", "pairId": "pair-beta", "captureChannel": "ax_capture_sentinel", "message": "All checks passed cleanly.", "messageBytes": 26}
+    """
+    try payloadJSON.write(to: bRoot.appendingPathComponent("sent/payloads/t-done.json"), atomically: true, encoding: .utf8)
+
+    let ctrlJSON = """
+    {"requestId": "req-1234567890abcd", "kind": "list_chats", "status": "ok", "result": {"conversations": [{"title": "Alpha Review Chat"}], "currentTitle": "Alpha Review Chat"}}
+    """
+    try ctrlJSON.write(to: bRoot.appendingPathComponent("control/done/req-1234567890abcd.json"), atomically: true, encoding: .utf8)
+    try "2026-12-21 line1\n2026-12-21 line2\n".write(to: bRoot.appendingPathComponent("logs/bridge.log"), atomically: true, encoding: .utf8)
+
+    // Mock Gemini.app diagnostic*.log
+    let diagDir = tmp.appendingPathComponent("GeminiLogs")
+    try FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
+    let diagContent = """
+    20261221-143000.100 [com.apple.root.user-initiated-qos.cooperative] [RobinProcessQueryStreamer.swift process(_:host:):1415] [Stream] [0.140s] RECV#1: other extension [raw=1070B]
+    20261221-143010.200 [com.apple.root.user-initiated-qos.cooperative] [DesktopToolServiceImpl.swift handleSessionRequest(_:coworkContext:):936] [ClientTools] Executing function call (1/1): view_file
+    20261221-143012.300 [com.apple.root.user-initiated-qos.cooperative] [DesktopToolServiceImpl.swift handleSessionRequest(_:coworkContext:):936] [ClientTools] Executing function call (1/1): run_command
+    20261221-143015.400 [com.apple.root.user-initiated-qos.cooperative] [DesktopToolServiceImpl.swift handleSessionRequest(_:coworkContext:):936] [ClientTools] Executing function call (1/1): view_file
+    20261221-143120.500 [com.apple.root.user-initiated-qos.cooperative] [RobinProcessQueryStreamer.swift finishGenerateResponse(isMessageTreeCompleted:host:):1714] [Stream] [80.400s] RECV#120: isMessageTreeCompleted=true [raw=98200B]
+    20261221-143120.600 [com.apple.root.user-initiated-qos.cooperative] [ChatQueryHandler.swift processStreamResponses():2292] [Stream] [80.500s] Loop exited normally after 121 responses
+    20261221-143121.000 [com.apple.main-thread] [QuotaEnforcementServiceImpl.swift fetchQuotaInfo():703] Quota info updated, 1 modes over quota
+        1 modes disabled,
+    20261221-143122.000 [com.apple.main-thread] [UsageLimitsServiceImpl.swift performSmartModelSelectionFetch():147] UsageLimitsService: Smart model selection enabled: true
+    20261221-143123.000 [com.apple.root.default-qos.cooperative] [FieldMaskRobinRpcUnaryInterceptor.swift rpcDidFinish():106] [FieldMask] method=NoPII<String>(value: "GetUsageInfo") masked=NoPII<Bool>(value: false) latencyMs=NoPII<String>(value: "240.00") sinceLaunchMs=NoPII<String>(value: "1000.00")
+    """
+    try diagContent.write(to: diagDir.appendingPathComponent("diagnostic20261221-143000-TEST.log"), atomically: true, encoding: .utf8)
+
+    let bStore = BridgeStore(paths: BridgePaths(rootURL: bRoot, geminiDiagnosticLogsDir: diagDir))
+    let bSnap = bStore.snapshot(now: now)
+    expect(bSnap.installed, "Bridge snapshot marks installed=true")
+    expect(bSnap.statusSummary == "attention", "needs_attention elevates statusSummary to attention, got \(bSnap.statusSummary)")
+    expect(bSnap.activeSlots == 2 && bSnap.maxParallelTasks == 4 && bSnap.queuedCount == 1 && bSnap.needsAttentionCount == 1,
+           "Bridge slot & queue counts accurate: active=\(bSnap.activeSlots) max=\(bSnap.maxParallelTasks) queued=\(bSnap.queuedCount) attn=\(bSnap.needsAttentionCount)")
+    expect(bSnap.activeTasks.first?.taskId == "t-attn", "needs_attention task sorts first in activeTasks")
+    expect(bSnap.scopeQuotas.first?.scope == "antigravity" && bSnap.scopeQuotas.first?.enabledCount == 2, "Scope quota calculated cleanly")
+    expect(bSnap.recentControls.count == 1 && bSnap.recentControls.first?.kind == "list_chats", "Control queue parsed")
+    expect(bSnap.recentLogs.count == 2, "Tail log reader extracted 2 lines")
+
+    // Throughput & mixed token estimator assertions
+    expect(bSnap.throughput.todayCompleted == 1 && bSnap.throughput.todayTasks == 4 && bSnap.throughput.totalCompleted == 1,
+           "Bridge throughput counts todayCompleted=1, todayTasks=4, got \(bSnap.throughput)")
+    expect(bSnap.throughput.estOutputTokensTotal > 0 && bSnap.throughput.avgDurationSec >= 80,
+           "Bridge throughput estimates output tokens & avg duration")
+    expect(BridgeStore.estimateTextTokens("中文测试代码") == 4 && BridgeStore.estimateTextTokens("hello world test") == 4,
+           "Mixed CJK/ASCII estimator produces sensible bounds")
+
+    // Diagnostic log telemetry & over-quota alert assertions
+    let dg = bSnap.diagnostics
+    expect(dg.logAvailable && dg.toolCallTotal == 3 && dg.topTools.first?.name == "view_file" && dg.topTools.first?.count == 2,
+           "Diagnostic parser extracted 3 tool calls with view_file=2, got total=\(dg.toolCallTotal) top=\(dg.topTools)")
+    expect(dg.streamCount == 1 && abs(dg.avgStreamSec - 80.5) < 0.1 && dg.avgStreamFrames == 121 && dg.lastStreamRawBytes == 98200,
+           "Diagnostic parser extracted stream duration/frames/rawBytes")
+    expect(dg.avgFirstPacketSec != nil && abs((dg.avgFirstPacketSec ?? 0) - 0.14) < 0.01, "Diagnostic parser extracted RECV#1 first packet latency")
+    expect(dg.overQuotaModes == 1 && dg.disabledModes == 1 && dg.smartModelSelection == true && dg.avgRpcLatencyMs == 240.0,
+           "Diagnostic parser extracted quota, smart model selection, and RPC latency")
+    expect(bStore.activeAlerts(from: bSnap).contains { $0.kind == "bridge_over_quota" },
+           "Over-quota diagnostic state generates bridge_over_quota alert")
+
+    // Task detail + traversal guard
+    let detail = bStore.taskDetail(taskId: "t-done", now: now)
+    expect(detail?.message == "All checks passed cleanly." && detail?.captureChannel == "ax_capture_sentinel", "Task detail reads archived payload")
+    expect(bStore.taskDetail(taskId: "../pairs.json", now: now) == nil, "Task detail rejects path traversal")
+
+    // TelemetryStore integration merges bridge alerts + payload
+    let tStore = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmp),
+        pricing: PricingCatalog(configURL: tmp.appendingPathComponent("p.json")),
+        settingsStore: SettingsStore(fileURL: tmp.appendingPathComponent("s.json")),
+        bridgeStore: bStore
+    )
+    let dash = tStore.snapshot(range: .today, now: now)
+    expect(dash.geminiBridge?.installed == true, "DashboardPayload includes geminiBridge snapshot")
+    expect(dash.alerts.contains { $0.kind == "bridge_needs_attention" && $0.source == "gemini-bridge" && $0.severity == "critical" },
+           "Bridge needs_attention alert merged into active alerts")
+
+    // Locked atomic config update
+    let upd = bStore.updateConfig(maxParallelTasks: 3, inProgressCardProbeSeconds: 15.0, pollIntervalSeconds: 1.5)
+    expect(upd.ok, "updateConfig succeeds under .config.lock: \(upd.message)")
+    let bSnap2 = bStore.snapshot(now: now)
+    expect(bSnap2.config.maxParallelTasks == 3 && bSnap2.config.inProgressCardProbeSeconds == 15.0 && bSnap2.config.pollIntervalSeconds == 1.5,
+           "Updated bridge_config.json persisted and re-read cleanly")
+
+    // Stale heartbeat detection
+    let staleSnap = bStore.snapshot(now: now.addingTimeInterval(60))
+    expect(staleSnap.health?.isStale == true && staleSnap.statusSummary == "offline", "Heartbeat > 20s marks daemon stale/offline")
+    expect(bStore.activeAlerts(from: staleSnap).contains { $0.kind == "bridge_daemon_stale" }, "Stale daemon raises bridge_daemon_stale alert")
 }
 
 print("AgentPulseTests: \(passed) passed, \(failed) failed")

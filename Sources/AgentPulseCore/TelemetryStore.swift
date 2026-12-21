@@ -76,6 +76,7 @@ public final class TelemetryStore {
     public let paths: TelemetryPaths
     public let pricing: PricingCatalog
     public let settingsStore: SettingsStore
+    public let bridgeStore: BridgeStore
 
     private let lock = NSLock()
     private var turnsByKey: [String: TurnRecord] = [:]
@@ -96,6 +97,7 @@ public final class TelemetryStore {
     private var openCodeDbMtime: TimeInterval = 0
     private var orcaSessionDirCount: Int = 0
     private var lastScanDurationMs: Int = 0
+    private var lastBridgeSignature: String = ""
 
     // Live watching
     private var fsStream: FSEventStreamRef?
@@ -106,11 +108,13 @@ public final class TelemetryStore {
     public init(
         paths: TelemetryPaths = .defaultHome(),
         pricing: PricingCatalog = PricingCatalog(),
-        settingsStore: SettingsStore = SettingsStore()
+        settingsStore: SettingsStore = SettingsStore(),
+        bridgeStore: BridgeStore = BridgeStore()
     ) {
         self.paths = paths
         self.pricing = pricing
         self.settingsStore = settingsStore
+        self.bridgeStore = bridgeStore
     }
 
     deinit {
@@ -906,7 +910,10 @@ public final class TelemetryStore {
     public func startWatching(onChange: @escaping () -> Void) {
         stopWatching()
         self.onChangeCallback = onChange
-        let dirs = paths.existingWatchDirectories()
+        var dirs = paths.existingWatchDirectories()
+        for bdir in bridgeStore.watchDirectories() where !dirs.contains(bdir) {
+            dirs.append(bdir)
+        }
         guard !dirs.isEmpty else { return }
 
         var ctx = FSEventStreamContext(
@@ -922,7 +929,8 @@ public final class TelemetryStore {
             guard let info = info else { return }
             let store = Unmanaged<TelemetryStore>.fromOpaque(info).takeUnretainedValue()
             let updated = store.refreshIncremental()
-            if updated > 0 {
+            let bridgeChanged = store.checkBridgeSignatureChanged()
+            if updated > 0 || bridgeChanged {
                 store.onChangeCallback?()
             }
         }
@@ -963,6 +971,23 @@ public final class TelemetryStore {
             fsStream = nil
         }
         onChangeCallback = nil
+    }
+
+    private func checkBridgeSignatureChanged() -> Bool {
+        guard bridgeStore.paths.isInstalled else { return false }
+        let root = bridgeStore.paths.rootURL
+        let fm = FileManager.default
+        let watched = [".daemon_health.json", "ledger.json", "pairs.json", "bridge_config.json"]
+        let sig = watched.map { name -> String in
+            let p = root.appendingPathComponent(name).path
+            let mt = (try? fm.attributesOfItem(atPath: p)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return "\(name):\(Int(mt * 1000))"
+        }.joined(separator: "|")
+        lock.lock()
+        let changed = sig != lastBridgeSignature
+        lastBridgeSignature = sig
+        lock.unlock()
+        return changed
     }
 
     // MARK: - Query & Aggregation
@@ -1128,6 +1153,18 @@ public final class TelemetryStore {
             ))
         }
 
+        let bridgeSnap = bridgeStore.snapshot(now: now)
+        if bridgeSnap.installed {
+            let allBridgeAlerts = bridgeStore.activeAlerts(from: bridgeSnap, mutedIds: [])
+            for ba in allBridgeAlerts {
+                if mutedSet.contains(ba.id) {
+                    mutedCount += 1
+                } else {
+                    activeAlerts.append(ba)
+                }
+            }
+        }
+
         sessionRows.sort { $0.lastActive > $1.lastActive }
         let sortAlerts: (AlertItem, AlertItem) -> Bool = {
             if $0.severity != $1.severity { return $0.severity == "critical" }
@@ -1201,7 +1238,8 @@ public final class TelemetryStore {
             topTools: toolCounts.sorted { $0.value > $1.value }.prefix(20).map { ToolCountItem(name: $0.key, count: $0.value) },
             settings: settings,
             launchAtLogin: launchAtLogin,
-            pricingRules: pricing.allEffectiveRules()
+            pricingRules: pricing.allEffectiveRules(),
+            geminiBridge: bridgeSnap
         )
     }
 

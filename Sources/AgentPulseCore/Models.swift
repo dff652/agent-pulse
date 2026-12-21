@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.5.0"
+    public static let version = "0.6.0"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
@@ -607,6 +607,7 @@ public struct DashboardPayload: Codable, Equatable {
     public var settings: AppSettings
     public var launchAtLogin: Bool
     public var pricingRules: [PricingRuleRow]
+    public var geminiBridge: BridgeSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case window, range, date, overall, heatmap, alerts, settings
@@ -636,5 +637,6 @@ public struct DashboardPayload: Codable, Equatable {
         case topTools = "top_tools"
         case launchAtLogin = "launch_at_login"
         case pricingRules = "pricing_rules"
+        case geminiBridge = "gemini_bridge"
     }
 }

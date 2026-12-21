@@ -1,0 +1,1693 @@
+import Darwin
+import Foundation
+
+public struct BridgePaths: Equatable {
+    public var rootURL: URL
+    public var cliURL: URL?
+    public var geminiDiagnosticLogsDir: URL?
+
+    public init(rootURL: URL, cliURL: URL? = nil, geminiDiagnosticLogsDir: URL? = nil) {
+        self.rootURL = rootURL
+        self.cliURL = cliURL
+        self.geminiDiagnosticLogsDir = geminiDiagnosticLogsDir
+    }
+
+    public static func defaultHome(
+        _ home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> BridgePaths {
+        let fm = FileManager.default
+        let isRealHome = home.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+
+        let root: URL = {
+            if isRealHome {
+                for key in ["GEMINI_TASK_BRIDGE_ROOT", "T3_GEMINI_BRIDGE_ROOT"] {
+                    if let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+                    }
+                }
+            }
+            let primary = home.appendingPathComponent(".local/share/gemini-task-bridge")
+            let legacy = home.appendingPathComponent(".local/share/t3-gemini-bridge")
+            if fm.fileExists(atPath: primary.path) {
+                return primary
+            }
+            if fm.fileExists(atPath: legacy.path) {
+                return legacy
+            }
+            return primary
+        }()
+
+        let cliCandidates = [
+            home.appendingPathComponent(".local/bin/gemini-task-bridge"),
+            home.appendingPathComponent(".local/bin/t3-gemini-bridge"),
+        ]
+        let cli = cliCandidates.first { fm.isExecutableFile(atPath: $0.path) }
+        let diagDir = home.appendingPathComponent("Library/Caches/com.google.GeminiMacOS/Logs")
+        return BridgePaths(rootURL: root, cliURL: cli, geminiDiagnosticLogsDir: diagDir)
+    }
+
+    public var isInstalled: Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: rootURL.path) else { return false }
+        let markers = [
+            ".daemon_health.json",
+            "bridge_config.json",
+            "pairs.json",
+            "ledger.json",
+        ]
+        return markers.contains { fm.fileExists(atPath: rootURL.appendingPathComponent($0).path) }
+    }
+}
+
+// MARK: - Snapshot Models
+
+public struct BridgeDaemonHealth: Codable, Equatable {
+    public var bridgeVersion: String
+    public var pid: Int?
+    public var startedAt: String?
+    public var lastScanAt: String?
+    public var heartbeatAgeSec: Int?
+    public var isStale: Bool
+    public var axTrusted: Bool
+    public var screenLocked: Bool
+    public var geminiRunning: Bool
+    public var geminiResponsive: Bool
+    public var geminiPid: Int?
+    public var globalMode: String
+    public var lastError: String?
+    public var busyUntil: String?
+    public var busyReason: String?
+    public var capabilities: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case pid, capabilities
+        case bridgeVersion = "bridge_version"
+        case startedAt = "started_at"
+        case lastScanAt = "last_scan_at"
+        case heartbeatAgeSec = "heartbeat_age_sec"
+        case isStale = "is_stale"
+        case axTrusted = "ax_trusted"
+        case screenLocked = "screen_locked"
+        case geminiRunning = "gemini_running"
+        case geminiResponsive = "gemini_responsive"
+        case geminiPid = "gemini_pid"
+        case globalMode = "global_mode"
+        case lastError = "last_error"
+        case busyUntil = "busy_until"
+        case busyReason = "busy_reason"
+    }
+}
+
+public struct BridgeConfigSnapshot: Codable, Equatable {
+    public var globalMode: String
+    public var maxParallelTasks: Int
+    public var inProgressCardProbeSeconds: Double
+    public var pollIntervalSeconds: Double
+    public var maxTaskWaitSeconds: Int
+    public var notifications: Bool
+
+    public init(
+        globalMode: String = "hybrid",
+        maxParallelTasks: Int = 1,
+        inProgressCardProbeSeconds: Double = 20.0,
+        pollIntervalSeconds: Double = 2.0,
+        maxTaskWaitSeconds: Int = 1800,
+        notifications: Bool = true
+    ) {
+        self.globalMode = globalMode
+        self.maxParallelTasks = maxParallelTasks
+        self.inProgressCardProbeSeconds = inProgressCardProbeSeconds
+        self.pollIntervalSeconds = pollIntervalSeconds
+        self.maxTaskWaitSeconds = maxTaskWaitSeconds
+        self.notifications = notifications
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case notifications
+        case globalMode = "global_mode"
+        case maxParallelTasks = "max_parallel_tasks"
+        case inProgressCardProbeSeconds = "in_progress_card_probe_seconds"
+        case pollIntervalSeconds = "poll_interval_seconds"
+        case maxTaskWaitSeconds = "max_task_wait_seconds"
+    }
+}
+
+public struct BridgeQueueCounts: Codable, Equatable {
+    public var inbox: Int = 0
+    public var outbox: Int = 0
+    public var sending: Int = 0
+    public var sent: Int = 0
+    public var failed: Int = 0
+    public var controlInbox: Int = 0
+    public var controlInFlight: Int = 0
+    public var controlDone: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case inbox, outbox, sending, sent, failed
+        case controlInbox = "control_inbox"
+        case controlInFlight = "control_in_flight"
+        case controlDone = "control_done"
+    }
+}
+
+public struct BridgePairItem: Codable, Equatable {
+    public var pairId: String
+    public var label: String
+    public var geminiTitle: String
+    public var adapter: String
+    public var ownerScope: String
+    public var workspacePath: String?
+    public var route: String
+    public var effectiveRoute: String
+    public var replyMode: String
+    public var enabled: Bool
+    public var createdVia: String
+    public var inFlightTaskId: String?
+    public var inFlightStatus: String?
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case label, adapter, route, enabled
+        case pairId = "pair_id"
+        case geminiTitle = "gemini_title"
+        case ownerScope = "owner_scope"
+        case workspacePath = "workspace_path"
+        case effectiveRoute = "effective_route"
+        case replyMode = "reply_mode"
+        case createdVia = "created_via"
+        case inFlightTaskId = "in_flight_task_id"
+        case inFlightStatus = "in_flight_status"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct BridgeScopeQuota: Codable, Equatable {
+    public var scope: String
+    public var enabledCount: Int
+    public var totalCount: Int
+    public var limit: Int
+
+    enum CodingKeys: String, CodingKey {
+        case scope, limit
+        case enabledCount = "enabled_count"
+        case totalCount = "total_count"
+    }
+}
+
+public struct BridgeTaskItem: Codable, Equatable {
+    public var taskId: String
+    public var pairId: String
+    public var geminiTitle: String
+    public var ownerScope: String
+    public var adapter: String
+    public var status: String
+    public var createdAt: String
+    public var dispatchedAt: String?
+    public var completedAt: String?
+    public var updatedAt: String
+    public var elapsedSec: Int
+    public var captureChannel: String?
+    public var messageBytes: Int?
+    public var hasPayload: Bool
+    public var errorReason: String?
+    public var attentionEpisode: Int
+
+    enum CodingKeys: String, CodingKey {
+        case adapter, status
+        case taskId = "task_id"
+        case pairId = "pair_id"
+        case geminiTitle = "gemini_title"
+        case ownerScope = "owner_scope"
+        case createdAt = "created_at"
+        case dispatchedAt = "dispatched_at"
+        case completedAt = "completed_at"
+        case updatedAt = "updated_at"
+        case elapsedSec = "elapsed_sec"
+        case captureChannel = "capture_channel"
+        case messageBytes = "message_bytes"
+        case hasPayload = "has_payload"
+        case errorReason = "error_reason"
+        case attentionEpisode = "attention_episode"
+    }
+}
+
+public struct BridgeControlItem: Codable, Equatable {
+    public var requestId: String
+    public var kind: String
+    public var status: String
+    public var error: String?
+    public var updatedAt: String
+    public var summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind, status, error, summary
+        case requestId = "request_id"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct BridgeThroughputSummary: Codable, Equatable {
+    public var todayTasks: Int = 0
+    public var todayCompleted: Int = 0
+    public var todayFailed: Int = 0
+    public var todaySuccessRatePct: Double = 0
+    public var tasks7d: Int = 0
+    public var completed7d: Int = 0
+    public var totalTasks: Int = 0
+    public var totalCompleted: Int = 0
+    public var avgDurationSec: Int = 0
+    public var p95DurationSec: Int = 0
+    public var avgQueueWaitSec: Int = 0
+    public var totalReplyBytes: Int64 = 0
+    public var todayReplyBytes: Int64 = 0
+    /// Heuristic mixed CJK/ASCII output token estimate from archived replies only (never mixed into exact billing)
+    public var estOutputTokensTotal: Int64 = 0
+    public var estOutputTokensToday: Int64 = 0
+    public var avgEstOutputTokPerSec: Double = 0
+
+    enum CodingKeys: String, CodingKey {
+        case todayTasks = "today_tasks"
+        case todayCompleted = "today_completed"
+        case todayFailed = "today_failed"
+        case todaySuccessRatePct = "today_success_rate_pct"
+        case tasks7d = "tasks_7d"
+        case completed7d = "completed_7d"
+        case totalTasks = "total_tasks"
+        case totalCompleted = "total_completed"
+        case avgDurationSec = "avg_duration_sec"
+        case p95DurationSec = "p95_duration_sec"
+        case avgQueueWaitSec = "avg_queue_wait_sec"
+        case totalReplyBytes = "total_reply_bytes"
+        case todayReplyBytes = "today_reply_bytes"
+        case estOutputTokensTotal = "est_output_tokens_total"
+        case estOutputTokensToday = "est_output_tokens_today"
+        case avgEstOutputTokPerSec = "avg_est_output_tok_per_sec"
+    }
+}
+
+public struct BridgeDiagnosticTelemetry: Codable, Equatable {
+    public var logAvailable: Bool = false
+    public var latestLogFile: String? = nil
+    public var toolCallTotal: Int = 0
+    public var topTools: [ToolCountItem] = []
+    public var streamCount: Int = 0
+    public var avgStreamSec: Double = 0
+    public var maxStreamSec: Double = 0
+    public var avgStreamFrames: Int = 0
+    public var lastStreamSec: Double? = nil
+    public var lastStreamFrames: Int? = nil
+    public var lastStreamRawBytes: Int? = nil
+    public var avgFirstPacketSec: Double? = nil
+    public var overQuotaModes: Int = 0
+    public var disabledModes: Int = 0
+    public var smartModelSelection: Bool? = nil
+    public var lastQuotaCheckAt: String? = nil
+    public var avgRpcLatencyMs: Double? = nil
+    public var rpcSampleCount: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case logAvailable = "log_available"
+        case latestLogFile = "latest_log_file"
+        case toolCallTotal = "tool_call_total"
+        case topTools = "top_tools"
+        case streamCount = "stream_count"
+        case avgStreamSec = "avg_stream_sec"
+        case maxStreamSec = "max_stream_sec"
+        case avgStreamFrames = "avg_stream_frames"
+        case lastStreamSec = "last_stream_sec"
+        case lastStreamFrames = "last_stream_frames"
+        case lastStreamRawBytes = "last_stream_raw_bytes"
+        case avgFirstPacketSec = "avg_first_packet_sec"
+        case overQuotaModes = "over_quota_modes"
+        case disabledModes = "disabled_modes"
+        case smartModelSelection = "smart_model_selection"
+        case lastQuotaCheckAt = "last_quota_check_at"
+        case avgRpcLatencyMs = "avg_rpc_latency_ms"
+        case rpcSampleCount = "rpc_sample_count"
+    }
+}
+
+public struct BridgeSnapshot: Codable, Equatable {
+    public var installed: Bool
+    public var rootPath: String
+    public var cliPath: String?
+    public var statusSummary: String  // "healthy" | "attention" | "degraded" | "offline" | "uninstalled"
+    public var health: BridgeDaemonHealth?
+    public var config: BridgeConfigSnapshot
+    public var counts: BridgeQueueCounts
+    public var activeSlots: Int
+    public var maxParallelTasks: Int
+    public var queuedCount: Int
+    public var needsAttentionCount: Int
+    public var statusCounts: [String: Int]
+    public var throughput: BridgeThroughputSummary
+    public var diagnostics: BridgeDiagnosticTelemetry
+    public var pairs: [BridgePairItem]
+    public var scopeQuotas: [BridgeScopeQuota]
+    public var activeTasks: [BridgeTaskItem]
+    public var recentTasks: [BridgeTaskItem]
+    public var recentControls: [BridgeControlItem]
+    public var recentLogs: [String]
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case installed, health, config, counts, pairs, throughput, diagnostics
+        case rootPath = "root_path"
+        case cliPath = "cli_path"
+        case statusSummary = "status_summary"
+        case activeSlots = "active_slots"
+        case maxParallelTasks = "max_parallel_tasks"
+        case queuedCount = "queued_count"
+        case needsAttentionCount = "needs_attention_count"
+        case statusCounts = "status_counts"
+        case scopeQuotas = "scope_quotas"
+        case activeTasks = "active_tasks"
+        case recentTasks = "recent_tasks"
+        case recentControls = "recent_controls"
+        case recentLogs = "recent_logs"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct BridgeTaskDetail: Codable, Equatable {
+    public var taskId: String
+    public var pairId: String
+    public var geminiTitle: String
+    public var ownerScope: String
+    public var status: String
+    public var captureChannel: String?
+    public var createdAt: String
+    public var dispatchedAt: String?
+    public var completedAt: String?
+    public var elapsedSec: Int
+    public var message: String
+    public var messageBytes: Int
+    public var errorReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, message
+        case taskId = "task_id"
+        case pairId = "pair_id"
+        case geminiTitle = "gemini_title"
+        case ownerScope = "owner_scope"
+        case captureChannel = "capture_channel"
+        case createdAt = "created_at"
+        case dispatchedAt = "dispatched_at"
+        case completedAt = "completed_at"
+        case elapsedSec = "elapsed_sec"
+        case messageBytes = "message_bytes"
+        case errorReason = "error_reason"
+    }
+}
+
+public struct BridgeActionResult: Codable, Equatable {
+    public var ok: Bool
+    public var action: String
+    public var message: String
+    public var output: String?
+}
+
+// MARK: - BridgeStore
+
+/// Thread-safe read-only monitor + safe CLI/locked-config controller for gemini-task-bridge.
+public final class BridgeStore {
+    public let paths: BridgePaths
+
+    private let lock = NSLock()
+    private var cachedLedgerMtime: TimeInterval = 0
+    private var cachedLedgerRaw: [String: Any] = [:]
+    private var cachedPairsMtime: TimeInterval = 0
+    private var cachedPairsRaw: [String: Any] = [:]
+    private var cachedPayloadEstTokens: [String: Int64] = [:]
+    private var cachedDiagSignature: String = ""
+    private var cachedDiagTelemetry: BridgeDiagnosticTelemetry = BridgeDiagnosticTelemetry()
+
+    private static let activeStatuses: Set<String> = [
+        "dispatching", "in_flight", "needs_attention", "captured_to_outbox", "direct_t3_sending",
+    ]
+    private static let slotStatuses: Set<String> = [
+        "dispatching", "in_flight", "needs_attention",
+    ]
+
+    public init(paths: BridgePaths = .defaultHome()) {
+        self.paths = paths
+    }
+
+    public func watchDirectories() -> [String] {
+        guard paths.isInstalled else { return [] }
+        return [paths.rootURL.path]
+    }
+
+    // MARK: - Snapshot
+
+    public func snapshot(now: Date = Date()) -> BridgeSnapshot {
+        let localFmt = Self.makeLocalDateTimeFormatter()
+        let nowStr = localFmt.string(from: now)
+
+        guard paths.isInstalled else {
+            return BridgeSnapshot(
+                installed: false,
+                rootPath: paths.rootURL.path,
+                cliPath: paths.cliURL?.path,
+                statusSummary: "uninstalled",
+                health: nil,
+                config: BridgeConfigSnapshot(),
+                counts: BridgeQueueCounts(),
+                activeSlots: 0,
+                maxParallelTasks: 1,
+                queuedCount: 0,
+                needsAttentionCount: 0,
+                statusCounts: [:],
+                throughput: BridgeThroughputSummary(),
+                diagnostics: BridgeDiagnosticTelemetry(),
+                pairs: [],
+                scopeQuotas: [],
+                activeTasks: [],
+                recentTasks: [],
+                recentControls: [],
+                recentLogs: [],
+                updatedAt: nowStr
+            )
+        }
+
+        let health = readDaemonHealth(now: now)
+        let config = readConfig()
+        let counts = readQueueCounts()
+        let pairsDict = readCachedPairs()
+        let ledgerDict = readCachedLedger()
+
+        let dispatches = (ledgerDict["dispatches"] as? [String: [String: Any]]) ?? [:]
+        let tasks = (ledgerDict["tasks"] as? [String: [String: Any]]) ?? [:]
+
+        // Build ownerScope lookup by pairId
+        var scopeByPair: [String: String] = [:]
+        var labelByPair: [String: String] = [:]
+        for (pid, pObj) in pairsDict {
+            scopeByPair[pid] = (pObj["ownerScope"] as? String) ?? "default"
+            labelByPair[pid] = (pObj["label"] as? String) ?? ""
+        }
+
+        // Parse dispatches merged with delivery task records
+        var allTaskItems: [BridgeTaskItem] = []
+        var activeByPair: [String: (taskId: String, status: String)] = [:]
+        var statusCounts: [String: Int] = [:]
+
+        for (tid, dObj) in dispatches {
+            let status = (dObj["status"] as? String) ?? "unknown"
+            statusCounts[status, default: 0] += 1
+
+            let pairId = (dObj["pairId"] as? String) ?? ""
+            let tObj = tasks[tid]
+            let receipt = tObj?["receipt"] as? [String: Any]
+            let adapter = (dObj["adapter"] as? String) ?? (tObj?["adapter"] as? String) ?? "local"
+            let title = (dObj["geminiTitle"] as? String) ?? labelByPair[pairId] ?? pairId
+            let scope = scopeByPair[pairId] ?? "default"
+
+            let createdAtRaw = (dObj["createdAt"] as? String) ?? ""
+            let dispatchedAtRaw = dObj["dispatchedAt"] as? String
+            let completedAtRaw = dObj["completedAt"] as? String
+            let updatedAtRaw = (dObj["updatedAt"] as? String) ?? (tObj?["updatedAt"] as? String) ?? createdAtRaw
+
+            let createdDate = Self.parseISO(createdAtRaw)
+            let dispatchedDate = dispatchedAtRaw.flatMap { Self.parseISO($0) }
+            let completedDate = completedAtRaw.flatMap { Self.parseISO($0) }
+            let updatedDate = Self.parseISO(updatedAtRaw)
+
+            let startRef = dispatchedDate ?? createdDate ?? now
+            let endRef: Date
+            if Self.activeStatuses.contains(status) || status == "queued" {
+                endRef = now
+            } else {
+                endRef = completedDate ?? updatedDate ?? startRef
+            }
+            let elapsed = max(0, Int(endRef.timeIntervalSince(startRef)))
+
+            let payloadRel = (tObj?["payloadRelPath"] as? String) ?? (receipt?["payloadRelPath"] as? String)
+            let hasPayload: Bool
+            if let rel = payloadRel, !rel.isEmpty {
+                hasPayload = FileManager.default.fileExists(atPath: paths.rootURL.appendingPathComponent(rel).path)
+            } else {
+                hasPayload = FileManager.default.fileExists(atPath: paths.rootURL.appendingPathComponent("sent/payloads/\(tid).json").path)
+            }
+
+            let captureChannel = (tObj?["captureChannel"] as? String) ?? (receipt?["captureChannel"] as? String)
+            let messageBytes = (tObj?["messageBytes"] as? NSNumber)?.intValue ?? (receipt?["messageBytes"] as? NSNumber)?.intValue
+            let errorReason = (dObj["error"] as? String) ?? (dObj["reason"] as? String) ?? (tObj?["error"] as? String)
+            let attentionEpisode = (dObj["attentionEpisode"] as? NSNumber)?.intValue ?? 0
+
+            let item = BridgeTaskItem(
+                taskId: tid,
+                pairId: pairId,
+                geminiTitle: title,
+                ownerScope: scope,
+                adapter: adapter,
+                status: status,
+                createdAt: Self.formatDisplayTime(createdDate, fallback: createdAtRaw, formatter: localFmt),
+                dispatchedAt: dispatchedDate.map { localFmt.string(from: $0) },
+                completedAt: completedDate.map { localFmt.string(from: $0) },
+                updatedAt: Self.formatDisplayTime(updatedDate, fallback: updatedAtRaw, formatter: localFmt),
+                elapsedSec: elapsed,
+                captureChannel: captureChannel,
+                messageBytes: messageBytes,
+                hasPayload: hasPayload,
+                errorReason: errorReason,
+                attentionEpisode: attentionEpisode
+            )
+            allTaskItems.append(item)
+
+            if Self.activeStatuses.contains(status) {
+                if let existing = activeByPair[pairId] {
+                    if status == "needs_attention" || existing.status != "needs_attention" {
+                        activeByPair[pairId] = (tid, status)
+                    }
+                } else {
+                    activeByPair[pairId] = (tid, status)
+                }
+            }
+        }
+
+        // Active + queued tasks sorted by priority (needs_attention > in_flight > dispatching > queued) then newest
+        let activePriority: [String: Int] = [
+            "needs_attention": 0,
+            "in_flight": 1,
+            "dispatching": 2,
+            "captured_to_outbox": 3,
+            "direct_t3_sending": 4,
+            "queued": 5,
+        ]
+        let activeTasks = allTaskItems
+            .filter { activePriority[$0.status] != nil }
+            .sorted { a, b in
+                let pa = activePriority[a.status] ?? 99
+                let pb = activePriority[b.status] ?? 99
+                if pa != pb { return pa < pb }
+                return a.updatedAt > b.updatedAt
+            }
+
+        let recentTasks = allTaskItems
+            .sorted { a, b in
+                if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+                return a.taskId > b.taskId
+            }
+            .prefix(60)
+
+        // Build pairs + per-scope quotas
+        var pairItems: [BridgePairItem] = []
+        var scopeAcc: [String: (enabled: Int, total: Int)] = [:]
+
+        for (pid, pObj) in pairsDict {
+            let adapter = (pObj["adapter"] as? String) ?? ((pObj["t3ThreadId"] as? String)?.isEmpty == false ? "t3" : "local")
+            let route = (pObj["route"] as? String) ?? "gemini"
+            let enabled = (pObj["enabled"] as? Bool) ?? true
+            let effectiveRoute = Self.resolveEffectiveRoute(globalMode: config.globalMode, adapter: adapter, route: route, enabled: enabled)
+            let ownerScope = (pObj["ownerScope"] as? String) ?? "default"
+            let updatedRaw = (pObj["updatedAt"] as? String) ?? (pObj["createdAt"] as? String) ?? ""
+            let updatedDate = Self.parseISO(updatedRaw)
+
+            var acc = scopeAcc[ownerScope] ?? (0, 0)
+            acc.total += 1
+            if enabled { acc.enabled += 1 }
+            scopeAcc[ownerScope] = acc
+
+            let active = activeByPair[pid]
+            pairItems.append(BridgePairItem(
+                pairId: pid,
+                label: (pObj["label"] as? String) ?? "",
+                geminiTitle: (pObj["geminiTitle"] as? String) ?? pid,
+                adapter: adapter,
+                ownerScope: ownerScope,
+                workspacePath: pObj["workspacePath"] as? String,
+                route: route,
+                effectiveRoute: effectiveRoute,
+                replyMode: (pObj["replyMode"] as? String) ?? "auto",
+                enabled: enabled,
+                createdVia: (pObj["createdVia"] as? String) ?? "cli",
+                inFlightTaskId: active?.taskId,
+                inFlightStatus: active?.status,
+                updatedAt: Self.formatDisplayTime(updatedDate, fallback: updatedRaw, formatter: localFmt)
+            ))
+        }
+
+        pairItems.sort { a, b in
+            let aBusy = a.inFlightTaskId != nil ? 0 : 1
+            let bBusy = b.inFlightTaskId != nil ? 0 : 1
+            if aBusy != bBusy { return aBusy < bBusy }
+            if a.enabled != b.enabled { return a.enabled && !b.enabled }
+            return a.pairId < b.pairId
+        }
+
+        let scopeQuotas = scopeAcc.map { scope, acc in
+            BridgeScopeQuota(scope: scope, enabledCount: acc.enabled, totalCount: acc.total, limit: 10)
+        }.sorted { a, b in
+            if a.enabledCount != b.enabledCount { return a.enabledCount > b.enabledCount }
+            return a.scope < b.scope
+        }
+
+        let activeSlots = allTaskItems.filter { Self.slotStatuses.contains($0.status) }.count
+        let queuedCount = statusCounts["queued"] ?? 0
+        let needsAttentionCount = statusCounts["needs_attention"] ?? 0
+
+        let statusSummary: String
+        if health == nil || health?.isStale == true {
+            statusSummary = "offline"
+        } else if needsAttentionCount > 0 {
+            statusSummary = "attention"
+        } else if health?.axTrusted == false || health?.geminiRunning == false || health?.geminiResponsive == false || health?.screenLocked == true {
+            statusSummary = "degraded"
+        } else {
+            statusSummary = "healthy"
+        }
+
+        let recentControls = readRecentControls(localFmt: localFmt)
+        let recentLogs = readTailLines(url: paths.rootURL.appendingPathComponent("logs/bridge.log"), maxBytes: 32_768, maxLines: 80)
+        let throughput = computeThroughput(dispatches: dispatches, tasks: tasks, now: now)
+        let diagnostics = readDiagnosticTelemetry()
+
+        return BridgeSnapshot(
+            installed: true,
+            rootPath: paths.rootURL.path,
+            cliPath: paths.cliURL?.path,
+            statusSummary: statusSummary,
+            health: health,
+            config: config,
+            counts: counts,
+            activeSlots: activeSlots,
+            maxParallelTasks: config.maxParallelTasks,
+            queuedCount: queuedCount,
+            needsAttentionCount: needsAttentionCount,
+            statusCounts: statusCounts,
+            throughput: throughput,
+            diagnostics: diagnostics,
+            pairs: pairItems,
+            scopeQuotas: scopeQuotas,
+            activeTasks: activeTasks,
+            recentTasks: Array(recentTasks),
+            recentControls: recentControls,
+            recentLogs: recentLogs,
+            updatedAt: nowStr
+        )
+    }
+
+    // MARK: - Active Alerts Integration
+
+    public func activeAlerts(from snap: BridgeSnapshot, mutedIds: Set<String> = []) -> [AlertItem] {
+        guard snap.installed else { return [] }
+        var alerts: [AlertItem] = []
+
+        // 1. Tasks waiting on user confirmation cards
+        for task in snap.activeTasks where task.status == "needs_attention" {
+            let aid = "bridge:attn:\(task.taskId)"
+            if mutedIds.contains(aid) { continue }
+            alerts.append(AlertItem(
+                id: aid,
+                severity: "critical",
+                kind: "bridge_needs_attention",
+                isActive: true,
+                conversationId: "bridge:\(task.taskId)",
+                title: task.geminiTitle,
+                project: task.pairId,
+                displayLabel: "Gemini Bridge · \(task.pairId)",
+                source: "gemini-bridge",
+                message: "Gemini 确认卡片等待人工处理",
+                detail: "任务 \(task.taskId)（会话「\(task.geminiTitle)」）处于 needs_attention，请在 Gemini.app 中确认或拒绝后继续等待（切勿重发）。",
+                timestamp: task.updatedAt
+            ))
+        }
+
+        if let h = snap.health {
+            if h.isStale {
+                let aid = "bridge:daemon_stale"
+                if !mutedIds.contains(aid) {
+                    let ageStr = h.heartbeatAgeSec.map { "\($0)s 前" } ?? "未知"
+                    alerts.append(AlertItem(
+                        id: aid,
+                        severity: "critical",
+                        kind: "bridge_daemon_stale",
+                        isActive: true,
+                        conversationId: "bridge:daemon",
+                        title: "Gemini Bridge 守护进程",
+                        project: "gemini-task-bridge",
+                        displayLabel: "Gemini Bridge",
+                        source: "gemini-bridge",
+                        message: "Bridge 守护进程心跳超时（上次扫描 \(ageStr)）",
+                        detail: "LaunchAgent 可能已停止或阻塞，可在 Gemini Bridge 面板点击「重启服务」或执行 gemini-task-bridge doctor。",
+                        timestamp: snap.updatedAt
+                    ))
+                }
+            } else {
+                if !h.axTrusted {
+                    let aid = "bridge:ax_untrusted"
+                    if !mutedIds.contains(aid) {
+                        alerts.append(AlertItem(
+                            id: aid,
+                            severity: "critical",
+                            kind: "bridge_ax_untrusted",
+                            isActive: true,
+                            conversationId: "bridge:daemon",
+                            title: "macOS 辅助功能权限",
+                            project: "gemini-task-bridge",
+                            displayLabel: "Gemini Bridge",
+                            source: "gemini-bridge",
+                            message: "Bridge Daemon 缺少 Accessibility 权限",
+                            detail: "请在「系统设置 → 隐私与安全性 → 辅助功能」中重新勾选 Python.app 并重启服务。",
+                            timestamp: snap.updatedAt
+                        ))
+                    }
+                }
+                if !h.geminiRunning {
+                    let aid = "bridge:gemini_not_running"
+                    if !mutedIds.contains(aid) {
+                        alerts.append(AlertItem(
+                            id: aid,
+                            severity: "warning",
+                            kind: "bridge_gemini_not_running",
+                            isActive: true,
+                            conversationId: "bridge:daemon",
+                            title: "Gemini.app",
+                            project: "gemini-task-bridge",
+                            displayLabel: "Gemini Bridge",
+                            source: "gemini-bridge",
+                            message: "Gemini.app 未运行",
+                            detail: "打开 Gemini.app 并将主窗口保持在后台后，排队任务会自动恢复派发。",
+                            timestamp: snap.updatedAt
+                        ))
+                    }
+                } else if !h.geminiResponsive {
+                    let aid = "bridge:gemini_frozen"
+                    if !mutedIds.contains(aid) {
+                        alerts.append(AlertItem(
+                            id: aid,
+                            severity: "critical",
+                            kind: "bridge_gemini_frozen",
+                            isActive: true,
+                            conversationId: "bridge:daemon",
+                            title: "Gemini.app 窗口无响应",
+                            project: "gemini-task-bridge",
+                            displayLabel: "Gemini Bridge",
+                            source: "gemini-bridge",
+                            message: "Gemini.app 窗口无响应（已暂停派发）",
+                            detail: "建议强制退出并重新打开 Gemini.app（pkill -x Gemini && open -a Gemini），排队任务会自动继续。",
+                            timestamp: snap.updatedAt
+                        ))
+                    }
+                }
+                if h.screenLocked && (snap.activeSlots > 0 || snap.queuedCount > 0) {
+                    let aid = "bridge:screen_locked"
+                    if !mutedIds.contains(aid) {
+                        alerts.append(AlertItem(
+                            id: aid,
+                            severity: "warning",
+                            kind: "bridge_screen_locked",
+                            isActive: true,
+                            conversationId: "bridge:daemon",
+                            title: "macOS 锁屏暂停",
+                            project: "gemini-task-bridge",
+                            displayLabel: "Gemini Bridge",
+                            source: "gemini-bridge",
+                            message: "锁屏中，\(snap.activeSlots + snap.queuedCount) 个任务等待恢复",
+                            detail: "建议在 Gemini.app → 设置 → 任务 中开启「让此 Mac 保持唤醒状态以运行任务」。",
+                            timestamp: snap.updatedAt
+                        ))
+                    }
+                }
+            }
+        } else {
+            let aid = "bridge:no_health"
+            if !mutedIds.contains(aid) {
+                alerts.append(AlertItem(
+                    id: aid,
+                    severity: "warning",
+                    kind: "bridge_daemon_stale",
+                    isActive: true,
+                    conversationId: "bridge:daemon",
+                    title: "Gemini Bridge 守护进程",
+                    project: "gemini-task-bridge",
+                    displayLabel: "Gemini Bridge",
+                    source: "gemini-bridge",
+                    message: "未检测到 Bridge Daemon 心跳文件",
+                    detail: "请检查 LaunchAgent 服务状态或在 Gemini Bridge 面板点击「重启服务」。",
+                    timestamp: snap.updatedAt
+                ))
+            }
+        }
+
+        if snap.diagnostics.overQuotaModes > 0 {
+            let aid = "bridge:over_quota"
+            if !mutedIds.contains(aid) {
+                alerts.append(AlertItem(
+                    id: aid,
+                    severity: "warning",
+                    kind: "bridge_over_quota",
+                    isActive: true,
+                    conversationId: "bridge:daemon",
+                    title: "Gemini.app 模型配额告警",
+                    project: "gemini-task-bridge",
+                    displayLabel: "Gemini Bridge",
+                    source: "gemini-bridge",
+                    message: "Gemini.app 有 \(snap.diagnostics.overQuotaModes) 个模式超出配额",
+                    detail: "诊断日志检测到 over quota（禁用模式数：\(snap.diagnostics.disabledModes)），可能需要切换档位或等待配额重置。",
+                    timestamp: snap.diagnostics.lastQuotaCheckAt ?? snap.updatedAt
+                ))
+            }
+        }
+
+        return alerts
+    }
+
+    // MARK: - Task Detail (Read Payload)
+
+    public func taskDetail(taskId: String, now: Date = Date()) -> BridgeTaskDetail? {
+        guard Self.isSafeIdentifier(taskId) else { return nil }
+        let snap = snapshot(now: now)
+        let taskItem = snap.recentTasks.first { $0.taskId == taskId } ?? snap.activeTasks.first { $0.taskId == taskId }
+
+        let candidates = [
+            paths.rootURL.appendingPathComponent("sent/payloads/\(taskId).json"),
+            paths.rootURL.appendingPathComponent("outbox/\(taskId).json"),
+            paths.rootURL.appendingPathComponent("sent/\(taskId).json"),
+        ]
+        var message = ""
+        var msgBytes = taskItem?.messageBytes ?? 0
+        var captureChannel = taskItem?.captureChannel
+
+        for url in candidates {
+            if let dict = readJSONObject(url: url, maxBytes: 1_048_576) {
+                if let m = dict["message"] as? String {
+                    message = m
+                    msgBytes = (dict["messageBytes"] as? NSNumber)?.intValue ?? m.utf8.count
+                }
+                if captureChannel == nil, let ch = dict["captureChannel"] as? String {
+                    captureChannel = ch
+                }
+                break
+            }
+        }
+
+        guard let item = taskItem else {
+            if message.isEmpty { return nil }
+            return BridgeTaskDetail(
+                taskId: taskId,
+                pairId: "-",
+                geminiTitle: taskId,
+                ownerScope: "default",
+                status: "completed",
+                captureChannel: captureChannel,
+                createdAt: "",
+                dispatchedAt: nil,
+                completedAt: nil,
+                elapsedSec: 0,
+                message: message,
+                messageBytes: msgBytes,
+                errorReason: nil
+            )
+        }
+
+        return BridgeTaskDetail(
+            taskId: item.taskId,
+            pairId: item.pairId,
+            geminiTitle: item.geminiTitle,
+            ownerScope: item.ownerScope,
+            status: item.status,
+            captureChannel: captureChannel,
+            createdAt: item.createdAt,
+            dispatchedAt: item.dispatchedAt,
+            completedAt: item.completedAt,
+            elapsedSec: item.elapsedSec,
+            message: message,
+            messageBytes: msgBytes,
+            errorReason: item.errorReason
+        )
+    }
+
+    // MARK: - Safe Actions (CLI + Locked Config Update)
+
+    public func runCLI(_ args: [String], timeoutSec: TimeInterval = 20.0) -> (exitCode: Int32, stdout: String, stderr: String) {
+        guard let cli = paths.cliURL, FileManager.default.isExecutableFile(atPath: cli.path) else {
+            return (127, "", "未找到 gemini-task-bridge 可执行文件（~/.local/bin/gemini-task-bridge）")
+        }
+        let proc = Process()
+        proc.executableURL = cli
+        proc.arguments = ["--root", paths.rootURL.path] + args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        do {
+            try proc.run()
+        } catch {
+            return (1, "", error.localizedDescription)
+        }
+
+        let deadline = Date().addingTimeInterval(timeoutSec)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return (124, "", "CLI 执行超时（>\(Int(timeoutSec))s）")
+        }
+
+        let outStr = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (proc.terminationStatus, outStr.trimmingCharacters(in: .whitespacesAndNewlines), errStr.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public func restartService() -> BridgeActionResult {
+        let res = runCLI(["service", "restart"], timeoutSec: 25.0)
+        return BridgeActionResult(
+            ok: res.exitCode == 0,
+            action: "restartService",
+            message: res.exitCode == 0 ? "已重启 Bridge LaunchAgent 服务" : "重启服务失败：\(res.stderr.isEmpty ? res.stdout : res.stderr)",
+            output: res.stdout.isEmpty ? res.stderr : res.stdout
+        )
+    }
+
+    public func runDoctor() -> BridgeActionResult {
+        let res = runCLI(["doctor", "--json"], timeoutSec: 15.0)
+        let raw = res.stdout.isEmpty ? res.stderr : res.stdout
+        return BridgeActionResult(
+            ok: res.exitCode == 0,
+            action: "runDoctor",
+            message: res.exitCode == 0 ? "Doctor 体检通过（ready: true）" : "Doctor 检测到阻塞项，请查看诊断详情",
+            output: raw
+        )
+    }
+
+    public func setGlobalMode(_ mode: String) -> BridgeActionResult {
+        guard ["hybrid", "t3-all", "gemini-all"].contains(mode) else {
+            return BridgeActionResult(ok: false, action: "setGlobalMode", message: "无效模式：\(mode)", output: nil)
+        }
+        let res = runCLI(["mode", mode], timeoutSec: 15.0)
+        return BridgeActionResult(
+            ok: res.exitCode == 0,
+            action: "setGlobalMode",
+            message: res.exitCode == 0 ? "已切换全局模式为 \(mode)" : "切换模式失败：\(res.stderr.isEmpty ? res.stdout : res.stderr)",
+            output: res.stdout.isEmpty ? res.stderr : res.stdout
+        )
+    }
+
+    public func removePair(pairId: String) -> BridgeActionResult {
+        guard Self.isSafeIdentifier(pairId) else {
+            return BridgeActionResult(ok: false, action: "removePair", message: "非法的 pairId", output: nil)
+        }
+        let res = runCLI(["pair", "remove", pairId], timeoutSec: 15.0)
+        return BridgeActionResult(
+            ok: res.exitCode == 0,
+            action: "removePair",
+            message: res.exitCode == 0 ? "已移除配对 \(pairId)" : "移除配对失败：\(res.stderr.isEmpty ? res.stdout : res.stderr)",
+            output: res.stdout.isEmpty ? res.stderr : res.stdout
+        )
+    }
+
+    /// Safely updates hot-reloaded daemon knobs in bridge_config.json under `.config.lock` (`flock(LOCK_EX)`)
+    /// using an atomic `0o600` temp file rename (preserving `st_nlink == 1` and `O_NOFOLLOW` invariants).
+    public func updateConfig(
+        maxParallelTasks: Int? = nil,
+        inProgressCardProbeSeconds: Double? = nil,
+        pollIntervalSeconds: Double? = nil
+    ) -> BridgeActionResult {
+        guard paths.isInstalled else {
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "未检测到 Bridge 数据目录", output: nil)
+        }
+
+        let lockPath = paths.rootURL.appendingPathComponent(".config.lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "无法打开 .config.lock", output: nil)
+        }
+        defer {
+            flock(fd, LOCK_UN)
+            close(fd)
+        }
+        guard flock(fd, LOCK_EX) == 0 else {
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "获取 .config.lock 失败", output: nil)
+        }
+
+        let cfgURL = paths.rootURL.appendingPathComponent("bridge_config.json")
+        var obj = readJSONObject(url: cfgURL, maxBytes: 65_536) ?? [
+            "schemaVersion": 2,
+            "global_mode": "hybrid",
+        ]
+
+        if let p = maxParallelTasks {
+            obj["max_parallel_tasks"] = max(1, min(8, p))
+        }
+        if let probe = inProgressCardProbeSeconds {
+            obj["in_progress_card_probe_seconds"] = (max(0.0, min(300.0, probe)) * 10.0).rounded() / 10.0
+        }
+        if let poll = pollIntervalSeconds {
+            obj["poll_interval_seconds"] = (max(0.5, min(30.0, poll)) * 10.0).rounded() / 10.0
+        }
+
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else {
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "序列化配置失败", output: nil)
+        }
+
+        let tmpName = ".bridge_config.\(UUID().uuidString.prefix(8)).tmp"
+        let tmpPath = paths.rootURL.appendingPathComponent(tmpName).path
+        let tfd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard tfd >= 0 else {
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "创建临时配置文件失败", output: nil)
+        }
+        let written = data.withUnsafeBytes { rawBuf -> Int in
+            guard let ptr = rawBuf.baseAddress else { return -1 }
+            return write(tfd, ptr, data.count)
+        }
+        let syncOk = fsync(tfd) == 0
+        close(tfd)
+        guard written == data.count, syncOk else {
+            unlink(tmpPath)
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "写入临时配置文件失败", output: nil)
+        }
+        guard rename(tmpPath, cfgURL.path) == 0 else {
+            unlink(tmpPath)
+            return BridgeActionResult(ok: false, action: "updateConfig", message: "原子替换 bridge_config.json 失败", output: nil)
+        }
+
+        return BridgeActionResult(
+            ok: true,
+            action: "updateConfig",
+            message: "已保存 Bridge 配置（Daemon 下个扫描周期自动热加载）",
+            output: nil
+        )
+    }
+
+    // MARK: - Throughput & Diagnostic Log Telemetry
+
+    private func computeThroughput(
+        dispatches: [String: [String: Any]],
+        tasks: [String: [String: Any]],
+        now: Date
+    ) -> BridgeThroughputSummary {
+        var out = BridgeThroughputSummary()
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        let weekStart = cal.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
+
+        let terminalSuccess: Set<String> = ["completed", "direct_t3"]
+        let terminalFail: Set<String> = ["failed", "timed_out", "unknown_timeout"]
+
+        var completedDurations: [Int] = []
+        var queueWaits: [Int] = []
+        var timedEstTokens: Int64 = 0
+        var timedDurationSec: Double = 0
+
+        for (tid, dObj) in dispatches {
+            let status = (dObj["status"] as? String) ?? "unknown"
+            let createdDate = (dObj["createdAt"] as? String).flatMap { Self.parseISO($0) }
+            let dispatchedDate = (dObj["dispatchedAt"] as? String).flatMap { Self.parseISO($0) }
+            let completedDate = (dObj["completedAt"] as? String).flatMap { Self.parseISO($0) }
+            let updatedDate = (dObj["updatedAt"] as? String).flatMap { Self.parseISO($0) }
+            let refDate = completedDate ?? updatedDate ?? createdDate
+
+            out.totalTasks += 1
+            let isSuccess = terminalSuccess.contains(status)
+            let isFail = terminalFail.contains(status)
+            if isSuccess { out.totalCompleted += 1 }
+
+            let isToday = refDate.map { $0 >= todayStart } ?? false
+            let is7d = refDate.map { $0 >= weekStart } ?? false
+
+            if isToday {
+                out.todayTasks += 1
+                if isSuccess { out.todayCompleted += 1 }
+                if isFail { out.todayFailed += 1 }
+            }
+            if is7d {
+                out.tasks7d += 1
+                if isSuccess { out.completed7d += 1 }
+            }
+
+            if let c = createdDate, let d = dispatchedDate {
+                let waitSec = max(0, Int(d.timeIntervalSince(c)))
+                if waitSec <= 86_400 {
+                    queueWaits.append(waitSec)
+                }
+            }
+
+            let tObj = tasks[tid]
+            let receipt = tObj?["receipt"] as? [String: Any]
+            let msgBytes = Int64((tObj?["messageBytes"] as? NSNumber)?.intValue ?? (receipt?["messageBytes"] as? NSNumber)?.intValue ?? 0)
+            let payloadRel = (tObj?["payloadRelPath"] as? String) ?? (receipt?["payloadRelPath"] as? String)
+            let estTok = estimateOutputTokens(taskId: tid, payloadRelPath: payloadRel, fallbackBytes: msgBytes)
+
+            if msgBytes > 0 {
+                out.totalReplyBytes += msgBytes
+                if isToday { out.todayReplyBytes += msgBytes }
+            }
+            if estTok > 0 {
+                out.estOutputTokensTotal += estTok
+                if isToday { out.estOutputTokensToday += estTok }
+            }
+
+            if isSuccess, let start = dispatchedDate ?? createdDate, let end = completedDate ?? updatedDate {
+                let dur = max(1, Int(end.timeIntervalSince(start)))
+                if dur <= 14_400 {
+                    completedDurations.append(dur)
+                    if estTok > 0 {
+                        timedEstTokens += estTok
+                        timedDurationSec += Double(dur)
+                    }
+                }
+            }
+        }
+
+        let todayTerminal = out.todayCompleted + out.todayFailed
+        if todayTerminal > 0 {
+            out.todaySuccessRatePct = ((Double(out.todayCompleted) / Double(todayTerminal)) * 1000.0).rounded() / 10.0
+        }
+        if !completedDurations.isEmpty {
+            completedDurations.sort()
+            let sum = completedDurations.reduce(0, +)
+            out.avgDurationSec = sum / completedDurations.count
+            let p95Idx = min(completedDurations.count - 1, Int((Double(completedDurations.count - 1) * 0.95).rounded()))
+            out.p95DurationSec = completedDurations[p95Idx]
+        }
+        if !queueWaits.isEmpty {
+            out.avgQueueWaitSec = queueWaits.reduce(0, +) / queueWaits.count
+        }
+        if timedDurationSec > 0 && timedEstTokens > 0 {
+            out.avgEstOutputTokPerSec = ((Double(timedEstTokens) / timedDurationSec) * 10.0).rounded() / 10.0
+        }
+        return out
+    }
+
+    private func estimateOutputTokens(taskId: String, payloadRelPath: String?, fallbackBytes: Int64) -> Int64 {
+        lock.lock()
+        if let cached = cachedPayloadEstTokens[taskId] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let url: URL = {
+            if let rel = payloadRelPath, !rel.isEmpty {
+                return paths.rootURL.appendingPathComponent(rel)
+            }
+            return paths.rootURL.appendingPathComponent("sent/payloads/\(taskId).json")
+        }()
+
+        if let obj = readJSONObject(url: url, maxBytes: 1_048_576),
+           let msg = obj["message"] as? String, !msg.isEmpty {
+            let est = Self.estimateTextTokens(msg)
+            lock.lock()
+            cachedPayloadEstTokens[taskId] = est
+            lock.unlock()
+            return est
+        }
+        return fallbackBytes > 0 ? max(1, fallbackBytes / 3) : 0
+    }
+
+    /// Mixed CJK / ASCII heuristic token estimator (approx. ~1.5 CJK chars/tok, ~4 ASCII chars/tok).
+    public static func estimateTextTokens(_ text: String) -> Int64 {
+        guard !text.isEmpty else { return 0 }
+        var cjkCount: Double = 0
+        var otherCount: Double = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0x3000...0x303F).contains(v) || (0xFF00...0xFFEF).contains(v) {
+                cjkCount += 1.0
+            } else {
+                otherCount += 1.0
+            }
+        }
+        return max(1, Int64((cjkCount * 0.67 + otherCount * 0.25).rounded()))
+    }
+
+    private func readDiagnosticTelemetry() -> BridgeDiagnosticTelemetry {
+        guard let dir = paths.geminiDiagnosticLogsDir else { return BridgeDiagnosticTelemetry() }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return BridgeDiagnosticTelemetry()
+        }
+
+        let diagFiles = files
+            .filter { $0.lastPathComponent.hasPrefix("diagnostic") && $0.pathExtension == "log" }
+            .compactMap { url -> (url: URL, mtime: TimeInterval, size: UInt64)? in
+                let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                let mt = rv?.contentModificationDate?.timeIntervalSince1970 ?? 0
+                let sz = UInt64(rv?.fileSize ?? 0)
+                return (url, mt, sz)
+            }
+            .sorted { $0.mtime > $1.mtime }
+
+        guard let latest = diagFiles.first else {
+            return BridgeDiagnosticTelemetry()
+        }
+
+        let sig = "\(latest.url.lastPathComponent):\(latest.size):\(Int(latest.mtime))"
+        lock.lock()
+        if sig == cachedDiagSignature {
+            let res = cachedDiagTelemetry
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+
+        let parsed = Self.parseDiagnosticLog(url: latest.url, maxBytes: 4_194_304)
+        lock.lock()
+        cachedDiagSignature = sig
+        cachedDiagTelemetry = parsed
+        lock.unlock()
+        return parsed
+    }
+
+    public static func parseDiagnosticLog(url: URL, maxBytes: Int = 4_194_304) -> BridgeDiagnosticTelemetry {
+        var out = BridgeDiagnosticTelemetry()
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return out }
+        defer { try? fh.close() }
+        let fileSize = (try? fh.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return out }
+        let offset = fileSize > UInt64(maxBytes) ? fileSize - UInt64(maxBytes) : 0
+        try? fh.seek(toOffset: offset)
+        guard let data = try? fh.readToEnd(), let text = String(data: data, encoding: .utf8) else { return out }
+
+        out.logAvailable = true
+        out.latestLogFile = url.lastPathComponent
+
+        var toolCounts: [String: Int] = [:]
+        var streamDurations: [Double] = []
+        var streamFrames: [Int] = []
+        var firstPacketSecs: [Double] = []
+        var rpcLatencies: [Double] = []
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine)
+
+            // 1. Client tool calls: "Executing function call (1/1): view_file"
+            if line.contains("Executing function call "),
+               let colonRange = line.range(of: "): ") {
+                let tool = line[colonRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tool.isEmpty {
+                    toolCounts[tool, default: 0] += 1
+                    out.toolCallTotal += 1
+                }
+                continue
+            }
+
+            // 2. Stream completion: "[Stream] [154.046s] Loop exited normally after 406 responses"
+            if line.contains("Loop exited normally after ") && line.contains("[Stream] [") {
+                if let dur = extractBracketSeconds(line, marker: "[Stream] [") {
+                    streamDurations.append(dur)
+                    out.lastStreamSec = (dur * 10.0).rounded() / 10.0
+                }
+                if let afterRange = line.range(of: "Loop exited normally after ") {
+                    let tail = line[afterRange.upperBound...]
+                    let digits = tail.prefix { $0.isNumber }
+                    if let frames = Int(digits) {
+                        streamFrames.append(frames)
+                        out.lastStreamFrames = frames
+                    }
+                }
+                continue
+            }
+
+            // 3. First packet latency: "[Stream] [0.125s] RECV#1:"
+            if line.contains("] RECV#1:") && line.contains("[Stream] [") {
+                if let sec = extractBracketSeconds(line, marker: "[Stream] ["), sec >= 0 && sec < 120 {
+                    firstPacketSecs.append(sec)
+                }
+                continue
+            }
+
+            // 4. Final stream raw payload size: "isMessageTreeCompleted=true [raw=141644B]"
+            if line.contains("isMessageTreeCompleted=true [raw=") {
+                if let r = line.range(of: "[raw=") {
+                    let tail = line[r.upperBound...]
+                    let digits = tail.prefix { $0.isNumber }
+                    if let b = Int(digits) {
+                        out.lastStreamRawBytes = b
+                    }
+                }
+                continue
+            }
+
+            // 5. Quota info: "Quota info updated, 0 modes over quota"
+            if let qRange = line.range(of: "Quota info updated, ") {
+                let tail = line[qRange.upperBound...]
+                let digits = tail.prefix { $0.isNumber }
+                if let n = Int(digits) {
+                    out.overQuotaModes = n
+                    out.lastQuotaCheckAt = formatLogPrefixTimestamp(line)
+                }
+                continue
+            }
+
+            // 6. Disabled modes: "0 modes disabled,"
+            if line.contains(" modes disabled") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                let digits = trimmed.prefix { $0.isNumber }
+                if let n = Int(digits) {
+                    out.disabledModes = n
+                }
+                continue
+            }
+
+            // 7. Smart model selection
+            if let sRange = line.range(of: "Smart model selection enabled: ") {
+                let v = line[sRange.upperBound...].trimmingCharacters(in: .whitespaces)
+                if v.hasPrefix("true") { out.smartModelSelection = true }
+                else if v.hasPrefix("false") { out.smartModelSelection = false }
+                continue
+            }
+
+            // 8. RPC latency: latencyMs=NoPII<String>(value: "174.35")
+            if let lRange = line.range(of: #"latencyMs=NoPII<String>(value: ""#) {
+                let tail = line[lRange.upperBound...]
+                if let endQ = tail.firstIndex(of: "\"") {
+                    if let ms = Double(tail[..<endQ]), ms >= 0 && ms < 60_000 {
+                        rpcLatencies.append(ms)
+                    }
+                }
+            }
+        }
+
+        out.topTools = toolCounts
+            .sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
+            .prefix(10)
+            .map { ToolCountItem(name: $0.key, count: $0.value) }
+
+        out.streamCount = streamDurations.count
+        if !streamDurations.isEmpty {
+            let avg = streamDurations.reduce(0, +) / Double(streamDurations.count)
+            out.avgStreamSec = (avg * 10.0).rounded() / 10.0
+            out.maxStreamSec = ((streamDurations.max() ?? 0) * 10.0).rounded() / 10.0
+        }
+        if !streamFrames.isEmpty {
+            out.avgStreamFrames = streamFrames.reduce(0, +) / streamFrames.count
+        }
+        if !firstPacketSecs.isEmpty {
+            let avgFp = firstPacketSecs.reduce(0, +) / Double(firstPacketSecs.count)
+            out.avgFirstPacketSec = (avgFp * 1000.0).rounded() / 1000.0
+        }
+        if !rpcLatencies.isEmpty {
+            let recent = rpcLatencies.suffix(100)
+            let avgRpc = recent.reduce(0, +) / Double(recent.count)
+            out.avgRpcLatencyMs = avgRpc.rounded()
+            out.rpcSampleCount = recent.count
+        }
+
+        return out
+    }
+
+    private static func extractBracketSeconds(_ line: String, marker: String) -> Double? {
+        guard let r = line.range(of: marker) else { return nil }
+        let tail = line[r.upperBound...]
+        guard let endS = tail.range(of: "s]") else { return nil }
+        return Double(tail[..<endS.lowerBound])
+    }
+
+    private static func formatLogPrefixTimestamp(_ line: String) -> String? {
+        // Prefix format: "20261221-145714.051" -> "2026-12-21 14:57:14"
+        guard line.count >= 15 else { return nil }
+        let chars = Array(line.prefix(15))
+        guard chars[8] == "-" else { return nil }
+        let y = String(chars[0..<4])
+        let mo = String(chars[4..<6])
+        let d = String(chars[6..<8])
+        let h = String(chars[9..<11])
+        let mi = String(chars[11..<13])
+        let s = String(chars[13..<15])
+        return "\(y)-\(mo)-\(d) \(h):\(mi):\(s)"
+    }
+
+    // MARK: - Private Readers
+
+    private func readDaemonHealth(now: Date) -> BridgeDaemonHealth? {
+        let url = paths.rootURL.appendingPathComponent(".daemon_health.json")
+        guard let obj = readJSONObject(url: url, maxBytes: 65_536) else { return nil }
+
+        let lastScanRaw = obj["lastScanAt"] as? String
+        let lastScanDate = lastScanRaw.flatMap { Self.parseISO($0) }
+        let ageSec = lastScanDate.map { max(0, Int(now.timeIntervalSince($0))) }
+
+        var busyUntilRaw: String? = nil
+        var busyReason: String? = nil
+        var isInsideBusy = false
+        if let busy = obj["busy"] as? [String: Any] {
+            busyUntilRaw = busy["until"] as? String
+            busyReason = (busy["op"] as? String) ?? (busy["reason"] as? String)
+            if let u = busyUntilRaw, let uDate = Self.parseISO(u), uDate > now {
+                isInsideBusy = true
+            }
+        }
+
+        let isStale: Bool
+        if let age = ageSec {
+            isStale = !isInsideBusy && age > 20
+        } else {
+            isStale = true
+        }
+
+        let localFmt = Self.makeLocalDateTimeFormatter()
+        let startedRaw = obj["startedAt"] as? String
+        return BridgeDaemonHealth(
+            bridgeVersion: (obj["bridgeVersion"] as? String) ?? "unknown",
+            pid: (obj["pid"] as? NSNumber)?.intValue,
+            startedAt: startedRaw.flatMap { r in Self.parseISO(r).map { localFmt.string(from: $0) } ?? r },
+            lastScanAt: lastScanDate.map { localFmt.string(from: $0) } ?? lastScanRaw,
+            heartbeatAgeSec: ageSec,
+            isStale: isStale,
+            axTrusted: (obj["axTrusted"] as? Bool) ?? false,
+            screenLocked: (obj["screenLocked"] as? Bool) ?? false,
+            geminiRunning: (obj["geminiRunning"] as? Bool) ?? false,
+            geminiResponsive: (obj["geminiResponsive"] as? Bool) ?? true,
+            geminiPid: (obj["geminiPid"] as? NSNumber)?.intValue,
+            globalMode: (obj["globalMode"] as? String) ?? "hybrid",
+            lastError: obj["lastError"] as? String,
+            busyUntil: busyUntilRaw,
+            busyReason: busyReason,
+            capabilities: (obj["capabilities"] as? [String]) ?? []
+        )
+    }
+
+    private func readConfig() -> BridgeConfigSnapshot {
+        let url = paths.rootURL.appendingPathComponent("bridge_config.json")
+        guard let obj = readJSONObject(url: url, maxBytes: 65_536) else {
+            return BridgeConfigSnapshot()
+        }
+        return BridgeConfigSnapshot(
+            globalMode: (obj["global_mode"] as? String) ?? "hybrid",
+            maxParallelTasks: max(1, (obj["max_parallel_tasks"] as? NSNumber)?.intValue ?? 1),
+            inProgressCardProbeSeconds: (obj["in_progress_card_probe_seconds"] as? NSNumber)?.doubleValue ?? 20.0,
+            pollIntervalSeconds: (obj["poll_interval_seconds"] as? NSNumber)?.doubleValue ?? 2.0,
+            maxTaskWaitSeconds: (obj["max_task_wait_seconds"] as? NSNumber)?.intValue ?? 1800,
+            notifications: (obj["notifications"] as? Bool) ?? true
+        )
+    }
+
+    private func readQueueCounts() -> BridgeQueueCounts {
+        func countFiles(_ rel: String) -> Int {
+            let dir = paths.rootURL.appendingPathComponent(rel)
+            guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return 0 }
+            return items.filter { !$0.hasPrefix(".") && !$0.hasPrefix("_") }.count
+        }
+        return BridgeQueueCounts(
+            inbox: countFiles("inbox"),
+            outbox: countFiles("outbox"),
+            sending: countFiles("sending"),
+            sent: countFiles("sent"),
+            failed: countFiles("failed"),
+            controlInbox: countFiles("control/inbox"),
+            controlInFlight: countFiles("control/in_flight"),
+            controlDone: countFiles("control/done")
+        )
+    }
+
+    private func readCachedPairs() -> [String: [String: Any]] {
+        let url = paths.rootURL.appendingPathComponent("pairs.json")
+        let mtime = Self.fileMtime(url)
+        lock.lock()
+        if mtime > 0 && mtime == cachedPairsMtime {
+            let res = (cachedPairsRaw["pairs"] as? [String: [String: Any]]) ?? [:]
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+
+        let raw = readJSONObject(url: url, maxBytes: 2_097_152) ?? [:]
+        lock.lock()
+        cachedPairsMtime = mtime
+        cachedPairsRaw = raw
+        lock.unlock()
+        return (raw["pairs"] as? [String: [String: Any]]) ?? [:]
+    }
+
+    private func readCachedLedger() -> [String: Any] {
+        let url = paths.rootURL.appendingPathComponent("ledger.json")
+        let mtime = Self.fileMtime(url)
+        lock.lock()
+        if mtime > 0 && mtime == cachedLedgerMtime {
+            let res = cachedLedgerRaw
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+
+        let raw = readJSONObject(url: url, maxBytes: 33_554_432) ?? [:]
+        lock.lock()
+        cachedLedgerMtime = mtime
+        cachedLedgerRaw = raw
+        lock.unlock()
+        return raw
+    }
+
+    private func readRecentControls(localFmt: DateFormatter) -> [BridgeControlItem] {
+        let fm = FileManager.default
+        var collected: [(mtime: TimeInterval, item: BridgeControlItem)] = []
+        let buckets: [(dir: String, fallbackStatus: String)] = [
+            ("control/in_flight", "in_flight"),
+            ("control/inbox", "queued"),
+            ("control/done", "done"),
+        ]
+
+        for (rel, fallbackStatus) in buckets {
+            let dirURL = paths.rootURL.appendingPathComponent(rel)
+            guard let files = try? fm.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            let sorted = files
+                .filter { $0.pathExtension == "json" }
+                .compactMap { url -> (URL, TimeInterval)? in
+                    let mt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+                    return (url, mt)
+                }
+                .sorted { $0.1 > $1.1 }
+                .prefix(20)
+
+            for (url, mt) in sorted {
+                guard let obj = readJSONObject(url: url, maxBytes: 262_144) else { continue }
+                let reqId = (obj["requestId"] as? String) ?? url.deletingPathExtension().lastPathComponent
+                let kind = (obj["kind"] as? String) ?? "unknown"
+                let status = (obj["status"] as? String) ?? fallbackStatus
+                let err = obj["error"] as? String
+                let summary = Self.summarizeControl(kind: kind, obj: obj)
+                let updatedStr = localFmt.string(from: Date(timeIntervalSince1970: mt))
+                collected.append((mt, BridgeControlItem(
+                    requestId: reqId,
+                    kind: kind,
+                    status: status,
+                    error: err,
+                    updatedAt: updatedStr,
+                    summary: summary
+                )))
+            }
+        }
+
+        return collected
+            .sorted { a, b in
+                let aActive = (a.item.status == "in_flight" || a.item.status == "queued") ? 0 : 1
+                let bActive = (b.item.status == "in_flight" || b.item.status == "queued") ? 0 : 1
+                if aActive != bActive { return aActive < bActive }
+                return a.mtime > b.mtime
+            }
+            .prefix(20)
+            .map { $0.item }
+    }
+
+    private static func summarizeControl(kind: String, obj: [String: Any]) -> String {
+        if let err = obj["error"] as? String, !err.isEmpty {
+            return err
+        }
+        if let res = obj["result"] as? [String: Any] {
+            if kind == "list_chats", let convs = res["conversations"] as? [[String: Any]] {
+                let cur = (res["currentTitle"] as? String).map { " · 当前: \($0)" } ?? ""
+                return "发现 \(convs.count) 个会话\(cur)"
+            }
+            if kind == "create_pair" {
+                let pid = (res["pairId"] as? String) ?? (obj["pairId"] as? String) ?? ""
+                let title = (res["geminiTitle"] as? String) ?? ""
+                return title.isEmpty ? pid : "\(pid) → \(title)"
+            }
+            if kind == "image_generate" || kind == "chat_image" {
+                let files = (res["files"] as? [String]) ?? []
+                return files.isEmpty ? "生图完成" : "生成 \(files.count) 张图片"
+            }
+        }
+        if let pid = obj["pairId"] as? String, !pid.isEmpty {
+            return pid
+        }
+        return kind
+    }
+
+    private func readJSONObject(url: URL, maxBytes: Int) -> [String: Any]? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.intValue,
+              size > 0, size <= maxBytes,
+              let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    private func readTailLines(url: URL, maxBytes: Int, maxLines: Int) -> [String] {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? fh.close() }
+        let fileSize = (try? fh.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return [] }
+        let offset = fileSize > UInt64(maxBytes) ? fileSize - UInt64(maxBytes) : 0
+        try? fh.seek(toOffset: offset)
+        guard let data = try? fh.readToEnd(), let text = String(data: data, encoding: .utf8) else { return [] }
+        var lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        if offset > 0 && lines.count > 1 {
+            lines.removeFirst() // Drop partial first line when seeking mid-file
+        }
+        if lines.count > maxLines {
+            lines = Array(lines.suffix(maxLines))
+        }
+        return lines
+    }
+
+    private static func resolveEffectiveRoute(globalMode: String, adapter: String, route: String, enabled: Bool) -> String {
+        if !enabled { return "disabled" }
+        switch globalMode {
+        case "t3-all":
+            return adapter == "t3" ? "t3" : "paused"
+        case "gemini-all":
+            return "gemini"
+        default:
+            return adapter == "local" ? "gemini" : route
+        }
+    }
+
+    private static func isSafeIdentifier(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 128 else { return false }
+        return !s.contains("/") && !s.contains("\\") && !s.contains("..")
+    }
+
+    private static func fileMtime(_ url: URL) -> TimeInterval {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+    }
+
+    private static func makeLocalDateTimeFormatter() -> DateFormatter {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        f.timeZone = .current
+        return f
+    }
+
+    private static func parseISO(_ raw: String) -> Date? {
+        guard !raw.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: raw) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: raw)
+    }
+
+    private static func formatDisplayTime(_ date: Date?, fallback: String, formatter: DateFormatter) -> String {
+        if let d = date { return formatter.string(from: d) }
+        return fallback
+    }
+}

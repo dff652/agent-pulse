@@ -523,6 +523,71 @@ tbody tr:hover { background: var(--surface-soft); }
   margin-top: 16px; font-size: 11.5px; color: var(--muted);
   display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
 }
+
+/* Gemini Bridge Tab */
+.tag-gemini-bridge { background: rgba(2, 132, 199, 0.14); color: #0284c7; }
+[data-theme="dark"] .tag-gemini-bridge { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+.bridge-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 11px 14px; border-radius: 12px; margin-bottom: 14px;
+  border: 1px solid rgba(217, 119, 6, 0.35); background: var(--amber-soft);
+}
+.bridge-banner.critical { border-color: rgba(225, 29, 72, 0.38); background: var(--rose-soft); }
+.bridge-ctrl-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.bridge-ctrl-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.bridge-knob {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted);
+}
+.bridge-knob input {
+  width: 60px; height: 27px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface-soft); color: var(--text); padding: 0 6px; font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bridge-status-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.bs-ok { background: var(--green-soft); color: var(--green); }
+.bs-run { background: var(--accent-soft); color: var(--accent); }
+.bs-warn { background: var(--amber-soft); color: var(--amber); }
+.bs-err { background: var(--rose-soft); color: var(--rose); }
+.bs-muted { background: var(--surface-soft); color: var(--muted); border: 1px solid var(--border); }
+.bridge-subtabs {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+.bridge-log-box {
+  background: #0d1322; color: #cbd5e1; border-radius: 10px; padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px; line-height: 1.55; max-height: 400px; overflow: auto;
+  white-space: pre-wrap; word-break: break-all; user-select: text;
+}
+.bridge-out-box {
+  margin-top: 10px; background: var(--surface-soft); border: 1px solid var(--border);
+  border-radius: 9px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; white-space: pre-wrap; max-height: 220px; overflow: auto; user-select: text;
+}
+.bridge-reply-pre {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; white-space: pre-wrap; word-break: break-word;
+  font-size: 13px; line-height: 1.6; max-height: 68vh; overflow: auto; user-select: text;
+}
+.bridge-tel-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;
+}
+@media (max-width: 960px) { .bridge-tel-grid { grid-template-columns: 1fr; } }
+.bridge-mini-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 10px;
+}
+.bridge-mini-box {
+  background: var(--surface-soft); border: 1px solid var(--border); border-radius: 9px;
+  padding: 9px 11px;
+}
+.bridge-mini-label { font-size: 11px; color: var(--muted); }
+.bridge-mini-val { font-size: 17px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.bridge-mini-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -533,7 +598,7 @@ tbody tr:hover { background: var(--surface-soft); }
       <div>
         <div style="display:flex;align-items:center;gap:8px">
           <div class="brand-title">AgentPulse · 全渠道 AI 吞吐监控台</div>
-          <span class="ver-pill" id="appVerPill">v0.5.0</span>
+          <span class="ver-pill" id="appVerPill">v0.6.0</span>
         </div>
         <div class="brand-sub">AGY · Claude Code · Codex · Pi · Gemini CLI · OpenCode · Cline（原生端 × Orca 实时只读监控）</div>
       </div>
@@ -555,9 +620,10 @@ tbody tr:hover { background: var(--surface-soft); }
       <button class="tab-btn" data-tab="projects">项目详情 <span class="badge" id="cntProjects">0</span></button>
       <button class="tab-btn" data-tab="models">模型详情 <span class="badge" id="cntModels">0</span></button>
       <button class="tab-btn" data-tab="sessions">会话流水 <span class="badge" id="cntSessions">0</span></button>
+      <button class="tab-btn hidden" id="tabBtnBridge" data-tab="bridge">Gemini Bridge <span class="badge" id="cntBridge">0/1</span></button>
       <button class="tab-btn" data-tab="settings">⚙ 设置</button>
     </div>
-    <div class="controls">
+    <div class="controls" id="tokenControls">
       <div class="seg" id="sourceSeg" title="按 Agent 引擎筛选">
         <button class="active" data-source="all">全部</button>
         <button data-source="agy">AGY</button>
@@ -608,7 +674,7 @@ tbody tr:hover { background: var(--surface-soft); }
   </div>
 
   <!-- Real-time Pulse Strip (Prominent true output tok/s + TTFT + small K/M TPM & RPM reference) -->
-  <div class="pulse-banner">
+  <div class="pulse-banner" id="pulseBanner">
     <div class="pulse-metrics">
       <div class="pm-item" title="基于真实请求起止耗时的模型输出生成速率（Σ output ÷ Σ 请求耗时），下方保留含缓存的总 TPM 与 RPM">
         <span class="pm-label">实时生成速率</span>
@@ -896,6 +962,217 @@ tbody tr:hover { background: var(--surface-soft); }
     </div>
   </section>
 
+  <!-- TAB 5.5: Gemini Bridge Monitor & Light Control -->
+  <section id="tab-bridge" class="hidden">
+    <div id="bridgeBanner" class="bridge-banner hidden">
+      <div>
+        <div style="font-weight:700;font-size:13.5px" id="bridgeBannerTitle">-</div>
+        <div class="muted" style="font-size:12px;margin-top:2px" id="bridgeBannerDesc">-</div>
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <button class="btn btn-sm btn-primary" id="btnBridgeBannerGemini">↗ 唤起 Gemini.app</button>
+        <button class="btn btn-sm" id="btnBridgeBannerRestart">↻ 重启服务</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid" style="margin-bottom:14px">
+      <div class="card">
+        <div class="kpi-head"><span>守护进程 (LaunchAgent)</span><span class="mono muted" id="brVer">-</span></div>
+        <div class="kpi-val"><span id="brDaemonStatus">-</span></div>
+        <div class="kpi-foot"><span id="brPid">PID -</span><span id="brHeartbeat">心跳 -</span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>并发执行槽位</span><span class="muted" id="brModeBadge">hybrid</span></div>
+        <div class="kpi-val"><span id="brSlots">0 / 1</span><span class="kpi-unit" id="brQueued">排队 0</span></div>
+        <div class="kpi-foot"><span id="brQueueFiles">inbox 0 · outbox 0</span><span id="brAttnStat">待确认 0</span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>Gemini.app & 权限</span><span class="muted" id="brLockStat">未锁屏</span></div>
+        <div class="kpi-val" style="font-size:18px"><span id="brGeminiStatus">-</span></div>
+        <div class="kpi-foot"><span id="brAxStatus">AX -</span><span id="brGeminiPid">Gemini PID -</span></div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>会话配对 (Pairs)</span><span class="muted">每 Scope 上限 10</span></div>
+        <div class="kpi-val"><span id="brPairCount">0</span><span class="kpi-unit" id="brPairEnabled">启用 0</span></div>
+        <div class="kpi-foot" id="brScopeQuotaFoot" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">-</div>
+      </div>
+      <div class="card">
+        <div class="kpi-head"><span>任务账本累计</span><span class="muted">Ledger</span></div>
+        <div class="kpi-val"><span id="brCompleted">0</span><span class="kpi-unit">已完成</span></div>
+        <div class="kpi-foot"><span id="brFailed">失败/超时 0</span><span id="brQuarantine">隔离 0</span></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="bridge-ctrl-bar">
+        <div class="bridge-ctrl-group">
+          <button class="btn btn-sm btn-primary" id="btnBrFocusGemini">↗ 唤起 Gemini.app</button>
+          <button class="btn btn-sm" id="btnBrRestart">↻ 重启服务</button>
+          <button class="btn btn-sm" id="btnBrDoctor">🩺 Doctor 体检</button>
+          <button class="btn btn-sm" id="btnBrOpenRoot">📂 数据目录</button>
+          <select class="form-select" id="brModeSelect" style="height:26px;font-size:12px" title="切换全局路由模式">
+            <option value="hybrid">模式: hybrid</option>
+            <option value="t3-all">模式: t3-all</option>
+            <option value="gemini-all">模式: gemini-all</option>
+          </select>
+        </div>
+        <div class="bridge-ctrl-group">
+          <label class="bridge-knob" title="同时执行的独立 pair 数（1-8，热加载）">并发 <input type="number" id="brCfgParallel" min="1" max="8" step="1" /></label>
+          <label class="bridge-knob" title="并行时后台 in_progress 窗口确认卡探测节流间隔（0-300s）">探测节流(s) <input type="number" id="brCfgProbe" min="0" max="300" step="5" /></label>
+          <label class="bridge-knob" title="Daemon 轮询间隔（0.5-30s）">轮询(s) <input type="number" id="brCfgPoll" min="0.5" max="30" step="0.5" /></label>
+          <button class="btn btn-sm btn-primary" id="btnBrSaveCfg">保存配置</button>
+        </div>
+      </div>
+      <div id="bridgeActionOut" class="bridge-out-box hidden"></div>
+    </div>
+
+    <div class="bridge-tel-grid">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <span class="panel-title">任务吞吐 & 表观输出</span>
+            <span class="panel-sub" style="margin-left:6px">Bridge Ledger 精确统计 + 回复文本估算</span>
+          </div>
+        </div>
+        <div class="bridge-mini-grid">
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">今日任务 / 成功率</div>
+            <div class="bridge-mini-val" id="brTpToday">-</div>
+            <div class="bridge-mini-sub" id="brTp7d">近 7 天 -</div>
+          </div>
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">平均 / P95 执行耗时</div>
+            <div class="bridge-mini-val" id="brTpDur">-</div>
+            <div class="bridge-mini-sub" id="brTpQueue">平均排队 -</div>
+          </div>
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">今日表观估算输出</div>
+            <div class="bridge-mini-val" id="brTpEstToday">-</div>
+            <div class="bridge-mini-sub" id="brTpBytesToday">回复体积 -</div>
+          </div>
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">累计表观估算输出</div>
+            <div class="bridge-mini-val" id="brTpEstTotal">-</div>
+            <div class="bridge-mini-sub" id="brTpEstSpeed">均速 -</div>
+          </div>
+        </div>
+        <div class="muted" style="font-size:11px;line-height:1.45">
+          注：Gemini.app 本地不暴露云端多轮上下文与思考 Token，此处 <code>≈ tok</code> 仅基于已归档最终回复按中英混合估算，不计入主大盘精确账单。
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <span class="panel-title">Gemini.app 客户端遥测</span>
+            <span class="panel-sub mono" id="brDiagLogName" style="margin-left:6px">diagnostic*.log 只读</span>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap" id="brDiagPills"></div>
+        </div>
+        <div class="bridge-mini-grid">
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">流式响应完成 / 均耗时</div>
+            <div class="bridge-mini-val" id="brDiagStream">-</div>
+            <div class="bridge-mini-sub" id="brDiagStreamSub">首包 - · 均帧数 -</div>
+          </div>
+          <div class="bridge-mini-box">
+            <div class="bridge-mini-label">本地工具调用 / RPC 延迟</div>
+            <div class="bridge-mini-val" id="brDiagTools">-</div>
+            <div class="bridge-mini-sub" id="brDiagRpc">云端 RPC -</div>
+          </div>
+        </div>
+        <div>
+          <div class="panel-head" style="margin-bottom:6px">
+            <span style="font-size:12px;font-weight:600">客户端自主工具调用 Top 6</span>
+            <span class="panel-sub" id="brDiagLastStream">-</span>
+          </div>
+          <div class="bar-list" id="brToolBars"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="panel-head">
+        <div>
+          <span class="panel-title">进行中 & 排队任务</span>
+          <span class="panel-sub" id="brActiveSub" style="margin-left:8px">实时同步（1–2s / FSEvents 触发）</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>状态</th><th>Task ID</th><th>Pair / Scope</th><th>Gemini 会话</th>
+              <th class="num">已耗时</th><th>更新时间</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="brActiveBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="bridge-subtabs">
+        <div class="seg" id="bridgeSubSeg">
+          <button class="active" data-bsub="tasks">任务流水</button>
+          <button data-bsub="pairs">会话配对 (Pairs)</button>
+          <button data-bsub="controls">控制面队列</button>
+          <button data-bsub="logs">实时日志</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select class="form-select" id="brTaskStatusFilter" style="height:28px;font-size:12px">
+            <option value="all">全部状态</option>
+            <option value="needs_attention">待确认</option>
+            <option value="in_flight">执行中</option>
+            <option value="queued">排队中</option>
+            <option value="completed">已完成</option>
+            <option value="failed">失败/超时</option>
+          </select>
+          <input class="search-box" id="brSearch" placeholder="按 Task / Pair / 会话 / 日志过滤…" style="height:28px;min-width:210px" />
+        </div>
+      </div>
+
+      <div id="bsub-tasks" class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>状态</th><th>Task ID</th><th>Pair / Scope</th><th>Gemini 会话</th>
+              <th>回传通道</th><th class="num">耗时</th><th class="num">字节</th><th>更新时间</th>
+            </tr>
+          </thead>
+          <tbody id="brTasksBody"></tbody>
+        </table>
+      </div>
+
+      <div id="bsub-pairs" class="table-wrap hidden">
+        <table>
+          <thead>
+            <tr>
+              <th>Pair ID</th><th>Scope</th><th>Gemini 会话标题</th><th>Adapter / Route</th>
+              <th>当前状态</th><th>工作区</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="brPairsBody"></tbody>
+        </table>
+      </div>
+
+      <div id="bsub-controls" class="table-wrap hidden">
+        <table>
+          <thead>
+            <tr>
+              <th>状态</th><th>类型</th><th>Request ID</th><th>摘要 / 错误</th><th>更新时间</th>
+            </tr>
+          </thead>
+          <tbody id="brControlsBody"></tbody>
+        </table>
+      </div>
+
+      <div id="bsub-logs" class="hidden">
+        <div class="bridge-log-box" id="brLogBox">暂无日志</div>
+      </div>
+    </div>
+  </section>
+
   <!-- TAB 6: Settings & Visual Pricing Editor -->
   <section id="tab-settings" class="hidden">
     <div class="settings-grid">
@@ -998,9 +1275,9 @@ tbody tr:hover { background: var(--surface-soft); }
   </section>
 
   <div class="footer-note">
-    <span>数据源：Antigravity / Orca · Claude Code · Codex · Pi · Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline</span>
+    <span>数据源：Antigravity / Orca · Claude Code · Codex · Pi · Gemini CLI（<code>~/.gemini/tmp</code>）· OpenCode（<code>opencode.db</code>）· Cline · Gemini Bridge</span>
     <span>
-      <b id="footerVer">AgentPulse v0.5.0</b> · MIT ·
+      <b id="footerVer">AgentPulse v0.6.0</b> · MIT ·
       <a class="link-inline" id="footerGitHub">github.com/dff652/agent-pulse</a>
     </span>
   </div>
@@ -1052,6 +1329,27 @@ tbody tr:hover { background: var(--surface-soft); }
   </div>
 </div>
 
+<!-- Bridge Task Reply Drawer -->
+<div class="drawer-mask hidden" id="bridgeDrawerMask">
+  <div class="drawer" style="width:min(760px, 92vw)">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="bdrStatus"></span>
+          <h3 id="bdrTitle" style="margin:0;font-size:16px">任务回复详情</h3>
+        </div>
+        <div class="muted mono" id="bdrSub" style="margin-top:4px">-</div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-sm" id="btnCopyBridgeReply">复制正文</button>
+        <button class="btn btn-sm" id="btnCloseBridgeDrawer">✕ 关闭</button>
+      </div>
+    </div>
+    <div id="bdrErrBox" class="bridge-banner critical hidden" style="margin-bottom:10px"></div>
+    <div class="bridge-reply-pre" id="bdrMessage">加载中…</div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1084,6 +1382,7 @@ const SOURCE_META = {
   "gemini-cli": { name: "Gemini CLI", color: "#0284c7" },
   "opencode": { name: "OpenCode", color: "#6366f1" },
   "cline": { name: "Cline", color: "#14b8a6" },
+  "gemini-bridge": { name: "Gemini Bridge", color: "#0284c7" },
 };
 
 const METRIC_META = {
@@ -1189,28 +1488,45 @@ function updateDateButtonLabel() {
 
 function openDrilldown(cid) {
   if (!cid) return;
+  if (cid.startsWith("bridge:")) {
+    switchTab("bridge");
+    const tid = cid.slice(7);
+    if (tid && tid !== "daemon") openBridgeTask(tid);
+    return;
+  }
   document.getElementById("drawerMask").classList.remove("hidden");
   document.getElementById("drTitle").textContent = "加载会话明细…";
   postNative({ action: "getDrilldown", conversationId: cid });
 }
 window.openDrilldown = openDrilldown;
 
-function muteAlert(ev, alertId) {
-  ev.stopPropagation();
-  postNative({ action: "muteAlert", alertId });
-  showToast("已忽略该预警");
+function openBridgeTask(taskId) {
+  if (!taskId) return;
+  document.getElementById("bridgeDrawerMask").classList.remove("hidden");
+  document.getElementById("bdrTitle").textContent = `任务 ${taskId}`;
+  document.getElementById("bdrSub").textContent = "正在读取回复负载…";
+  document.getElementById("bdrMessage").textContent = "加载中…";
+  document.getElementById("bdrErrBox").classList.add("hidden");
+  postNative({ action: "getBridgeTaskDetail", taskId });
 }
-window.muteAlert = muteAlert;
+window.openBridgeTask = openBridgeTask;
 
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll("#navTabs .tab-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
-  ["overview", "alerts", "projects", "models", "sessions", "settings"].forEach((t) => {
-    document.getElementById("tab-" + t).classList.toggle("hidden", t !== tab);
+  ["overview", "alerts", "projects", "models", "sessions", "bridge", "settings"].forEach((t) => {
+    const el = document.getElementById("tab-" + t);
+    if (el) el.classList.toggle("hidden", t !== tab);
   });
+  const isBridge = tab === "bridge";
+  const tc = document.getElementById("tokenControls");
+  const pb = document.getElementById("pulseBanner");
+  if (tc) tc.classList.toggle("hidden", isBridge);
+  if (pb) pb.classList.toggle("hidden", isBridge);
   if (tab === "overview" && state.data) renderChart();
+  if (tab === "bridge" && state.data) renderBridge(state.data.gemini_bridge, true);
   if (tab === "settings" && state.data) hydrateSettingsForm(state.data, true);
 }
 window.switchTab = switchTab;
@@ -1222,6 +1538,21 @@ window.__pulseReceiveStats = function (payload) {
 
 window.__pulseReceiveDrilldown = function (detail) {
   renderDrilldown(detail);
+};
+
+window.__pulseReceiveBridgeTaskDetail = function (detail) {
+  renderBridgeTaskDetail(detail);
+};
+
+window.__pulseReceiveBridgeAction = function (res) {
+  showToast(res.message || (res.ok ? "操作成功" : "操作失败"));
+  const out = document.getElementById("bridgeActionOut");
+  if (res.output && res.output.trim()) {
+    out.textContent = res.output;
+    out.classList.remove("hidden");
+  } else if (res.action !== "runDoctor") {
+    out.classList.add("hidden");
+  }
 };
 
 function renderBarList(elId, rows, defaultColor) {
@@ -1331,8 +1662,16 @@ function renderChart() {
   });
 }
 
+function muteAlert(ev, alertId) {
+  ev.stopPropagation();
+  postNative({ action: "muteAlert", alertId });
+  showToast("已忽略该预警");
+}
+window.muteAlert = muteAlert;
+
 function renderAlertCard(a, isHist) {
   const label = a.project && a.project !== "(无工作区)" ? `${a.project} · ${a.title}` : a.title;
+  const isBridge = a.source === "gemini-bridge";
   return `
     <div class="alert-card ${esc(a.severity)} ${isHist ? 'hist' : ''}" onclick="openDrilldown('${esc(a.conversation_id)}')">
       <div>
@@ -1348,7 +1687,7 @@ function renderAlertCard(a, isHist) {
         <div class="muted mono">${esc(a.timestamp.slice(5))}</div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-sm" onclick="muteAlert(event, '${esc(a.id)}')">忽略</button>
-          <span style="color:var(--accent);font-size:12px;align-self:center">曲线 ›</span>
+          <span style="color:var(--accent);font-size:12px;align-self:center">${isBridge ? 'Bridge ›' : '曲线 ›'}</span>
         </div>
       </div>
     </div>`;
@@ -1707,7 +2046,344 @@ function renderAll() {
   renderChart();
   renderHeatmap(d.heatmap);
   renderTables();
+  renderBridge(d.gemini_bridge, false);
   hydrateSettingsForm(d, false);
+}
+
+const BRIDGE_STATUS_META = {
+  needs_attention: { label: "⚠ 待确认", cls: "bs-warn" },
+  in_flight: { label: "执行中", cls: "bs-run" },
+  dispatching: { label: "派发中", cls: "bs-run" },
+  captured_to_outbox: { label: "回传中", cls: "bs-run" },
+  direct_t3_sending: { label: "直发中", cls: "bs-run" },
+  queued: { label: "排队中", cls: "bs-muted" },
+  completed: { label: "已完成", cls: "bs-ok" },
+  direct_t3: { label: "已直发", cls: "bs-ok" },
+  ok: { label: "成功", cls: "bs-ok" },
+  failed: { label: "失败", cls: "bs-err" },
+  timed_out: { label: "超时", cls: "bs-err" },
+  unknown_timeout: { label: "状态不明", cls: "bs-err" },
+  unconfirmed: { label: "待核对", cls: "bs-warn" },
+};
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return `${m}m ${String(rem).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+function bridgeStatusPill(st) {
+  const m = BRIDGE_STATUS_META[st] || { label: st || "-", cls: "bs-muted" };
+  return `<span class="bridge-status-pill ${m.cls}">${esc(m.label)}</span>`;
+}
+
+function renderBridge(b, forceConfig = false) {
+  const tabBtn = document.getElementById("tabBtnBridge");
+  const badge = document.getElementById("cntBridge");
+  if (!b || !b.installed) {
+    tabBtn.classList.toggle("hidden", state.tab !== "bridge");
+    return;
+  }
+  tabBtn.classList.remove("hidden");
+  badge.textContent = b.needs_attention_count > 0
+    ? `⚠ ${b.needs_attention_count}`
+    : `${b.active_slots}/${b.max_parallel_tasks}`;
+  badge.classList.toggle("badge-warn", b.needs_attention_count > 0 || b.status_summary === "offline" || b.status_summary === "degraded");
+
+  const h = b.health || null;
+  const cfg = b.config || {};
+  const counts = b.counts || {};
+  const sc = b.status_counts || {};
+
+  // Urgent banner
+  const banner = document.getElementById("bridgeBanner");
+  let bTitle = "";
+  let bDesc = "";
+  let bCrit = false;
+  if (b.needs_attention_count > 0) {
+    bTitle = `⚠ 有 ${b.needs_attention_count} 个 Gemini 任务正在等待人工确认卡片`;
+    bDesc = "请唤起 Gemini.app 点击批准或拒绝后切回后台，队列会自动继续等待回复（切勿重发任务）。";
+    bCrit = false;
+  } else if (!h || h.is_stale) {
+    bTitle = "Bridge 守护进程离线或心跳超时";
+    bDesc = h ? `上次扫描在 ${h.heartbeat_age_sec ?? "?"} 秒前（PID ${h.pid ?? "-"}），建议重启服务或运行 Doctor。` : "未检测到 .daemon_health.json，请检查 LaunchAgent 服务。";
+    bCrit = true;
+  } else if (!h.gemini_responsive) {
+    bTitle = "Gemini.app 窗口无响应，派发已暂停";
+    bDesc = "请强制退出并重新打开 Gemini.app（pkill -x Gemini && open -a Gemini），排队中的任务将自动恢复。";
+    bCrit = true;
+  } else if (!h.ax_trusted) {
+    bTitle = "守护进程缺少 macOS 辅助功能（Accessibility）权限";
+    bDesc = "请在系统设置 → 隐私与安全性 → 辅助功能 中重新勾选 Python.app 并点击「重启服务」。";
+    bCrit = true;
+  } else if (!h.gemini_running) {
+    bTitle = "Gemini.app 未运行";
+    bDesc = "点击右侧「唤起 Gemini.app」启动主窗口并保持在后台即可自动恢复派发。";
+    bCrit = false;
+  } else if (h.screen_locked) {
+    bTitle = "macOS 当前处于锁屏状态，队列派发已暂停";
+    bDesc = "解锁屏幕后自动恢复；建议在 Gemini.app → 设置 → 任务 中开启「让此 Mac 保持唤醒状态以运行任务」。";
+    bCrit = false;
+  }
+  banner.classList.toggle("hidden", !bTitle);
+  banner.classList.toggle("critical", bCrit);
+  if (bTitle) {
+    document.getElementById("bridgeBannerTitle").textContent = bTitle;
+    document.getElementById("bridgeBannerDesc").textContent = bDesc;
+  }
+
+  // KPI cards
+  document.getElementById("brVer").textContent = h ? `v${h.bridge_version}` : "-";
+  const dEl = document.getElementById("brDaemonStatus");
+  if (!h || h.is_stale) {
+    dEl.textContent = "离线 / 超时";
+    dEl.style.color = "var(--rose)";
+  } else if (b.needs_attention_count > 0) {
+    dEl.textContent = "等待确认";
+    dEl.style.color = "var(--amber)";
+  } else if (b.status_summary === "degraded") {
+    dEl.textContent = "运行受限";
+    dEl.style.color = "var(--amber)";
+  } else {
+    dEl.textContent = "健康运行";
+    dEl.style.color = "var(--green)";
+  }
+  document.getElementById("brPid").textContent = h && h.pid ? `PID ${h.pid}` : "PID -";
+  document.getElementById("brHeartbeat").textContent = h && h.heartbeat_age_sec != null ? `心跳 ${h.heartbeat_age_sec}s 前` : "无心跳";
+
+  document.getElementById("brModeBadge").textContent = cfg.global_mode || "hybrid";
+  document.getElementById("brSlots").textContent = `${b.active_slots} / ${b.max_parallel_tasks}`;
+  document.getElementById("brQueued").textContent = `排队 ${b.queued_count}`;
+  document.getElementById("brQueueFiles").textContent = `inbox ${counts.inbox || 0} · outbox ${counts.outbox || 0}`;
+  document.getElementById("brAttnStat").textContent = `待确认 ${b.needs_attention_count || 0}`;
+
+  const gEl = document.getElementById("brGeminiStatus");
+  if (!h) {
+    gEl.textContent = "未知";
+    gEl.style.color = "var(--muted)";
+  } else if (!h.gemini_running) {
+    gEl.textContent = "未运行";
+    gEl.style.color = "var(--amber)";
+  } else if (!h.gemini_responsive) {
+    gEl.textContent = "窗口卡死";
+    gEl.style.color = "var(--rose)";
+  } else {
+    gEl.textContent = "响应正常";
+    gEl.style.color = "var(--green)";
+  }
+  document.getElementById("brAxStatus").textContent = h ? (h.ax_trusted ? "AX 已授权 ✓" : "AX 缺权限 ✕") : "AX -";
+  document.getElementById("brGeminiPid").textContent = h && h.gemini_pid ? `Gemini PID ${h.gemini_pid}` : "Gemini -";
+  document.getElementById("brLockStat").textContent = h && h.screen_locked ? "🔒 已锁屏" : "未锁屏";
+
+  const pairs = b.pairs || [];
+  const enabledPairs = pairs.filter((p) => p.enabled).length;
+  document.getElementById("brPairCount").textContent = String(pairs.length);
+  document.getElementById("brPairEnabled").textContent = `启用 ${enabledPairs}`;
+  const quotas = (b.scope_quotas || []).map((q) => `${q.scope} ${q.enabled_count}/${q.limit}`).join(" · ");
+  document.getElementById("brScopeQuotaFoot").textContent = quotas || "暂无配对";
+  document.getElementById("brScopeQuotaFoot").title = quotas;
+
+  const doneCnt = (sc.completed || 0) + (sc.direct_t3 || 0);
+  const failCnt = (sc.failed || 0) + (sc.timed_out || 0) + (sc.unknown_timeout || 0);
+  document.getElementById("brCompleted").textContent = String(doneCnt);
+  document.getElementById("brFailed").textContent = `失败/超时 ${failCnt}`;
+  document.getElementById("brQuarantine").textContent = `隔离 ${counts.failed || 0}`;
+
+  // Throughput & Gemini.app Diagnostic Telemetry
+  const tp = b.throughput || {};
+  const todayFailPart = tp.today_failed > 0 ? ` · ${tp.today_failed} 失败` : "";
+  document.getElementById("brTpToday").textContent =
+    `${tp.today_completed || 0} 完成 / ${tp.today_tasks || 0} 任务`;
+  document.getElementById("brTp7d").textContent =
+    `成功率 ${(tp.today_success_rate_pct || 0).toFixed(0)}%${todayFailPart} · 近 7 天 ${tp.completed_7d || 0}/${tp.tasks_7d || 0}`;
+  document.getElementById("brTpDur").textContent =
+    tp.avg_duration_sec > 0 ? `${fmtDuration(tp.avg_duration_sec)} / P95 ${fmtDuration(tp.p95_duration_sec)}` : "-";
+  document.getElementById("brTpQueue").textContent =
+    `平均排队等待 ${fmtDuration(tp.avg_queue_wait_sec || 0)}`;
+  document.getElementById("brTpEstToday").textContent =
+    tp.est_output_tokens_today > 0 ? `≈ ${fmtNum(tp.est_output_tokens_today)} tok` : "0";
+  document.getElementById("brTpBytesToday").textContent =
+    `今日回复 ${fmtNum(tp.today_reply_bytes || 0)}B`;
+  document.getElementById("brTpEstTotal").textContent =
+    tp.est_output_tokens_total > 0 ? `≈ ${fmtNum(tp.est_output_tokens_total)} tok` : "0";
+  document.getElementById("brTpEstSpeed").textContent =
+    `累计 ${fmtNum(tp.total_reply_bytes || 0)}B${tp.avg_est_output_tok_per_sec > 0 ? ` · 表观 ≈ ${tp.avg_est_output_tok_per_sec.toFixed(1)} tok/s` : ""}`;
+
+  const diag = b.diagnostics || {};
+  document.getElementById("brDiagLogName").textContent = diag.latest_log_file || "未检测到 diagnostic*.log";
+  const pills = [];
+  if (diag.log_available) {
+    pills.push(diag.over_quota_modes > 0
+      ? `<span class="bridge-status-pill bs-warn">⚠ ${diag.over_quota_modes} 模式超额</span>`
+      : `<span class="bridge-status-pill bs-ok">配额正常</span>`);
+    if (diag.smart_model_selection != null) {
+      pills.push(`<span class="bridge-status-pill bs-muted">智能选模 ${diag.smart_model_selection ? "ON" : "OFF"}</span>`);
+    }
+  } else {
+    pills.push('<span class="bridge-status-pill bs-muted">无日志</span>');
+  }
+  document.getElementById("brDiagPills").innerHTML = pills.join("");
+  document.getElementById("brDiagStream").textContent =
+    diag.stream_count > 0 ? `${diag.stream_count} 轮 · 均 ${fmtDuration(diag.avg_stream_sec)}` : "-";
+  document.getElementById("brDiagStreamSub").textContent =
+    `首包 ${diag.avg_first_packet_sec != null ? Math.round(diag.avg_first_packet_sec * 1000) + "ms" : "-"} · 均 ${diag.avg_stream_frames || 0} 帧 · 最长 ${fmtDuration(diag.max_stream_sec || 0)}`;
+  document.getElementById("brDiagTools").textContent =
+    `${fmtExact(diag.tool_call_total || 0)} 次`;
+  document.getElementById("brDiagRpc").textContent =
+    diag.avg_rpc_latency_ms != null ? `云端 RPC 均 ${Math.round(diag.avg_rpc_latency_ms)}ms (${diag.rpc_sample_count} 次)` : "云端 RPC -";
+  document.getElementById("brDiagLastStream").textContent =
+    diag.last_stream_sec != null
+      ? `末轮 ${diag.last_stream_sec}s · ${diag.last_stream_frames || 0} 帧${diag.last_stream_raw_bytes ? " · " + fmtNum(diag.last_stream_raw_bytes) + "B" : ""}`
+      : "暂无流式记录";
+  renderBarList("brToolBars", (diag.top_tools || []).slice(0, 6).map((t) => ({
+    name: t.name, val: t.count, color: "#0284c7", label: `${fmtExact(t.count)} 次`,
+  })));
+
+  // Hydrate config controls without clobbering user editing
+  if (!state.bridgeCfgInitialized || forceConfig) {
+    state.bridgeCfgInitialized = true;
+    document.getElementById("brModeSelect").value = cfg.global_mode || "hybrid";
+    document.getElementById("brCfgParallel").value = cfg.max_parallel_tasks || 1;
+    document.getElementById("brCfgProbe").value = cfg.in_progress_card_probe_seconds ?? 20;
+    document.getElementById("brCfgPoll").value = cfg.poll_interval_seconds ?? 2;
+  }
+
+  // Active & Queued tasks table
+  const act = b.active_tasks || [];
+  document.getElementById("brActiveSub").textContent = act.length
+    ? `当前 ${act.length} 个活跃/排队任务 · 探测节流 ${cfg.in_progress_card_probe_seconds ?? 20}s`
+    : "当前空闲 · 有新任务提交时自动跳动";
+  document.getElementById("brActiveBody").innerHTML = !act.length
+    ? '<tr><td colspan="7" class="empty">当前没有正在运行或排队的 Bridge 任务</td></tr>'
+    : act.map((t) => `
+      <tr class="clickable" onclick="openBridgeTask('${esc(t.task_id)}')">
+        <td>${bridgeStatusPill(t.status)}</td>
+        <td class="mono">${esc(t.task_id)}</td>
+        <td><b>${esc(t.pair_id)}</b> <span class="tag" style="background:var(--surface-soft);color:var(--muted)">${esc(t.owner_scope)}</span></td>
+        <td>${esc(t.gemini_title)}</td>
+        <td class="num mono">${fmtDuration(t.elapsed_sec)}</td>
+        <td class="mono muted">${esc((t.updated_at || "").slice(5))}</td>
+        <td>
+          ${t.status === "needs_attention"
+            ? `<button class="btn btn-sm btn-primary" onclick="event.stopPropagation();postNative({action:'bridgeFocusGemini'})">去 Gemini 确认</button>`
+            : `<button class="btn btn-sm" onclick="event.stopPropagation();openBridgeTask('${esc(t.task_id)}')">详情</button>`}
+        </td>
+      </tr>`).join("");
+
+  renderBridgeSubView(b);
+}
+
+function renderBridgeSubView(b) {
+  if (!b) return;
+  const q = (document.getElementById("brSearch").value || "").trim().toLowerCase();
+  const stFilter = document.getElementById("brTaskStatusFilter").value || "all";
+
+  // 1. Tasks
+  const tasks = (b.recent_tasks || []).filter((t) => {
+    if (stFilter !== "all") {
+      if (stFilter === "failed") {
+        if (!["failed", "timed_out", "unknown_timeout"].includes(t.status)) return false;
+      } else if (t.status !== stFilter) {
+        return false;
+      }
+    }
+    if (!q) return true;
+    return (t.task_id || "").toLowerCase().includes(q)
+      || (t.pair_id || "").toLowerCase().includes(q)
+      || (t.gemini_title || "").toLowerCase().includes(q)
+      || (t.owner_scope || "").toLowerCase().includes(q);
+  });
+  document.getElementById("brTasksBody").innerHTML = !tasks.length
+    ? '<tr><td colspan="8" class="empty">无匹配任务记录</td></tr>'
+    : tasks.map((t) => `
+      <tr class="clickable" onclick="openBridgeTask('${esc(t.task_id)}')">
+        <td>${bridgeStatusPill(t.status)}</td>
+        <td class="mono">${esc(t.task_id)}</td>
+        <td><b>${esc(t.pair_id)}</b> <span class="muted" style="font-size:11px">(${esc(t.owner_scope)})</span></td>
+        <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(t.gemini_title)}">${esc(t.gemini_title)}</td>
+        <td class="mono muted">${esc(t.capture_channel || t.error_reason || "-")}</td>
+        <td class="num mono">${fmtDuration(t.elapsed_sec)}</td>
+        <td class="num mono muted">${t.message_bytes ? fmtNum(t.message_bytes) + "B" : "-"}</td>
+        <td class="mono muted">${esc((t.updated_at || "").slice(5))}</td>
+      </tr>`).join("");
+
+  // 2. Pairs
+  const pairs = (b.pairs || []).filter((p) => {
+    if (!q) return true;
+    return (p.pair_id || "").toLowerCase().includes(q)
+      || (p.gemini_title || "").toLowerCase().includes(q)
+      || (p.owner_scope || "").toLowerCase().includes(q)
+      || (p.workspace_path || "").toLowerCase().includes(q);
+  });
+  document.getElementById("brPairsBody").innerHTML = !pairs.length
+    ? '<tr><td colspan="7" class="empty">无匹配会话配对</td></tr>'
+    : pairs.map((p) => `
+      <tr>
+        <td class="mono"><b>${esc(p.pair_id)}</b></td>
+        <td><span class="tag" style="background:var(--surface-soft);color:var(--text)">${esc(p.owner_scope)}</span></td>
+        <td>${esc(p.gemini_title)}</td>
+        <td class="mono muted">${esc(p.adapter)} · ${esc(p.effective_route)}</td>
+        <td>${p.in_flight_task_id ? bridgeStatusPill(p.in_flight_status || "in_flight") : (p.enabled ? '<span class="bridge-status-pill bs-ok">空闲</span>' : '<span class="bridge-status-pill bs-muted">已停用</span>')}</td>
+        <td class="mono muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.workspace_path || '')}">
+          ${p.workspace_path ? `<a class="link-inline" onclick="postNative({action:'bridgeOpenFolder',path:'${esc(p.workspace_path).replace(/'/g, "\\'")}'})">${esc(p.workspace_path.split("/").slice(-2).join("/"))}</a>` : "-"}
+        </td>
+        <td>
+          <button class="btn btn-sm" onclick="confirmRemovePair('${esc(p.pair_id)}')" ${p.in_flight_task_id ? "disabled title='运行中不可解绑'" : ""}>解绑</button>
+        </td>
+      </tr>`).join("");
+
+  // 3. Controls
+  const ctrls = (b.recent_controls || []).filter((c) => {
+    if (!q) return true;
+    return (c.kind || "").toLowerCase().includes(q)
+      || (c.request_id || "").toLowerCase().includes(q)
+      || (c.summary || "").toLowerCase().includes(q);
+  });
+  document.getElementById("brControlsBody").innerHTML = !ctrls.length
+    ? '<tr><td colspan="5" class="empty">暂无控制面请求记录</td></tr>'
+    : ctrls.map((c) => `
+      <tr>
+        <td>${bridgeStatusPill(c.status)}</td>
+        <td class="mono"><b>${esc(c.kind)}</b></td>
+        <td class="mono muted">${esc(c.request_id.slice(0, 14))}…</td>
+        <td>${esc(c.summary || c.error || "-")}</td>
+        <td class="mono muted">${esc((c.updated_at || "").slice(5))}</td>
+      </tr>`).join("");
+
+  // 4. Logs
+  const logs = (b.recent_logs || []).filter((ln) => !q || ln.toLowerCase().includes(q));
+  const logBox = document.getElementById("brLogBox");
+  const atBottom = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 24;
+  logBox.textContent = logs.length ? logs.join("\n") : "无匹配日志记录";
+  if (atBottom) logBox.scrollTop = logBox.scrollHeight;
+}
+
+function confirmRemovePair(pairId) {
+  if (!confirm(`确定要解绑配对 "${pairId}" 吗？（不会删除 Gemini.app 内的历史聊天记录）`)) return;
+  postNative({ action: "bridgeRemovePair", pairId });
+}
+window.confirmRemovePair = confirmRemovePair;
+
+function renderBridgeTaskDetail(detail) {
+  window.__lastBridgeReplyText = detail.message || "";
+  document.getElementById("bdrStatus").innerHTML = bridgeStatusPill(detail.status);
+  document.getElementById("bdrTitle").textContent = detail.gemini_title || detail.task_id;
+  document.getElementById("bdrSub").textContent =
+    `${detail.task_id} · pair=${detail.pair_id} (${detail.owner_scope}) · 耗时 ${fmtDuration(detail.elapsed_sec)}${detail.capture_channel ? " · " + detail.capture_channel : ""}`;
+  const errBox = document.getElementById("bdrErrBox");
+  if (detail.error_reason) {
+    errBox.textContent = `错误/原因：${detail.error_reason}`;
+    errBox.classList.remove("hidden");
+  } else {
+    errBox.classList.add("hidden");
+  }
+  document.getElementById("bdrMessage").textContent = detail.message
+    ? detail.message
+    : "（该任务尚未产出归档回复正文，或正处于排队 / 运行状态）";
 }
 
 function renderHeatmap(hm) {
@@ -2019,6 +2695,61 @@ document.getElementById("btnCloseDrawer").addEventListener("click", () => {
 });
 document.getElementById("drawerMask").addEventListener("click", (ev) => {
   if (ev.target.id === "drawerMask") document.getElementById("drawerMask").classList.add("hidden");
+});
+
+// Gemini Bridge controls & sub-tabs
+document.getElementById("btnBrFocusGemini").addEventListener("click", () => postNative({ action: "bridgeFocusGemini" }));
+document.getElementById("btnBridgeBannerGemini").addEventListener("click", () => postNative({ action: "bridgeFocusGemini" }));
+document.getElementById("btnBrRestart").addEventListener("click", () => {
+  showToast("正在重启 Bridge LaunchAgent…");
+  postNative({ action: "bridgeRestartService" });
+});
+document.getElementById("btnBridgeBannerRestart").addEventListener("click", () => {
+  showToast("正在重启 Bridge LaunchAgent…");
+  postNative({ action: "bridgeRestartService" });
+});
+document.getElementById("btnBrDoctor").addEventListener("click", () => {
+  showToast("正在运行 gemini-task-bridge doctor…");
+  postNative({ action: "bridgeRunDoctor" });
+});
+document.getElementById("btnBrOpenRoot").addEventListener("click", () => postNative({ action: "bridgeOpenFolder" }));
+document.getElementById("brModeSelect").addEventListener("change", (ev) => {
+  postNative({ action: "bridgeSetMode", mode: ev.target.value });
+});
+document.getElementById("btnBrSaveCfg").addEventListener("click", () => {
+  postNative({
+    action: "bridgeSaveConfig",
+    maxParallelTasks: Number(document.getElementById("brCfgParallel").value || 1),
+    inProgressCardProbeSeconds: Number(document.getElementById("brCfgProbe").value || 20),
+    pollIntervalSeconds: Number(document.getElementById("brCfgPoll").value || 2),
+  });
+});
+document.querySelectorAll("#bridgeSubSeg button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const sub = btn.dataset.bsub;
+    document.querySelectorAll("#bridgeSubSeg button").forEach((x) => x.classList.toggle("active", x === btn));
+    ["tasks", "pairs", "controls", "logs"].forEach((k) => {
+      document.getElementById("bsub-" + k).classList.toggle("hidden", k !== sub);
+    });
+    document.getElementById("brTaskStatusFilter").classList.toggle("hidden", sub !== "tasks");
+  });
+});
+document.getElementById("brSearch").addEventListener("input", () => {
+  if (state.data && state.data.gemini_bridge) renderBridgeSubView(state.data.gemini_bridge);
+});
+document.getElementById("brTaskStatusFilter").addEventListener("change", () => {
+  if (state.data && state.data.gemini_bridge) renderBridgeSubView(state.data.gemini_bridge);
+});
+document.getElementById("btnCloseBridgeDrawer").addEventListener("click", () => {
+  document.getElementById("bridgeDrawerMask").classList.add("hidden");
+});
+document.getElementById("bridgeDrawerMask").addEventListener("click", (ev) => {
+  if (ev.target.id === "bridgeDrawerMask") document.getElementById("bridgeDrawerMask").classList.add("hidden");
+});
+document.getElementById("btnCopyBridgeReply").addEventListener("click", () => {
+  const txt = window.__lastBridgeReplyText || "";
+  if (!txt) { showToast("暂无可复制的正文"); return; }
+  navigator.clipboard.writeText(txt).then(() => showToast("已复制回复正文")).catch(() => showToast("复制失败"));
 });
 
 const savedTheme = localStorage.getItem("agent-pulse-theme") || localStorage.getItem("agy-stats-theme") || "light";

@@ -106,6 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self?.popover.performClose(nil)
             self?.showMainWindow(selectTab: "settings")
         }
+        popoverVC.onOpenBridge = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.showMainWindow(selectTab: "bridge")
+        }
+        popoverVC.onFocusGemini = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.focusGeminiApp()
+        }
         popoverVC.onOpenSession = { [weak self] cid in
             self?.popover.performClose(nil)
             self?.showMainWindow(selectTab: "sessions", drilldownCid: cid)
@@ -358,6 +366,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 btn.title = " \(formatCompact(snap.overall.total))"
             }
         }
+        if mode != "icon_only", let bridge = snap.geminiBridge, bridge.installed {
+            if bridge.needsAttentionCount > 0 {
+                btn.title += " ⚠\(bridge.needsAttentionCount)"
+            } else if bridge.health?.geminiResponsive == false {
+                btn.title += " ⚠"
+            }
+        }
     }
 
     // MARK: - WKScriptMessageHandler Bridge
@@ -528,8 +543,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 NSWorkspace.shared.open(url)
             }
 
+        case "getBridgeTaskDetail":
+            guard let tid = body["taskId"] as? String, !tid.isEmpty else { return }
+            bgQueue.async { [weak self] in
+                guard let self = self,
+                      let detail = self.store.bridgeStore.taskDetail(taskId: tid),
+                      let data = try? self.encoder.encode(detail),
+                      let jsStr = String(data: data, encoding: .utf8) else {
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveBridgeTaskDetail && window.__pulseReceiveBridgeTaskDetail(\(jsStr));")
+                }
+            }
+
+        case "bridgeRestartService":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.restartService()
+                self.pushBridgeActionResult(res)
+                self.pushLiveUpdate()
+            }
+
+        case "bridgeRunDoctor":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.runDoctor()
+                self.pushBridgeActionResult(res)
+                self.pushLiveUpdate()
+            }
+
+        case "bridgeSetMode":
+            if let mode = body["mode"] as? String, !mode.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.store.bridgeStore.setGlobalMode(mode)
+                    self.pushBridgeActionResult(res)
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "bridgeSaveConfig":
+            let maxPar = (body["maxParallelTasks"] as? NSNumber)?.intValue
+            let probeSec = (body["inProgressCardProbeSeconds"] as? NSNumber)?.doubleValue
+            let pollSec = (body["pollIntervalSeconds"] as? NSNumber)?.doubleValue
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.store.bridgeStore.updateConfig(
+                    maxParallelTasks: maxPar,
+                    inProgressCardProbeSeconds: probeSec,
+                    pollIntervalSeconds: pollSec
+                )
+                self.pushBridgeActionResult(res)
+                self.pushLiveUpdate()
+            }
+
+        case "bridgeRemovePair":
+            if let pid = body["pairId"] as? String, !pid.isEmpty {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.store.bridgeStore.removePair(pairId: pid)
+                    self.pushBridgeActionResult(res)
+                    self.pushLiveUpdate()
+                }
+            }
+
+        case "bridgeFocusGemini":
+            focusGeminiApp()
+
+        case "bridgeOpenFolder":
+            let targetPath = (body["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pathToReveal = (targetPath?.isEmpty == false) ? targetPath! : store.bridgeStore.paths.rootURL.path
+            if FileManager.default.fileExists(atPath: pathToReveal) {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: pathToReveal)
+            }
+
         default:
             break
+        }
+    }
+
+    private func pushBridgeActionResult(_ result: BridgeActionResult) {
+        guard let data = try? encoder.encode(result),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveBridgeAction && window.__pulseReceiveBridgeAction(\(jsStr));")
+        }
+    }
+
+    private func focusGeminiApp() {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.gemini")
+        if let app = running.first {
+            app.unhide()
+            app.activate(options: [.activateIgnoringOtherApps])
+            return
+        }
+        let appURL = URL(fileURLWithPath: "/Applications/Gemini.app")
+        if FileManager.default.fileExists(atPath: appURL.path) {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
         }
     }
 

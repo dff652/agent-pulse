@@ -10,6 +10,7 @@ func printUsage() {
       agent-pulse [options]                     Show throughput summary
       agent-pulse live [--source all]           Watch live TPM / out tok/s / RPM (2s refresh)
       agent-pulse drilldown <conversation_id>   Show per-turn context & cache curve for one session
+      agent-pulse bridge [--json]               Show Gemini Task Bridge daemon, slots, pairs & active tasks
       agent-pulse export-csv <path> [options]   Export session metrics to UTF-8 CSV
       agent-pulse open                          Launch AgentPulse.app desktop menu bar app
 
@@ -44,6 +45,47 @@ if args.first == "open" {
     try? p.run()
     p.waitUntilExit()
     exit(p.terminationStatus)
+}
+
+if args.first == "bridge" {
+    let wantJSON = args.contains("--json")
+    let bStore = BridgeStore()
+    let bSnap = bStore.snapshot()
+    if wantJSON {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let data = try? enc.encode(bSnap), let s = String(data: data, encoding: .utf8) {
+            print(s)
+        }
+        exit(bSnap.installed ? 0 : 2)
+    }
+    if !bSnap.installed {
+        print("Gemini Task Bridge: 未检测到安装目录 (\(bSnap.rootPath))")
+        exit(0)
+    }
+    let h = bSnap.health
+    let ver = h?.bridgeVersion ?? "-"
+    let ageStr = h?.heartbeatAgeSec.map { "\($0)s 前" } ?? "无心跳"
+    print("Gemini Task Bridge v\(ver)  [\(bSnap.statusSummary.uppercased())]  模式: \(bSnap.config.globalMode)")
+    print("  守护进程: PID \(h?.pid.map(String.init) ?? "-") · 心跳 \(ageStr) · AX \(h?.axTrusted == true ? "OK" : "MISSING") · Gemini \(h?.geminiRunning == true ? (h?.geminiResponsive == true ? "正常" : "卡死") : "未运行")")
+    print("  执行槽位: \(bSnap.activeSlots)/\(bSnap.maxParallelTasks) · 排队: \(bSnap.queuedCount) · 待确认: \(bSnap.needsAttentionCount) · 探测节流: \(Int(bSnap.config.inProgressCardProbeSeconds))s")
+    print("  会话配对: \(bSnap.pairs.count) 个 (\(bSnap.scopeQuotas.map { "\($0.scope) \($0.enabledCount)/\($0.limit)" }.joined(separator: ", ")))")
+    let tp = bSnap.throughput
+    print("  任务吞吐: 今日 \(tp.todayCompleted)/\(tp.todayTasks) · 近7天 \(tp.completed7d)/\(tp.tasks7d) · 均耗时 \(tp.avgDurationSec)s (P95 \(tp.p95DurationSec)s) · 表观估算 ≈ \(formatCompact(tp.estOutputTokensToday)) tok (累计 ≈ \(formatCompact(tp.estOutputTokensTotal)))")
+    let dg = bSnap.diagnostics
+    if dg.logAvailable {
+        let topToolsStr = dg.topTools.prefix(4).map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
+        let rpcStr = dg.avgRpcLatencyMs.map { "\(Int($0))ms" } ?? "-"
+        let fpStr = dg.avgFirstPacketSec.map { "\(Int(($0 * 1000).rounded()))ms" } ?? "-"
+        print("  Gemini遥测: 流式 \(dg.streamCount) 轮 (均 \(dg.avgStreamSec)s · 首包 \(fpStr)) · RPC \(rpcStr) · 超额模式 \(dg.overQuotaModes) · 工具 \(dg.toolCallTotal) 次 [\(topToolsStr)]")
+    }
+    if !bSnap.activeTasks.isEmpty {
+        print("\n进行中 / 排队任务:")
+        for t in bSnap.activeTasks {
+            print("  [\(t.status)] \(t.taskId)  pair=\(t.pairId)  (\(t.elapsedSec)s)  \(t.geminiTitle)")
+        }
+    }
+    exit(0)
 }
 
 var range: TimeRange = .today

@@ -14,6 +14,8 @@ final class PopoverViewController: NSViewController {
     var onOpenDashboard: (() -> Void)?
     var onOpenAlerts: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onOpenBridge: (() -> Void)?
+    var onFocusGemini: (() -> Void)?
     var onOpenSession: ((String) -> Void)?
     var onSelectSource: ((String) -> Void)?
     var onSelectHost: ((String) -> Void)?
@@ -44,6 +46,8 @@ final class PopoverViewController: NSViewController {
             onOpenDashboard: { [weak self] in self?.onOpenDashboard?() },
             onOpenAlerts: { [weak self] in self?.onOpenAlerts?() },
             onOpenSettings: { [weak self] in self?.onOpenSettings?() },
+            onOpenBridge: { [weak self] in self?.onOpenBridge?() },
+            onFocusGemini: { [weak self] in self?.onFocusGemini?() },
             onOpenSession: { [weak self] cid in self?.onOpenSession?(cid) },
             onOpenGitHub: { [weak self] in self?.onOpenGitHub?() },
             onRefresh: { [weak self] in self?.onRefresh?() },
@@ -110,6 +114,8 @@ struct PopoverContentView: View {
     let onOpenDashboard: () -> Void
     let onOpenAlerts: () -> Void
     let onOpenSettings: () -> Void
+    let onOpenBridge: () -> Void
+    let onFocusGemini: () -> Void
     let onOpenSession: (String) -> Void
     let onOpenGitHub: () -> Void
     let onRefresh: () -> Void
@@ -127,6 +133,9 @@ struct PopoverContentView: View {
                 billingWindowsStrip(snap)
                 if snap.bySource.count > 1 {
                     channelShareStrip(items: snap.bySource, total: snap.overall.total)
+                }
+                if let bridge = snap.geminiBridge, bridge.installed {
+                    bridgeStatusStrip(bridge)
                 }
                 sessionsSection(snap)
             } else {
@@ -636,6 +645,78 @@ struct PopoverContentView: View {
             .background(cardBackground)
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - Gemini Bridge Compact Strip
+
+    private func bridgeStatusStrip(_ bridge: BridgeSnapshot) -> some View {
+        let dotColor: Color
+        let statusLabel: String
+        switch bridge.statusSummary {
+        case "attention":
+            dotColor = .orange
+            statusLabel = "\(bridge.needsAttentionCount) 待确认"
+        case "offline":
+            dotColor = .red
+            statusLabel = "守护离线"
+        case "degraded":
+            dotColor = .orange
+            statusLabel = (bridge.health?.geminiResponsive == false) ? "Gemini 卡死" : "运行受限"
+        default:
+            dotColor = .green
+            statusLabel = bridge.activeSlots > 0 ? "运行中" : "就绪"
+        }
+
+        return HStack(spacing: 6) {
+            Button(action: onOpenBridge) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                    Text("Gemini Bridge")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Text("槽位 \(bridge.activeSlots)/\(bridge.maxParallelTasks)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.accentColor.opacity(0.12))
+                        .cornerRadius(4)
+                    if bridge.queuedCount > 0 {
+                        Text("排队 \(bridge.queuedCount)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Text(statusLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(dotColor)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if bridge.needsAttentionCount > 0 {
+                Button("去 Gemini", action: onFocusGemini)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(bridge.statusSummary == "attention" ? Color.orange.opacity(0.10) : Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(bridge.statusSummary == "attention" ? Color.orange.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1)
+                )
+        )
     }
 
     // MARK: - Footer
