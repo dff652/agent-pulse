@@ -15,12 +15,17 @@ public struct AppSettings: Codable, Equatable {
     public var notifyCooldownMinutes: Int
     public var excludeVerifyProbeSessions: Bool
     public var showVerifyTab: Bool
+    public var enableBridgeModule: Bool
     public var verifyDefaultSamples: Int
     public var verifyTimeoutSec: Int
     public var verifyDefaultTokenizer: Bool
     public var verifyDefaultImageMode: Bool
     /// "system" | "zh-Hans" | "en"
     public var language: String
+    /// "system" | "light" | "dark"
+    public var themeMode: String
+    /// "native" | "minimal"
+    public var uiStyle: String
     public var updateAutoCheck: Bool
     /// 1 | 6 | 24
     public var updateCheckIntervalHours: Int
@@ -31,6 +36,9 @@ public struct AppSettings: Codable, Equatable {
     /// "before" | "after" | "never"
     public var updateNotesTiming: String
     public var updateDownloadMirror: String
+    /// Optional offline budget caps (USD, 0 = disabled)
+    public var dailyBudgetUsd: Double
+    public var monthlyBudgetUsd: Double
 
     public static let `default` = AppSettings(
         menuBarMode: "throughput",
@@ -46,18 +54,23 @@ public struct AppSettings: Codable, Equatable {
         notifyCooldownMinutes: 15,
         excludeVerifyProbeSessions: true,
         showVerifyTab: true,
+        enableBridgeModule: true,
         verifyDefaultSamples: 3,
         verifyTimeoutSec: 120,
         verifyDefaultTokenizer: false,
         verifyDefaultImageMode: false,
         language: "system",
+        themeMode: "system",
+        uiStyle: "native",
         updateAutoCheck: true,
         updateCheckIntervalHours: 6,
         updateChannel: "stable",
         updateAutoDownload: false,
         updateShowButton: true,
         updateNotesTiming: "after",
-        updateDownloadMirror: ""
+        updateDownloadMirror: "",
+        dailyBudgetUsd: 0,
+        monthlyBudgetUsd: 0
     )
 
     public init(
@@ -74,18 +87,23 @@ public struct AppSettings: Codable, Equatable {
         notifyCooldownMinutes: Int = 15,
         excludeVerifyProbeSessions: Bool = true,
         showVerifyTab: Bool = true,
+        enableBridgeModule: Bool = true,
         verifyDefaultSamples: Int = 3,
         verifyTimeoutSec: Int = 120,
         verifyDefaultTokenizer: Bool = false,
         verifyDefaultImageMode: Bool = false,
         language: String = "system",
+        themeMode: String = "system",
+        uiStyle: String = "native",
         updateAutoCheck: Bool = true,
         updateCheckIntervalHours: Int = 6,
         updateChannel: String = "stable",
         updateAutoDownload: Bool = false,
         updateShowButton: Bool = true,
         updateNotesTiming: String = "after",
-        updateDownloadMirror: String = ""
+        updateDownloadMirror: String = "",
+        dailyBudgetUsd: Double = 0,
+        monthlyBudgetUsd: Double = 0
     ) {
         self.menuBarMode = menuBarMode
         self.contextWarnThreshold = contextWarnThreshold
@@ -100,11 +118,14 @@ public struct AppSettings: Codable, Equatable {
         self.notifyCooldownMinutes = notifyCooldownMinutes
         self.excludeVerifyProbeSessions = excludeVerifyProbeSessions
         self.showVerifyTab = showVerifyTab
+        self.enableBridgeModule = enableBridgeModule
         self.verifyDefaultSamples = verifyDefaultSamples
         self.verifyTimeoutSec = verifyTimeoutSec
         self.verifyDefaultTokenizer = verifyDefaultTokenizer
         self.verifyDefaultImageMode = verifyDefaultImageMode
         self.language = language
+        self.themeMode = themeMode
+        self.uiStyle = uiStyle
         self.updateAutoCheck = updateAutoCheck
         self.updateCheckIntervalHours = updateCheckIntervalHours
         self.updateChannel = updateChannel
@@ -112,6 +133,8 @@ public struct AppSettings: Codable, Equatable {
         self.updateShowButton = updateShowButton
         self.updateNotesTiming = updateNotesTiming
         self.updateDownloadMirror = updateDownloadMirror
+        self.dailyBudgetUsd = dailyBudgetUsd
+        self.monthlyBudgetUsd = monthlyBudgetUsd
     }
 
     enum CodingKeys: String, CodingKey {
@@ -128,11 +151,14 @@ public struct AppSettings: Codable, Equatable {
         case notifyCooldownMinutes = "notify_cooldown_minutes"
         case excludeVerifyProbeSessions = "exclude_verify_probe_sessions"
         case showVerifyTab = "show_verify_tab"
+        case enableBridgeModule = "enable_bridge_module"
         case verifyDefaultSamples = "verify_default_samples"
         case verifyTimeoutSec = "verify_timeout_sec"
         case verifyDefaultTokenizer = "verify_default_tokenizer"
         case verifyDefaultImageMode = "verify_default_image_mode"
         case language = "language"
+        case themeMode = "theme_mode"
+        case uiStyle = "ui_style"
         case updateAutoCheck = "update_auto_check"
         case updateCheckIntervalHours = "update_check_interval_hours"
         case updateChannel = "update_channel"
@@ -140,6 +166,8 @@ public struct AppSettings: Codable, Equatable {
         case updateShowButton = "update_show_button"
         case updateNotesTiming = "update_notes_timing"
         case updateDownloadMirror = "update_download_mirror"
+        case dailyBudgetUsd = "daily_budget_usd"
+        case monthlyBudgetUsd = "monthly_budget_usd"
     }
 
     public init(from decoder: Decoder) throws {
@@ -158,11 +186,14 @@ public struct AppSettings: Codable, Equatable {
         self.notifyCooldownMinutes = (try? c.decodeIfPresent(Int.self, forKey: .notifyCooldownMinutes)) ?? def.notifyCooldownMinutes
         self.excludeVerifyProbeSessions = (try? c.decodeIfPresent(Bool.self, forKey: .excludeVerifyProbeSessions)) ?? def.excludeVerifyProbeSessions
         self.showVerifyTab = (try? c.decodeIfPresent(Bool.self, forKey: .showVerifyTab)) ?? def.showVerifyTab
+        self.enableBridgeModule = (try? c.decodeIfPresent(Bool.self, forKey: .enableBridgeModule)) ?? def.enableBridgeModule
         self.verifyDefaultSamples = (try? c.decodeIfPresent(Int.self, forKey: .verifyDefaultSamples)) ?? def.verifyDefaultSamples
         self.verifyTimeoutSec = (try? c.decodeIfPresent(Int.self, forKey: .verifyTimeoutSec)) ?? def.verifyTimeoutSec
         self.verifyDefaultTokenizer = (try? c.decodeIfPresent(Bool.self, forKey: .verifyDefaultTokenizer)) ?? def.verifyDefaultTokenizer
         self.verifyDefaultImageMode = (try? c.decodeIfPresent(Bool.self, forKey: .verifyDefaultImageMode)) ?? def.verifyDefaultImageMode
         self.language = (try? c.decodeIfPresent(String.self, forKey: .language)) ?? def.language
+        self.themeMode = (try? c.decodeIfPresent(String.self, forKey: .themeMode)) ?? def.themeMode
+        self.uiStyle = (try? c.decodeIfPresent(String.self, forKey: .uiStyle)) ?? def.uiStyle
         self.updateAutoCheck = (try? c.decodeIfPresent(Bool.self, forKey: .updateAutoCheck)) ?? def.updateAutoCheck
         self.updateCheckIntervalHours = (try? c.decodeIfPresent(Int.self, forKey: .updateCheckIntervalHours)) ?? def.updateCheckIntervalHours
         self.updateChannel = (try? c.decodeIfPresent(String.self, forKey: .updateChannel)) ?? def.updateChannel
@@ -170,6 +201,8 @@ public struct AppSettings: Codable, Equatable {
         self.updateShowButton = (try? c.decodeIfPresent(Bool.self, forKey: .updateShowButton)) ?? def.updateShowButton
         self.updateNotesTiming = (try? c.decodeIfPresent(String.self, forKey: .updateNotesTiming)) ?? def.updateNotesTiming
         self.updateDownloadMirror = (try? c.decodeIfPresent(String.self, forKey: .updateDownloadMirror)) ?? def.updateDownloadMirror
+        self.dailyBudgetUsd = (try? c.decodeIfPresent(Double.self, forKey: .dailyBudgetUsd)) ?? def.dailyBudgetUsd
+        self.monthlyBudgetUsd = (try? c.decodeIfPresent(Double.self, forKey: .monthlyBudgetUsd)) ?? def.monthlyBudgetUsd
     }
 
     public mutating func sanitize() {
@@ -187,6 +220,10 @@ public struct AppSettings: Codable, Equatable {
         }
         let validLangs: Set<String> = ["system", "zh-Hans", "en"]
         if !validLangs.contains(language) { language = "system" }
+        let validThemes: Set<String> = ["system", "light", "dark"]
+        if !validThemes.contains(themeMode) { themeMode = "system" }
+        let validStyles: Set<String> = ["native", "minimal"]
+        if !validStyles.contains(uiStyle) { uiStyle = "native" }
         let validIntervals: Set<Int> = [1, 6, 24]
         if !validIntervals.contains(updateCheckIntervalHours) { updateCheckIntervalHours = 6 }
         let validChannels: Set<String> = ["stable", "prerelease"]
@@ -197,6 +234,40 @@ public struct AppSettings: Codable, Equatable {
         if !updateDownloadMirror.isEmpty && !updateDownloadMirror.hasPrefix("https://") {
             updateDownloadMirror = ""
         }
+        if !dailyBudgetUsd.isFinite || dailyBudgetUsd < 0 { dailyBudgetUsd = 0 }
+        dailyBudgetUsd = min(100_000, dailyBudgetUsd)
+        if !monthlyBudgetUsd.isFinite || monthlyBudgetUsd < 0 { monthlyBudgetUsd = 0 }
+        monthlyBudgetUsd = min(1_000_000, monthlyBudgetUsd)
+    }
+}
+
+public struct ConfigBackupPayload: Codable, Equatable {
+    public var schemaVersion: Int
+    public var appVersion: String
+    public var exportedAt: String
+    public var settings: AppSettings
+    public var pricingOverrides: [String: ModelPrice]
+
+    public init(
+        schemaVersion: Int = 1,
+        appVersion: String = AppInfo.version,
+        exportedAt: String = "",
+        settings: AppSettings,
+        pricingOverrides: [String: ModelPrice]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.appVersion = appVersion
+        self.exportedAt = exportedAt
+        self.settings = settings
+        self.pricingOverrides = pricingOverrides
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case settings
+        case schemaVersion = "schema_version"
+        case appVersion = "app_version"
+        case exportedAt = "exported_at"
+        case pricingOverrides = "pricing_overrides"
     }
 }
 

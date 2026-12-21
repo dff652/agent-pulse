@@ -1742,8 +1742,8 @@ do {
            "Pi hint reads settings.json defaultModel + models-store.json models")
     expect(hints["claude"]?.defaultModel == "google/models/gemini-4-helium[1m]" && hints["claude"]?.defaultEffort == "high" && (hints["claude"]?.models.contains("google/models/gemini-4-neon[1m]") ?? false),
            "Claude hint preserves custom modelPicker.options & effortLevel")
-    expect(hints["agy"]?.defaultModel == "gemini-4-neon-xhigh" && !(hints["agy"]?.models.contains("gpt-6.3-astra") ?? true),
-           "AGY hint prioritizes AGY telemetry history and excludes Codex models")
+    expect(hints["agy"]?.defaultModel == "gemini-4-neon" && hints["agy"]?.defaultEffort == "xhigh" && !(hints["agy"]?.models.contains("gpt-6.3-astra") ?? true),
+           "AGY hint prioritizes AGY telemetry history (base model + extracted effort) and excludes Codex models")
 
     // 9. VerifyStrategyConfig propagation in VerifyOverviewPayload
     let customStrategy = VerifyStrategyConfig(
@@ -1825,9 +1825,118 @@ do {
     s.updateChannel = "nightly"
     s.updateNotesTiming = "bogus"
     s.updateDownloadMirror = "http://bad.example"
+    s.themeMode = "neon"
+    s.uiStyle = "glossy"
     s.sanitize()
-    expect(s.language == "system" && s.updateCheckIntervalHours == 6 && s.updateChannel == "stable" && s.updateNotesTiming == "after" && s.updateDownloadMirror == "",
-           "AppSettings.sanitize enforces valid language & updater values")
+    expect(s.language == "system" && s.themeMode == "system" && s.uiStyle == "native" && s.updateCheckIntervalHours == 6 && s.updateChannel == "stable" && s.updateNotesTiming == "after" && s.updateDownloadMirror == "",
+           "AppSettings.sanitize enforces valid language, theme, uiStyle & updater values")
+
+    let agyArgs = ModelVerifyRunner.buildCLIProbeArgs(kind: .agy, model: "gemini-4-neon-xhigh", effort: "high", prompt: "Generate 10 numbers")
+    expect(agyArgs.contains("--output-format") && agyArgs.contains("json") && agyArgs.contains("-p=Generate 10 numbers") && !agyArgs.contains("--effort"),
+           "AGY CLI probe attaches prompt to -p= and omits conflicting --effort when model name encodes effort suffix")
+    if let pIdx = agyArgs.firstIndex(where: { $0.hasPrefix("-p") }) {
+        expect(agyArgs[pIdx] == "-p=Generate 10 numbers", "AGY CLI -p flag never takes --output-format as prompt")
+    }
+    let agyNoSuffix = ModelVerifyRunner.buildCLIProbeArgs(kind: .agy, model: "gemini-4-neon", effort: "high", prompt: "Test")
+    expect(agyNoSuffix.contains("--effort") && agyNoSuffix.contains("high"),
+           "AGY CLI probe includes --effort when model name has no encoded effort suffix")
+
+    let insuffMatch = VerifyVerdictEngine.evaluate(
+        claimedModel: "gemini-4-neon-high",
+        bankModels: [VerifyCandidate(model: "gemini-4-neon", displayName: "gemini-4-neon")],
+        topPrediction: "gemini-4-neon",
+        topPredictionName: "gemini-4-neon",
+        topProbability: 0.992,
+        usedOutputs: 3,
+        evidenceInsufficient: true,
+        errorMessage: nil
+    )
+    expect(insuffMatch.verdict == .uncertain && insuffMatch.reason.contains("边际区分度有限"),
+           "VerifyVerdictEngine clarifies Dubias marginal-evidence reason when 3/3 samples match at high probability")
+
+    // Codex native local rate_limits parsing + ap-probe fallback exclusion + budget settings
+    var codexCur = FileCursor(path: "/tmp/codex.jsonl", source: .codex, conversationId: "c1", project: "proj", title: "test")
+    let codexRlLine = #"{"timestamp":"2026-12-21T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20},"model_context_window":200000},"rate_limits":{"plan_type":"plus","primary":{"used_percent":7.0,"window_minutes":300,"resets_at":1797848394},"secondary":{"used_percent":18.0,"window_minutes":10080,"resets_at":1798322820},"credits":{"balance":"6126.20"}}}}"#.data(using: .utf8)!
+    let codexParsed = LogParsers.parseCodexLines([codexRlLine], cursor: &codexCur)
+    expect(codexParsed.count == 1 && codexCur.latestCodexRateLimit?.primaryUsedPct == 7.0 && codexCur.latestCodexRateLimit?.secondaryUsedPct == 18.0 && codexCur.latestCodexRateLimit?.planType == "plus",
+           "Codex parser extracts native local rate_limits without network or credentials")
+
+    let probeRec = TurnRecord(
+        dedupKey: "k-probe", conversationId: "untracked-cid", stepIndex: 1, timestamp: 100,
+        source: .agyCli, model: "gemini-4-neon", project: "ap-probe-1142A13C", title: "ap-probe-1142A13C",
+        inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5
+    )
+    let normalRec = TurnRecord(
+        dedupKey: "k-norm", conversationId: "norm-cid", stepIndex: 1, timestamp: 100,
+        source: .agyApp, model: "gemini-4-neon", project: "agent-pulse", title: "Feature",
+        inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5
+    )
+    expect(TelemetryStore.isVerifyProbeTurn(probeRec, excludedIds: []) && !TelemetryStore.isVerifyProbeTurn(normalRec, excludedIds: []),
+           "TelemetryStore excludes ap-probe-* fallback workspaces even when probe session ID was not recorded")
+
+    var budgetSettings = AppSettings(dailyBudgetUsd: -10, monthlyBudgetUsd: 500)
+    budgetSettings.sanitize()
+    expect(budgetSettings.dailyBudgetUsd == 0 && budgetSettings.monthlyBudgetUsd == 500,
+           "AppSettings sanitizes offline daily & monthly budget caps safely")
+
+    // AGY model catalog strips effort suffix to avoid duplicating Effort picker
+    let agyHints = VerifyModelCatalog.buildHints(
+        home: URL(fileURLWithPath: "/nonexistent"),
+        historyByAgent: ["agy": ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium"]]
+    )["agy"]
+    expect(agyHints?.defaultModel == "gemini-4-neon" && agyHints?.defaultEffort == "xhigh" && (agyHints?.models.filter { $0.contains("gemini-4-neon") }.count ?? 0) == 1,
+           "VerifyModelCatalog deduplicates AGY effort-suffixed models into base model + defaultEffort")
+
+    // Drift track does NOT flag weak-confidence recovery back to claimed model as drift
+    let tmpDirDrift = FileManager.default.temporaryDirectory.appendingPathComponent("ap-drift-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDirDrift, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDirDrift) }
+    let driftStore = VerifyStore(
+        historyURL: tmpDirDrift.appendingPathComponent("h.json"),
+        profilesURL: tmpDirDrift.appendingPathComponent("p.json"),
+        secretStore: InMemoryVerifySecretStore()
+    )
+    driftStore.appendRecord(VerifyRecord(
+        timestamp: 100, timestampText: "2026-12-21 17:55:00",
+        targetKind: .agy, targetId: "agy", targetLabel: "AGY CLI",
+        claimedModel: "gemini-4-neon-xhigh", normalizedClaimedModel: "gemini-4-neon",
+        verdict: .uncertain, verdictReason: "weak", topPrediction: "gemini-4-hydrogen", topProbability: nil
+    ))
+    driftStore.appendRecord(VerifyRecord(
+        timestamp: 200, timestampText: "2026-12-21 17:57:00",
+        targetKind: .agy, targetId: "agy", targetLabel: "AGY CLI",
+        claimedModel: "gemini-4-neon-high", normalizedClaimedModel: "gemini-4-neon",
+        verdict: .uncertain, verdictReason: "marginal", topPrediction: "gemini-4-neon", topProbability: 0.992
+    ))
+    let tracksUncertain = driftStore.computeDriftTracks(records: driftStore.allRecords())
+    expect(tracksUncertain.first?.points.allSatisfy { !$0.driftFromPrevious } == true,
+           "VerifyStore.computeDriftTracks does not falsely flag uncertain recovery back to claimed model as drift")
+
+    driftStore.appendRecord(VerifyRecord(
+        timestamp: 300, timestampText: "2026-12-21 18:00:00",
+        targetKind: .agy, targetId: "agy", targetLabel: "AGY CLI",
+        claimedModel: "gemini-4-neon", normalizedClaimedModel: "gemini-4-neon",
+        verdict: .matched, verdictReason: "ok", topPrediction: "gemini-4-neon", topProbability: 0.99
+    ))
+    driftStore.appendRecord(VerifyRecord(
+        timestamp: 400, timestampText: "2026-12-21 18:10:00",
+        targetKind: .agy, targetId: "agy", targetLabel: "AGY CLI",
+        claimedModel: "gemini-4-neon", normalizedClaimedModel: "gemini-4-neon",
+        verdict: .mismatch, verdictReason: "drift", topPrediction: "gemini-4-hydrogen", topProbability: 0.98
+    ))
+    let tracksReal = driftStore.computeDriftTracks(records: driftStore.allRecords())
+    expect(tracksReal.first?.points.last?.driftFromPrevious == true,
+           "VerifyStore.computeDriftTracks flags genuine matched -> mismatch model switch as drift")
+
+    let backup = ConfigBackupPayload(
+        exportedAt: "2026-12-21T17:00:00Z",
+        settings: AppSettings(language: "en", themeMode: "dark", uiStyle: "minimal"),
+        pricingOverrides: ["custom-model": ModelPrice(inputPerMillion: 2.0, cacheReadPerMillion: 0.2, cacheWritePerMillion: 2.0, outputPerMillion: 8.0, contextWindow: 200_000)]
+    )
+    let backupData = try JSONEncoder().encode(backup)
+    let decodedBackup = try JSONDecoder().decode(ConfigBackupPayload.self, from: backupData)
+    expect(decodedBackup.settings.themeMode == "dark" && decodedBackup.settings.uiStyle == "minimal" && decodedBackup.pricingOverrides["custom-model"]?.outputPerMillion == 8.0,
+           "ConfigBackupPayload round-trips settings and pricing overrides cleanly")
 } catch {
     expect(false, "UpdateEngine test threw unexpected error: \(error)")
 }

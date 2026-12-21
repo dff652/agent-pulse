@@ -192,7 +192,7 @@ public final class NotificationEngine {
 
         var emitted: [PulseNotificationEvent] = []
 
-        if settings.notificationsEnabled && settings.notifyBridgeEvents {
+        if settings.notificationsEnabled && settings.enableBridgeModule && settings.notifyBridgeEvents {
             for (tid, t) in currentTasks {
                 let prev = lastTaskStatuses[tid]
                 if prev != t.status {
@@ -266,7 +266,7 @@ public final class NotificationEngine {
             for key in nextConditions.sorted() {
                 let isBridgeCond = key.hasPrefix("bridge_")
                 let isTokenCond = key.hasPrefix("token_alert:")
-                if isBridgeCond && !settings.notifyBridgeEvents { continue }
+                if isBridgeCond && (!settings.enableBridgeModule || !settings.notifyBridgeEvents) { continue }
                 if isTokenCond && !settings.notifyTokenAlerts { continue }
                 if !activeConditionKeys.contains(key) {
                     if (now - (lastSentAt[key] ?? 0)) >= cooldownSec, let builder = conditionBuilders[key] {

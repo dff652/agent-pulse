@@ -13,9 +13,26 @@ All notable changes to **AgentPulse** are documented in this file.
     - **主 Tab `🔍 模型验真`（高频工作台）**：聚焦 4 卡 KPI 统计面板 + 5 色状态占比条、精简发起条（含紧凑引擎就绪徽章与 `⚙ 验真设置` 直达入口；按 Agent 联动模型候选与默认档位；API 模式一键点选 Keychain 密钥库配置）以及「🌐 全局时间轴 / 📈 按目标偏移轨迹」双视图与 Top-5 候选指纹抽屉。
     - **`⚙ 设置 → 模型验真集成`（低频配置三卡片）**：Step 1 Dubias 引擎体检与一键 `npm install -g lmfpd@latest`（含实时日志）；Step 2 探测策略与隔离（探针剔除开关、顶栏 Tab 显隐开关、默认样本轮数 1–3、单轮超时 30–300s、API 默认 Tokenizer/Image 开关、历史导出与清空）；Step 3 macOS Keychain 第三方 API 密钥库集中管理。
   - **CLI 扩展**：新增 `agent-pulse verify [env|history|--agent <codex|pi|claude|agy> -m <model>|-b <url> -m <model> --format ... [--tokenizer] [--image] [--json]]` 子命令。
-  - **状态栏右键快捷菜单、悬停摘要与 `⌥ + 左键` 直达**：支持左键弹窗、右键/`Ctrl + 左键` 动态原生 `NSMenu`（直达各页、`Gemini Bridge` 整合子菜单、菜单栏显示模式盲切、系统通知/登录自启快捷开关、更新记录与退出）、`⌥ + 左键` 零延迟直达总览，以及多行悬停摘要（Tooltip，开启「仅图标」模式亦可读）。
-  - **应用内更新记录（内置单一真源 `CHANGELOG.md`）**：`scripts/build-app.sh` 自动将根目录 `CHANGELOG.md` 打包进 `AgentPulse.app`，在 `设置 → 关于与更新`、状态栏右键菜单、顶部应用菜单与页脚提供按版本折叠的时间线与更新记录抽屉，并在版本升级后首次启动提供轻量「新版本」入口。
-  - **单测扩展**：新增 `ModelVerify`、`ModelVerifyRunner`、`VerifyModelCatalog`、`VerifyStrategyConfig`、`VerifyStore` 及 `TelemetryStore` 探针会话排除端到端测试，并修复 `NotificationEngine` 冷却恢复断言，单元测试扩展至 **319 项全通过**。
+  - **状态栏右键快捷菜单、悬停摘要与 `⌥ + 左键` 直达**：支持左键弹窗、右键/`Ctrl + 左键` 动态原生 `NSMenu`（直达各页、`Gemini Bridge` 整合子菜单、菜单栏显示模式盲切、系统通知/登录自启快捷开关、检查更新、更新记录与退出）、`⌥ + 左键` 零延迟直达总览，以及多行悬停摘要（Tooltip，开启「仅图标」模式亦可读）。
+  - **应用内软件更新中心与内置更新记录（`UpdateEngine` + 单一真源 `CHANGELOG.md`）**：
+    - 新增 `UpdateEngine`（`AgentPulseCore`）：直连 GitHub Releases API（`ETag` 缓存零限流损耗），支持 `稳定版 / 尝鲜版 (Pre-release)` 渠道、`1/6/24 小时` 定期自动检查、可选后台自动下载、自定义 HTTPS 下载镜像源、`CryptoKit` `SHA256SUMS.txt` 完整性校验，以及原子替换 `/Applications/AgentPulse.app` 与 `~/.local/bin/agent-pulse` 后自动重启。
+    - `scripts/build-app.sh` 自动将根目录 `CHANGELOG.md` 打包进 `AgentPulse.app`，在 `设置 → 关于与更新`、状态栏右键菜单、系统应用菜单与页脚提供按版本折叠的时间线与全局更新记录抽屉（支持「更新前 / 更新后 / 关闭」显示时机与顶栏更新胶囊开关）。
+  - **全端中英双语切换（`跟随系统` / `简体中文` / `English`）**：新增 `L10n` 原生多语言层与前端 `I18N` 引擎，在 `设置 → 常规偏好` 一键切换即可免重启实时同步主大盘、菜单栏弹窗、状态栏右键菜单、系统应用菜单与悬停摘要。
+  - **页脚 GitHub Star 实时入口**：将页脚项目链接升级为 `★ Star` 胶囊按钮，后台异步缓存展示仓库实时 Star 计数并一键跳转 GitHub。
+  - **供应商真实图标与筛选栏布局优化**：新增 `AppIconResolver` 自动提取本机已装 `.app`（`Antigravity.app` / `Orca.app` / `Gemini.app` / `Claude.app` / `Codex.app`）原生图标（100% 匹配 Dock 真实图标），纯 CLI 工具回退标准官方品牌矢量 SVG；筛选栏升级为“核心/有数据引擎平铺 + 溢出 `更多 ▾` 收口 + 非 Orca 引擎智能隐藏入口分段 + 紧凑时间胶囊”，1280px 与英文模式下均稳稳单行不折行。
+  - **扩展功能模块启停开关与界面去技术化**：在 `设置 → 扩展功能`（整合 `Gemini Bridge` 与 `模型验真`）为两大扩展模块提供原生 `启用 / 禁用` 总开关，关闭后同步隐藏顶栏 Tab、状态栏右键菜单与 Popover 条并暂停对应预警与通知；全界面清理底层实现术语泄露，采用 150ms 即时 `ⓘ` 信息气泡与默认折叠的「数据存储与监控路径（高级）」实现渐进式披露。
+  - **总览实时流向画布、额度融合卡与上下文水位可视化**：
+    - 首屏升级为 **「工作区 → 会话」实时流向画布 + 「额度与滚动窗口」融合卡**，节点直显真实图标、运行呼吸灯、消耗与高水位/额度预警；趋势图右侧整合 **`分布排行`（渠道 / 工程 / 模型 / 工具）**，消除底部重复排行长瀑布。
+    - 将 16 周热力图右侧留白重构为对称双卡：**左 48% 每日热力图 + 右 52%「上下文水位与 Token 构成」可视化卡**（100% Token 构成堆叠条 + Top 5 活跃会话水平水位刻度条 + 默认折叠的「会话诊断建议」），并移除独立「预警」一级主 Tab 消除告警疲劳。
+  - **双外观模式与双界面风格主题（Style A + Style B）**：支持 `跟随系统 / 浅色 / 深色` 外观模式，以及 **`活力原生`**（本机真实 `.app` 图标 + 官方品牌色，Codex 修正为官方单色黑/白）与 **`极简单色`**（全套 `currentColor` 单色剪影与克制灰阶）双风格实时免重启切换，同步作用于主大盘与 Popover。
+  - **高频/低频布局治理与配置备份闭环**：顶栏版本号胶囊拆分为纯图标 `↻` 刷新；全局 `⤓ 导出` 下沉至 `明细分析` 二级栏右侧；`设置 → 关于与更新` 新增成对 **「配置备份与恢复（导出 / 导入 JSON）」**；页脚版本号可直接点击打开更新记录抽屉。
+  - **模型验真交互与 AGY CLI 探针修复**：修复 `agy` CLI 探针 `-p` 参数顺序导致吞掉 `--output-format` 报错的问题（改为 `--output-format json ... -p=<prompt>`）；将原生 `<datalist>` 升级为自定义全量下拉 Combobox，并自动归一化去重 `AGY CLI` 模型候选后缀（左侧选基础模型、右侧选思考档位，彻底消除重复与冲突）；优化 Dubias 边际证据不足时的 `弱置信` 说明文案，并修复「目标偏移轨」将弱置信恢复误标为红框漂移的问题、统一「偏移」术语。
+  - **顶栏品牌视觉与交互筛选体验收口**：顶栏 Logo 升级为与菜单栏同源的极简矢量脉冲波形并新增可点击 `v0.9.0` 版本胶囊，精简原生窗口标题栏为 `AgentPulse`；额度卡片严格按所选渠道联动（`Codex` / `Gemini.app` / 无本地额度渠道说明）并动态更新 KPI 渠道标题；独立高优先级查询队列 `queryQueue` 使渠道与时间筛选毫秒级即时响应、不被后台全量扫描阻塞。
+  - **菜单栏 Popover、品牌图标与零风险多渠道额度体系**：
+    - `AppIconResolver` 补齐原生矢量品牌图标（Claude 珊瑚星芒、Codex 官方单色花瓣、Pi 几何 P、Gemini 四角星、OpenCode、Cline），菜单栏 Popover 与主大盘实现 100% 同款品牌图标与极简风联动，彻底告别字母占位块并同步清理主界面残留文件数指标。
+    - 新增 **Codex 官方本地只读额度解析**（直接读取 `~/.codex/sessions` 原生 `rate_limits` 的 5h/7d 已用百分比、重置倒计时、套餐与 Credits，零联网、零凭据、零风险）与 **可选离线每日/每月费用预算上限（USD）**，全面覆盖主界面「额度与滚动窗口」卡与 Popover。
+    - 补全 `ap-probe-*` 模型验真临时工作区兜底过滤；右键菜单移除低频 `更新记录…` 保持高频精炼。
+  - **单测扩展**：新增 `ModelVerify`、`ModelVerifyRunner`（含 AGY `-p=` 参数防回归断言）、`VerifyModelCatalog`、`VerifyStrategyConfig`、`VerifyStore`、`TelemetryStore` 探针会话排除、`ConfigBackupPayload` 往返与 `UpdateEngine` 端到端测试，单元测试扩展至 **330 项全通过**。
 
 ### Changed
 - **全端界面与文案精简统一**：顶栏主导航与设置二级分段统一为纯文字极简风格（移除混用的 Emoji 与符号）；总览卡片精简为 `5 小时滚动窗口` / `7 天滚动窗口` / `等效费用` 并去除无信息量英文尾标；全面对齐主界面、弹窗、顶部应用菜单与状态栏右键菜单术语（`打开总览` / `菜单栏显示` / `系统通知` / `登录时打开` / `设置…`）。

@@ -571,6 +571,82 @@ public struct HeatmapPayload: Codable, Equatable {
     }
 }
 
+public struct CodexRateLimitSnapshot: Codable, Equatable {
+    public var planType: String?
+    public var primaryUsedPct: Double?
+    public var primaryWindowMinutes: Int?
+    public var primaryResetsAt: TimeInterval?
+    public var secondaryUsedPct: Double?
+    public var secondaryWindowMinutes: Int?
+    public var secondaryResetsAt: TimeInterval?
+    public var creditsBalance: String?
+    public var observedAt: TimeInterval
+    public var observedAtText: String
+
+    public init(
+        planType: String? = nil,
+        primaryUsedPct: Double? = nil,
+        primaryWindowMinutes: Int? = nil,
+        primaryResetsAt: TimeInterval? = nil,
+        secondaryUsedPct: Double? = nil,
+        secondaryWindowMinutes: Int? = nil,
+        secondaryResetsAt: TimeInterval? = nil,
+        creditsBalance: String? = nil,
+        observedAt: TimeInterval = 0,
+        observedAtText: String = ""
+    ) {
+        self.planType = planType
+        self.primaryUsedPct = primaryUsedPct
+        self.primaryWindowMinutes = primaryWindowMinutes
+        self.primaryResetsAt = primaryResetsAt
+        self.secondaryUsedPct = secondaryUsedPct
+        self.secondaryWindowMinutes = secondaryWindowMinutes
+        self.secondaryResetsAt = secondaryResetsAt
+        self.creditsBalance = creditsBalance
+        self.observedAt = observedAt
+        self.observedAtText = observedAtText
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case planType = "plan_type"
+        case primaryUsedPct = "primary_used_pct"
+        case primaryWindowMinutes = "primary_window_minutes"
+        case primaryResetsAt = "primary_resets_at"
+        case secondaryUsedPct = "secondary_used_pct"
+        case secondaryWindowMinutes = "secondary_window_minutes"
+        case secondaryResetsAt = "secondary_resets_at"
+        case creditsBalance = "credits_balance"
+        case observedAt = "observed_at"
+        case observedAtText = "observed_at_text"
+    }
+}
+
+public struct BudgetUsageSnapshot: Codable, Equatable {
+    public var todayCostUsd: Double
+    public var monthCostUsd: Double
+    public var dailyBudgetUsd: Double
+    public var monthlyBudgetUsd: Double
+
+    public init(
+        todayCostUsd: Double = 0,
+        monthCostUsd: Double = 0,
+        dailyBudgetUsd: Double = 0,
+        monthlyBudgetUsd: Double = 0
+    ) {
+        self.todayCostUsd = todayCostUsd
+        self.monthCostUsd = monthCostUsd
+        self.dailyBudgetUsd = dailyBudgetUsd
+        self.monthlyBudgetUsd = monthlyBudgetUsd
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case todayCostUsd = "today_cost_usd"
+        case monthCostUsd = "month_cost_usd"
+        case dailyBudgetUsd = "daily_budget_usd"
+        case monthlyBudgetUsd = "monthly_budget_usd"
+    }
+}
+
 public struct DashboardPayload: Codable, Equatable {
     public var appName: String
     public var appVersion: String
@@ -608,6 +684,8 @@ public struct DashboardPayload: Codable, Equatable {
     public var launchAtLogin: Bool
     public var pricingRules: [PricingRuleRow]
     public var geminiBridge: BridgeSnapshot?
+    public var codexRateLimit: CodexRateLimitSnapshot?
+    public var budgetUsage: BudgetUsageSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case window, range, date, overall, heatmap, alerts, settings
@@ -638,5 +716,7 @@ public struct DashboardPayload: Codable, Equatable {
         case launchAtLogin = "launch_at_login"
         case pricingRules = "pricing_rules"
         case geminiBridge = "gemini_bridge"
+        case codexRateLimit = "codex_rate_limit"
+        case budgetUsage = "budget_usage"
     }
 }

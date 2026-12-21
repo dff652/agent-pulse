@@ -99,6 +99,7 @@ public final class TelemetryStore {
     private var orcaSessionDirCount: Int = 0
     private var lastScanDurationMs: Int = 0
     private var lastBridgeSignature: String = ""
+    private var latestCodexRateLimit: CodexRateLimitSnapshot? = nil
 
     // Live watching
     private var fsStream: FSEventStreamRef?
@@ -383,6 +384,11 @@ public final class TelemetryStore {
                     parsed = LogParsers.parseClaudeLines(lines, cursor: &cursor)
                 case "codex":
                     parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
+                    if let rl = cursor.latestCodexRateLimit {
+                        if self.latestCodexRateLimit == nil || rl.observedAt >= (self.latestCodexRateLimit?.observedAt ?? 0) {
+                            self.latestCodexRateLimit = rl
+                        }
+                    }
                 case "pi":
                     parsed = LogParsers.parsePiLines(lines, cursor: &cursor, modelContextWindows: piModelContextWindows)
                 case "gemini-cli":
@@ -1010,11 +1016,14 @@ public final class TelemetryStore {
         let tracked = fileCursors.count + jsonFileSignatures.count + (openCodeDbMtime > 0 ? 1 : 0)
         let orcaDirs = orcaSessionDirCount
         let scanMs = lastScanDurationMs
+        let codexRL = latestCodexRateLimit
         lock.unlock()
 
         let settings = settingsStore.get()
         let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
-        let allTurns = excludedProbeIds.isEmpty ? rawTurns : rawTurns.filter { !excludedProbeIds.contains($0.conversationId) }
+        let allTurns = settings.excludeVerifyProbeSessions
+            ? rawTurns.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) }
+            : rawTurns
         let mutedSet = Set(settings.mutedAlertIds)
 
         let cal = Calendar.current
@@ -1159,7 +1168,7 @@ public final class TelemetryStore {
         }
 
         let bridgeSnap = bridgeStore.snapshot(now: now)
-        if bridgeSnap.installed {
+        if settings.enableBridgeModule && bridgeSnap.installed {
             let allBridgeAlerts = bridgeStore.activeAlerts(from: bridgeSnap, mutedIds: [])
             for ba in allBridgeAlerts {
                 if mutedSet.contains(ba.id) {
@@ -1210,6 +1219,34 @@ public final class TelemetryStore {
         let billingWindows = computeBillingWindows(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
         let heatmap = computeHeatmap(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, cal: cal, dayFmt: dayFmt)
 
+        // Compute offline daily & monthly equivalent cost for budget progress bars
+        let startOfTodayTs = cal.startOfDay(for: now).timeIntervalSince1970
+        let monthComps = cal.dateComponents([.year, .month], from: now)
+        let startOfMonthTs = (cal.date(from: monthComps) ?? cal.startOfDay(for: now)).timeIntervalSince1970
+        var todayBudgetCost = 0.0
+        var monthBudgetCost = 0.0
+        for rec in allTurns {
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+            guard rec.timestamp >= startOfMonthTs else { continue }
+            let c = pricing.estimate(
+                model: rec.model,
+                input: rec.inputTokens,
+                cacheRead: rec.cacheReadTokens,
+                cacheWrite: rec.cacheWriteTokens,
+                output: rec.outputTokens
+            )
+            monthBudgetCost += c.costUsd
+            if rec.timestamp >= startOfTodayTs {
+                todayBudgetCost += c.costUsd
+            }
+        }
+        let budgetSnap = BudgetUsageSnapshot(
+            todayCostUsd: (todayBudgetCost * 10000.0).rounded() / 10000.0,
+            monthCostUsd: (monthBudgetCost * 10000.0).rounded() / 10000.0,
+            dailyBudgetUsd: settings.dailyBudgetUsd,
+            monthlyBudgetUsd: settings.monthlyBudgetUsd
+        )
+
         return DashboardPayload(
             appName: AppInfo.name,
             appVersion: AppInfo.version,
@@ -1244,8 +1281,17 @@ public final class TelemetryStore {
             settings: settings,
             launchAtLogin: launchAtLogin,
             pricingRules: pricing.allEffectiveRules(),
-            geminiBridge: bridgeSnap
+            geminiBridge: bridgeSnap,
+            codexRateLimit: codexRL,
+            budgetUsage: budgetSnap
         )
+    }
+
+    public static func isVerifyProbeTurn(_ rec: TurnRecord, excludedIds: Set<String>) -> Bool {
+        if excludedIds.contains(rec.conversationId) { return true }
+        if rec.project.lowercased().hasPrefix("ap-probe-") { return true }
+        if rec.title.lowercased().hasPrefix("ap-probe-") { return true }
+        return false
     }
 
     public func livePulse(sourceFilter: String = "all", hostFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
@@ -1254,7 +1300,9 @@ public final class TelemetryStore {
         lock.unlock()
         let settings = settingsStore.get()
         let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
-        let allTurns = excludedProbeIds.isEmpty ? rawTurns : rawTurns.filter { !excludedProbeIds.contains($0.conversationId) }
+        let allTurns = settings.excludeVerifyProbeSessions
+            ? rawTurns.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) }
+            : rawTurns
         let fullFmt = DateFormatter()
         fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)

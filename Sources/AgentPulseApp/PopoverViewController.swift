@@ -98,7 +98,7 @@ private let CHANNEL_OPTIONS: [ChannelOption] = [
     ChannelOption(id: "all", labelZh: "全部", labelEn: "All", dotColor: nil),
     ChannelOption(id: "agy", labelZh: "AGY", labelEn: "AGY", dotColor: .blue),
     ChannelOption(id: "claude", labelZh: "Claude", labelEn: "Claude", dotColor: Color(red: 0.85, green: 0.47, blue: 0.34)),
-    ChannelOption(id: "codex", labelZh: "Codex", labelEn: "Codex", dotColor: Color(red: 0.06, green: 0.64, blue: 0.50)),
+    ChannelOption(id: "codex", labelZh: "Codex", labelEn: "Codex", dotColor: Color.primary.opacity(0.75)),
     ChannelOption(id: "pi", labelZh: "Pi", labelEn: "Pi", dotColor: Color(red: 0.91, green: 0.28, blue: 0.56)),
 ]
 
@@ -129,11 +129,22 @@ struct PopoverContentView: View {
     let onRefresh: () -> Void
     let onQuit: () -> Void
 
+    private var isMinimal: Bool {
+        model.snap?.settings.uiStyle == "minimal"
+    }
+
+    private var hasOrcaData: Bool {
+        let orcaTok = model.agentAllHostsSummary.first(where: { $0.name == "orca" })?.stats.total ?? 0
+        return orcaTok > 0 || model.selectedHost == "orca"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             headerBar
             channelPicker
-            hostPickerRow
+            if hasOrcaData {
+                hostPickerRow
+            }
 
             if let snap = model.snap {
                 topDualCards(snap)
@@ -142,7 +153,14 @@ struct PopoverContentView: View {
                 if snap.bySource.count > 1 {
                     channelShareStrip(items: snap.bySource, total: snap.overall.total)
                 }
-                if let bridge = snap.geminiBridge, bridge.installed {
+                if let rl = snap.codexRateLimit,
+                   (model.selectedSource == "all" || model.selectedSource == "codex") {
+                    codexQuotaStrip(rl)
+                }
+                if let b = snap.budgetUsage, (b.dailyBudgetUsd > 0 || b.monthlyBudgetUsd > 0) {
+                    budgetQuotaStrip(b)
+                }
+                if snap.settings.enableBridgeModule, let bridge = snap.geminiBridge, bridge.installed {
                     bridgeStatusStrip(bridge)
                 }
                 sessionsSection(snap)
@@ -171,7 +189,7 @@ struct PopoverContentView: View {
         HStack(spacing: 6) {
             Image(systemName: "waveform.path.ecg")
                 .font(.system(size: 13.5, weight: .bold))
-                .foregroundColor(.accentColor)
+                .foregroundColor(isMinimal ? .primary : .accentColor)
             Text(AppInfo.name)
                 .font(.system(size: 14.5, weight: .bold))
             Text("v\(AppInfo.version)")
@@ -208,7 +226,7 @@ struct PopoverContentView: View {
             .controlSize(.small)
             .help(L10n.t("立即刷新", "Refresh Now", model.lang))
 
-            Button(L10n.t("主大盘", "Dashboard", model.lang), action: onOpenDashboard)
+            Button(L10n.t("打开总览", "Overview", model.lang), action: onOpenDashboard)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }
@@ -225,6 +243,27 @@ struct PopoverContentView: View {
         return CHANNEL_OPTIONS + extras
     }
 
+    @ViewBuilder
+    private func brandIconView(key: String, size: CGFloat) -> some View {
+        if let img = AppIconResolver.shared.brandIconImage(for: key, minimal: isMinimal) {
+            if img.isTemplate {
+                Image(nsImage: img)
+                    .renderingMode(.template)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+                    .foregroundColor(.primary.opacity(0.85))
+            } else {
+                Image(nsImage: img)
+                    .renderingMode(.original)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+                    .cornerRadius(size >= 13 ? 2.5 : 2)
+            }
+        }
+    }
+
     private var channelPicker: some View {
         let opts = visibleChannelOptions
         let compact = opts.count > 5
@@ -235,17 +274,15 @@ struct PopoverContentView: View {
                     onSelectSource(opt.id)
                 } label: {
                     HStack(spacing: compact ? 2.5 : 3.5) {
-                        if let dot = opt.dotColor {
-                            Circle()
-                                .fill(dot)
-                                .frame(width: 5.5, height: 5.5)
+                        if opt.id != "all" {
+                            brandIconView(key: opt.id, size: 12)
                         }
                         Text(opt.label(model.lang))
                             .font(.system(size: compact ? 10 : 11, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundColor(selected ? .accentColor : .secondary)
+                    .foregroundColor(selected ? (isMinimal ? .primary : .accentColor) : .secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
@@ -328,7 +365,7 @@ struct PopoverContentView: View {
                 HStack(spacing: 4) {
                     Text(String(format: "≈ $%.2f", ov.estCostUsd))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(isMinimal ? .primary : .accentColor)
                     Text("·")
                         .foregroundColor(.secondary)
                     Text("\(ov.toolCalls) tools")
@@ -351,16 +388,16 @@ struct PopoverContentView: View {
                     Spacer()
                     Text(showTtft > 0 ? String(format: "TTFT %.1fs", showTtft) : L10n.t("近15m波形", "15m Spark", model.lang))
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(showTtft > 0 ? .accentColor : .secondary)
+                        .foregroundColor((showTtft > 0 && !isMinimal) ? .accentColor : .secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(showSpeed > 0 ? formatRatePerSec(showSpeed) : "-")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(isLiveSpeed ? .green : .primary)
+                        .foregroundColor((isLiveSpeed && !isMinimal) ? .green : .primary)
                     Text("tok/s")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(isLiveSpeed ? .green.opacity(0.85) : .secondary)
+                        .foregroundColor((isLiveSpeed && !isMinimal) ? .green.opacity(0.85) : .secondary)
                     if !isLiveSpeed && showSpeed > 0 {
                         Text(L10n.t("(今日均)", "(avg)", model.lang))
                             .font(.system(size: 9.5))
@@ -381,7 +418,7 @@ struct PopoverContentView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                Sparkline15View(buckets: lp.recentMinutes15)
+                Sparkline15View(buckets: lp.recentMinutes15, isMinimal: isMinimal)
                     .frame(height: 18)
             }
             .padding(10)
@@ -400,37 +437,41 @@ struct PopoverContentView: View {
         let visOut = max(Int64(0), ov.output - ov.reasoning)
         let outFrac = Double(visOut) / total
         let reasFrac = Double(ov.reasoning) / total
-        let hitColor: Color = ov.cacheHitPct >= 85 ? .green : (ov.cacheHitPct >= 50 ? .orange : .red)
+        let hitColor: Color = isMinimal ? .primary : (ov.cacheHitPct >= 85 ? Color(red: 0.08, green: 0.58, blue: 0.36) : (ov.cacheHitPct >= 50 ? .orange : .red))
+        let cCache: Color = isMinimal ? Color.primary.opacity(0.62) : Color(red: 0.10, green: 0.68, blue: 0.45).opacity(0.85)
+        let cIn: Color = isMinimal ? Color.primary.opacity(0.36) : Color.accentColor.opacity(0.75)
+        let cOut: Color = isMinimal ? Color.primary.opacity(0.22) : Color.indigo.opacity(0.65)
+        let cReas: Color = isMinimal ? Color.primary.opacity(0.13) : Color.orange.opacity(0.75)
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 5.5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(L10n.t("缓存效率", "Cache Hit", model.lang))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 Text(String(format: "%.1f%%", ov.cacheHitPct))
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(hitColor)
                 Spacer()
                 Text(String(format: L10n.t("缓存省 $%.2f", "Saved $%.2f", model.lang), ov.estCacheSavedUsd))
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundColor(.green)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(isMinimal ? .secondary : Color(red: 0.08, green: 0.55, blue: 0.34))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.green.opacity(0.12))
+                    .background(isMinimal ? Color.primary.opacity(0.05) : Color.green.opacity(0.09))
                     .cornerRadius(5)
             }
 
             GeometryReader { geo in
                 HStack(spacing: 1.5) {
                     if ov.total > 0 {
-                        Rectangle().fill(Color.green.opacity(0.85)).frame(width: max(2, geo.size.width * crFrac))
-                        Rectangle().fill(Color.blue.opacity(0.85)).frame(width: max(2, geo.size.width * inFrac))
+                        Rectangle().fill(cCache).frame(width: max(2, geo.size.width * crFrac))
+                        Rectangle().fill(cIn).frame(width: max(2, geo.size.width * inFrac))
                         if visOut > 0 {
-                            Rectangle().fill(Color.purple.opacity(0.85)).frame(width: max(2, geo.size.width * outFrac))
+                            Rectangle().fill(cOut).frame(width: max(2, geo.size.width * outFrac))
                         }
                         if ov.reasoning > 0 {
-                            Rectangle().fill(Color.orange.opacity(0.90)).frame(width: max(2, geo.size.width * reasFrac))
+                            Rectangle().fill(cReas).frame(width: max(2, geo.size.width * reasFrac))
                         }
                     } else {
                         Rectangle().fill(Color.secondary.opacity(0.18))
@@ -438,14 +479,14 @@ struct PopoverContentView: View {
                 }
                 .clipShape(Capsule())
             }
-            .frame(height: 7)
+            .frame(height: 5.5)
 
             HStack(spacing: ov.reasoning > 0 ? 7 : 10) {
-                legendDot(color: .green, label: L10n.t("缓存读", "Cache", model.lang), value: formatCompact(ov.cacheRead))
-                legendDot(color: .blue, label: L10n.t("新输入", "In", model.lang), value: formatCompact(ov.input))
-                legendDot(color: .purple, label: L10n.t("输出", "Out", model.lang), value: formatCompact(ov.output))
+                legendDot(color: cCache, label: L10n.t("缓存读", "Cache", model.lang), value: formatCompact(ov.cacheRead))
+                legendDot(color: cIn, label: L10n.t("新输入", "In", model.lang), value: formatCompact(ov.input))
+                legendDot(color: cOut, label: L10n.t("输出", "Out", model.lang), value: formatCompact(ov.output))
                 if ov.reasoning > 0 {
-                    legendDot(color: .orange, label: L10n.t("思考", "Think", model.lang), value: "\(formatCompact(ov.reasoning))")
+                    legendDot(color: cReas, label: L10n.t("思考", "Think", model.lang), value: "\(formatCompact(ov.reasoning))")
                         .help(String(format: L10n.t("思考/推理 Token 占总输出 %.1f%%", "Reasoning tokens: %.1f%% of output", model.lang), ov.reasoningPct))
                 }
                 Spacer(minLength: 0)
@@ -474,7 +515,7 @@ struct PopoverContentView: View {
         return HStack(spacing: 8) {
             billingBlockHalf(
                 title: L10n.t("5h 滚动窗", "5h Window", model.lang),
-                accent: .accentColor,
+                accent: isMinimal ? .primary : .accentColor,
                 stats: w5.stats,
                 resetsInSec: w5.resetsInSec,
                 oldestTurnAt: w5.oldestTurnAt
@@ -483,7 +524,7 @@ struct PopoverContentView: View {
                 .frame(height: 36)
             billingBlockHalf(
                 title: L10n.t("7d 滚动窗", "7d Window", model.lang),
-                accent: .purple,
+                accent: isMinimal ? .secondary : Color.primary.opacity(0.72),
                 stats: w7.stats,
                 resetsInSec: w7.resetsInSec,
                 oldestTurnAt: w7.oldestTurnAt
@@ -546,16 +587,19 @@ struct PopoverContentView: View {
                 Button {
                     onSelectChannelPair(pair.source, pair.host)
                 } label: {
+                    let ek = AppIconResolver.shared.engineKey(forSource: item.name)
                     HStack(spacing: 4) {
-                        Circle().fill(info.color).frame(width: 6, height: 6)
+                        if !ek.isEmpty {
+                            brandIconView(key: ek, size: 11)
+                        }
                         Text("\(info.short) \(pct)%")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 6.5)
                     .padding(.vertical, 3.5)
-                    .background(info.color.opacity(0.10))
-                    .foregroundColor(info.color)
+                    .background(Color.primary.opacity(0.05))
+                    .foregroundColor(.primary.opacity(0.82))
                     .cornerRadius(6)
                 }
                 .buttonStyle(.plain)
@@ -611,25 +655,26 @@ struct PopoverContentView: View {
 
     private func sessionRow(_ s: SessionSummaryRow, warnTh: Int64, critTh: Int64) -> some View {
         let style = sourceStyle(s.source)
-        let ratio = s.contextWindow > 0 ? min(1.0, Double(s.activeContextTokens) / Double(s.contextWindow)) : 0.0
-        let ctxColor: Color = s.activeContextTokens >= critTh ? .red : (s.activeContextTokens >= warnTh ? .orange : .accentColor)
+        let ek = AppIconResolver.shared.engineKey(forSource: s.source)
+        let hasWindow = s.contextWindow > 0
+        let ratio = hasWindow ? min(1.0, Double(s.activeContextTokens) / Double(s.contextWindow)) : 0.0
+        let isCrit = hasWindow ? (ratio >= 0.85) : (s.activeContextTokens >= critTh)
+        let isWarn = hasWindow ? (ratio >= 0.70) : (s.activeContextTokens >= warnTh)
+        let ctxColor: Color = isCrit ? .red : (isWarn ? .orange : (isMinimal ? Color.primary.opacity(0.72) : .accentColor))
         let heading = (s.project != "(无工作区)" && !s.project.isEmpty) ? "\(s.project) · \(s.title)" : s.title
+        let pctPart = hasWindow ? "\(Int((ratio * 100.0).rounded()))% · " : ""
 
         return Button {
             onOpenSession(s.conversationId)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
+                HStack(spacing: 5.5) {
                     if s.isLive {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Circle().fill(Color.green).frame(width: 5.5, height: 5.5)
                     }
-                    Text(style.short)
-                        .font(.system(size: 9.5, weight: .bold))
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(style.color.opacity(0.15))
-                        .foregroundColor(style.color)
-                        .cornerRadius(4)
+                    if !ek.isEmpty {
+                        brandIconView(key: ek, size: 13)
+                    }
                     Text(heading)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(.primary)
@@ -645,20 +690,94 @@ struct PopoverContentView: View {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.primary.opacity(0.08))
-                            Capsule().fill(ctxColor.opacity(0.85))
+                            Capsule().fill(ctxColor.opacity(0.82))
                                 .frame(width: max(3, geo.size.width * ratio))
                         }
                     }
-                    .frame(height: 4.5)
+                    .frame(height: 3.5)
 
-                    Text(String(format: L10n.t("命中 %.0f%% · %@", "Hit %.0f%% · %@", model.lang), s.cacheHitPct, formatCompact(s.total)))
-                        .font(.system(size: 10, design: .monospaced))
+                    Text(String(format: L10n.t("%@ · %@命中 %.0f%% · %@", "%@ · %@Hit %.0f%% · %@", model.lang), style.short, pctPart, s.cacheHitPct, formatCompact(s.total)))
+                        .font(.system(size: 9.5, design: .monospaced))
                         .foregroundColor(.secondary)
                         .fixedSize()
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6.5)
+            .background(cardBackground)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Codex Official Rate Limits & Offline Budget Strips
+
+    private func codexQuotaStrip(_ rl: CodexRateLimitSnapshot) -> some View {
+        let p5 = rl.primaryUsedPct.map { Int($0.rounded()) }
+        let p7 = rl.secondaryUsedPct.map { Int($0.rounded()) }
+        let maxPct = max(p5 ?? 0, p7 ?? 0)
+        let pctColor: Color = maxPct >= 85 ? .red : (maxPct >= 70 ? .orange : .primary)
+        let planBadge = (rl.planType?.isEmpty == false) ? rl.planType!.uppercased() : nil
+        let tipParts: [String] = [
+            p5.map { "5h: \($0)%" },
+            p7.map { "7d: \($0)%" },
+            rl.creditsBalance.map { "Credits: \($0)" },
+            rl.observedAtText.isEmpty ? nil : L10n.t("本地日志采集于 \(rl.observedAtText)", "Local log at \(rl.observedAtText)", model.lang),
+        ].compactMap { $0 }
+
+        return HStack(spacing: 6) {
+            brandIconView(key: "codex", size: 12)
+            Text(L10n.t("Codex 官方额度", "Codex Quota", model.lang))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.primary)
+            if let pb = planBadge {
+                Text(pb)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06))
+                    .cornerRadius(4)
+            }
+            Spacer()
+            if let v5 = p5 {
+                Text("5h \(v5)%")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(v5 >= 85 ? .red : (v5 >= 70 ? .orange : pctColor))
+            }
+            if let v7 = p7 {
+                Text("7d \(v7)%")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(v7 >= 85 ? .red : (v7 >= 70 ? .orange : .secondary))
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
+        .background(cardBackground)
+        .help(tipParts.joined(separator: " · "))
+    }
+
+    private func budgetQuotaStrip(_ b: BudgetUsageSnapshot) -> some View {
+        let useDaily = b.dailyBudgetUsd > 0
+        let spent = useDaily ? b.todayCostUsd : b.monthCostUsd
+        let cap = useDaily ? b.dailyBudgetUsd : b.monthlyBudgetUsd
+        let pct = cap > 0 ? min(999, Int(((spent / cap) * 100.0).rounded())) : 0
+        let color: Color = pct >= 85 ? .red : (pct >= 70 ? .orange : .primary)
+        let title = useDaily ? L10n.t("今日预算", "Daily Budget", model.lang) : L10n.t("本月预算", "Monthly Budget", model.lang)
+        return Button(action: onOpenSettings) {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.doc.horizontal")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.primary)
+                Spacer()
+                Text(String(format: "$%.2f / $%.0f (%d%%)", spent, cap, pct))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(color)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
             .background(cardBackground)
         }
         .buttonStyle(.plain)
@@ -689,9 +808,7 @@ struct PopoverContentView: View {
         return HStack(spacing: 6) {
             Button(action: onOpenBridge) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 7, height: 7)
+                    brandIconView(key: "gemini-cli", size: 12)
                     Text("Gemini Bridge")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.primary)
@@ -708,7 +825,7 @@ struct PopoverContentView: View {
                             .foregroundColor(.secondary)
                     }
                     if let cur = bridge.usageQuota?.currentUsagePct {
-                        Text(L10n.t("额 \(cur)%", "Quota \(cur)%", model.lang))
+                        Text(L10n.t("额度 \(cur)%", "Quota \(cur)%", model.lang))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundColor(cur >= 85 ? .red : (cur >= 60 ? .orange : .secondary))
                     }
@@ -746,30 +863,29 @@ struct PopoverContentView: View {
     // MARK: - Footer
 
     private var footerBar: some View {
-        let activeAlerts = model.snap?.alerts.count ?? 0
-        let hasCrit = model.snap?.alerts.contains { $0.severity == "critical" } ?? false
-        let alertFg: Color = activeAlerts > 0 ? (hasCrit ? .red : Color(red: 0.85, green: 0.38, blue: 0.04)) : .green
-        let alertBg: Color = activeAlerts > 0 ? (hasCrit ? Color.red.opacity(0.14) : Color.orange.opacity(0.18)) : Color.green.opacity(0.12)
+        let diagCount = model.snap?.alerts.count ?? 0
+        let diagFg: Color = diagCount > 0 ? (isMinimal ? .primary : Color(red: 0.72, green: 0.42, blue: 0.05)) : .secondary
+        let diagBg: Color = diagCount > 0 ? (isMinimal ? Color.primary.opacity(0.07) : Color.orange.opacity(0.13)) : Color.primary.opacity(0.05)
         return HStack(spacing: 8) {
             Button(action: onOpenAlerts) {
                 HStack(spacing: 4) {
-                    Image(systemName: activeAlerts > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    Image(systemName: diagCount > 0 ? "info.circle" : "checkmark.circle")
                         .font(.system(size: 10.5))
-                    Text(activeAlerts > 0
-                         ? L10n.t("活跃预警 \(activeAlerts)", "\(activeAlerts) Alerts", model.lang)
-                         : L10n.t("无活跃预警", "No Alerts", model.lang))
-                        .font(.system(size: 11, weight: .semibold))
+                    Text(diagCount > 0
+                         ? L10n.t("诊断建议 \(diagCount)", "\(diagCount) Hints", model.lang)
+                         : L10n.t("状态正常", "Healthy", model.lang))
+                        .font(.system(size: 10.5, weight: .medium))
                 }
-                .foregroundColor(alertFg)
+                .foregroundColor(diagFg)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(alertBg)
+                .background(diagBg)
                 .cornerRadius(6)
             }
             .buttonStyle(.plain)
 
             if let snap = model.snap {
-                Text(L10n.t("\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) 文件", "\(String(snap.generatedAt.suffix(8))) · \(snap.trackedFiles) files", model.lang))
+                Text(String(snap.generatedAt.suffix(8)))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
             }
@@ -817,8 +933,8 @@ struct PopoverContentView: View {
         case "agy-ide": return ("AGY IDE", .teal)
         case "claude-code": return ("Claude", .orange)
         case "claude-orca": return ("Claude Orca", Color(red: 0.88, green: 0.36, blue: 0.14))
-        case "codex": return ("Codex", .green)
-        case "codex-orca": return ("Codex Orca", Color(red: 0.05, green: 0.62, blue: 0.56))
+        case "codex": return ("Codex", Color.primary.opacity(0.78))
+        case "codex-orca": return ("Codex Orca", Color.primary.opacity(0.65))
         case "pi": return ("Pi", Color(red: 0.92, green: 0.28, blue: 0.56))
         case "pi-orca": return ("Pi Orca", Color(red: 0.74, green: 0.22, blue: 0.72))
         case "gemini-cli": return ("Gemini CLI", Color(red: 0.02, green: 0.59, blue: 0.84))
@@ -848,6 +964,7 @@ struct PopoverContentView: View {
 
 private struct Sparkline15View: View {
     let buckets: [Int64]
+    var isMinimal: Bool = false
 
     var body: some View {
         let vals = buckets.isEmpty ? [Int64](repeating: 0, count: 15) : buckets
@@ -858,8 +975,13 @@ private struct Sparkline15View: View {
                     let v = vals[idx]
                     let frac = v > 0 ? max(0.14, Double(v) / Double(maxVal)) : 0.08
                     let isRecent = idx >= vals.count - 3
+                    let barColor: Color = v > 0
+                        ? (isMinimal
+                           ? Color.primary.opacity(isRecent ? 0.72 : 0.32)
+                           : (isRecent ? Color.green : Color.accentColor.opacity(0.65)))
+                        : Color.primary.opacity(0.10)
                     RoundedRectangle(cornerRadius: 1.5)
-                        .fill(v > 0 ? (isRecent ? Color.green : Color.accentColor.opacity(0.65)) : Color.primary.opacity(0.10))
+                        .fill(barColor)
                         .frame(height: max(2, geo.size.height * frac))
                 }
             }

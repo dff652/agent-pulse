@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private let bgQueue = DispatchQueue(label: "io.agentpulse.compute", qos: .userInitiated)
+    private let queryQueue = DispatchQueue(label: "io.agentpulse.query", qos: .userInteractive)
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.withoutEscapingSlashes]
@@ -336,7 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         popoverVC.onOpenAlerts = { [weak self] in
             self?.popover.performClose(nil)
-            self?.showMainWindow(selectTab: "alerts")
+            self?.showMainWindow(selectTab: "overview")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                self?.webView?.evaluateJavaScript("window.openDiagnosticsSection && window.openDiagnosticsSection();")
+            }
         }
         popoverVC.onOpenSettings = { [weak self] in
             self?.popover.performClose(nil)
@@ -476,12 +480,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let settings = store.settingsStore.get()
         let lang = L10n.resolve(settings.language)
         let snap = latestTodaySnapshot
-        let activeAlerts = snap?.alerts.count ?? 0
         let bridge = snap?.geminiBridge
         let upd = latestUpdateStatus
 
-        // Urgent Bridge attention callout at top when Gemini.app awaits confirmation
-        if let b = bridge, b.installed, b.needsAttentionCount > 0 {
+        // Urgent Bridge attention callout at top when Bridge module is enabled & Gemini.app awaits confirmation
+        if settings.enableBridgeModule, let b = bridge, b.installed, b.needsAttentionCount > 0 {
             let attn = makeMenuItem(
                 title: L10n.t("⚠ 唤起 Gemini.app (\(b.needsAttentionCount))", "⚠ Open Gemini.app (\(b.needsAttentionCount))", lang),
                 action: #selector(statusMenuFocusGemini),
@@ -511,24 +514,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         analyticsItem.submenu = analyticsSub
         menu.addItem(analyticsItem)
 
-        let alertsTitle = activeAlerts > 0
-            ? L10n.t("预警 (\(activeAlerts))", "Alerts (\(activeAlerts))", lang)
-            : L10n.t("预警", "Alerts", lang)
-        menu.addItem(makeMenuItem(
-            title: alertsTitle,
-            action: #selector(statusMenuOpenTab(_:)),
-            symbol: activeAlerts > 0 ? "exclamationmark.triangle" : "checkmark.circle",
-            representedObject: "alerts"
-        ))
+        if settings.showVerifyTab {
+            menu.addItem(makeMenuItem(
+                title: L10n.t("模型验真", "Model Verify", lang),
+                action: #selector(statusMenuOpenTab(_:)),
+                symbol: "checkmark.shield",
+                representedObject: "verify"
+            ))
+        }
 
-        menu.addItem(makeMenuItem(
-            title: L10n.t("模型验真", "Model Verify", lang),
-            action: #selector(statusMenuOpenTab(_:)),
-            symbol: "checkmark.shield",
-            representedObject: "verify"
-        ))
-
-        if let b = bridge, b.installed {
+        if settings.enableBridgeModule, let b = bridge, b.installed {
             let bridgeTitle: String
             if b.needsAttentionCount > 0 {
                 bridgeTitle = L10n.t("Gemini Bridge · 待确认 \(b.needsAttentionCount)", "Gemini Bridge · \(b.needsAttentionCount) Attention", lang)
@@ -622,11 +617,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             title: updateTitle,
             action: #selector(menuCheckForUpdates),
             symbol: upd.hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle"
-        ))
-        menu.addItem(makeMenuItem(
-            title: L10n.t("更新记录…", "Release Notes…", lang),
-            action: #selector(menuOpenChangelog),
-            symbol: "doc.text"
         ))
         menu.addItem(makeMenuItem(
             title: L10n.t("关于 \(AppInfo.name) (v\(AppInfo.version))", "About \(AppInfo.name) (v\(AppInfo.version))", lang),
@@ -735,11 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             backing: .buffered,
             defer: false
         )
-        win.title = L10n.t(
-            "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台",
-            "\(AppInfo.name) v\(AppInfo.version) · Multi-Agent AI Telemetry Console",
-            currentLanguage
-        )
+        win.title = AppInfo.name
         win.minSize = NSSize(width: 920, height: 640)
         win.center()
         win.isReleasedWhenClosed = false
@@ -879,6 +865,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         bgQueue.async { [weak self] in
             self?.pushLiveUpdate()
         }
+        pushProviderIcons()
+    }
+
+    private func pushProviderIcons() {
+        let icons = AppIconResolver.shared.allDataURIs()
+        guard let data = try? encoder.encode(icons),
+              let jsStr = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript("window.__pulseReceiveProviderIcons && window.__pulseReceiveProviderIcons(\(jsStr));")
+        }
     }
 
     // MARK: - Live Push
@@ -985,7 +981,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 btn.title = " \(formatCompact(snap.overall.total))"
             }
         }
-        if mode != "icon_only", let bridge = snap.geminiBridge, bridge.installed {
+        if mode != "icon_only", snap.settings.enableBridgeModule, let bridge = snap.geminiBridge, bridge.installed {
             if bridge.needsAttentionCount > 0 {
                 btn.title += " ⚠\(bridge.needsAttentionCount)"
             } else if bridge.health?.geminiResponsive == false {
@@ -1023,7 +1019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if !snap.alerts.isEmpty {
             lines.append(L10n.t("活跃预警: \(snap.alerts.count) 项", "Active Alerts: \(snap.alerts.count)", lang))
         }
-        if let bridge = snap.geminiBridge, bridge.installed {
+        if snap.settings.enableBridgeModule, let bridge = snap.geminiBridge, bridge.installed {
             if bridge.needsAttentionCount > 0 {
                 lines.append(L10n.t("Gemini Bridge: ⚠ 待确认 \(bridge.needsAttentionCount)", "Gemini Bridge: ⚠ \(bridge.needsAttentionCount) attention", lang))
             } else if bridge.statusSummary == "offline" {
@@ -1073,15 +1069,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             currentSource = sStr
             currentHost = hStr
 
-            bgQueue.async { [weak self] in
-                guard let self = self else { return }
-                if force { _ = self.store.refreshIncremental() }
-                self.pushLiveUpdate()
+            let reqRange = currentRange
+            let reqDate = currentDate
+            let reqStart = currentStartDate
+            let reqEnd = currentEndDate
+            let reqSource = currentSource
+            let reqHost = currentHost
+
+            if force {
+                bgQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    _ = self.store.refreshIncremental()
+                    self.pushLiveUpdate()
+                }
+            } else {
+                // Fast non-blocking interactive query so switching tools/ranges never waits behind full scans
+                queryQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let loginEnabled = self.isLaunchAtLoginEnabled()
+                    let viewSnap = self.store.snapshot(
+                        range: reqRange,
+                        dateString: reqDate,
+                        startDate: reqStart,
+                        endDate: reqEnd,
+                        sourceFilter: reqSource,
+                        hostFilter: reqHost,
+                        launchAtLogin: loginEnabled
+                    )
+                    guard let data = try? self.encoder.encode(viewSnap),
+                          let jsPayload = String(data: data, encoding: .utf8) else { return }
+                    DispatchQueue.main.async {
+                        if self.webLoaded, self.mainWindow?.isVisible == true {
+                            self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
+                        }
+                    }
+                }
             }
 
         case "getDrilldown":
             guard let cid = body["conversationId"] as? String, !cid.isEmpty else { return }
-            bgQueue.async { [weak self] in
+            queryQueue.async { [weak self] in
                 guard let self = self,
                       let detail = self.store.sessionDrilldown(conversationId: cid),
                       let data = try? self.encoder.encode(detail),
@@ -1108,7 +1135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if let ns = body["notifySoundEnabled"] as? Bool { s.notifySoundEnabled = ns }
                     if let nc = (body["notifyCooldownMinutes"] as? NSNumber)?.intValue { s.notifyCooldownMinutes = nc }
                     if let ex = body["excludeVerifyProbeSessions"] as? Bool { s.excludeVerifyProbeSessions = ex }
+                    if let sv = body["showVerifyTab"] as? Bool { s.showVerifyTab = sv }
+                    if let eb = body["enableBridgeModule"] as? Bool { s.enableBridgeModule = eb }
                     if let lang = body["language"] as? String { s.language = lang }
+                    if let tm = body["themeMode"] as? String { s.themeMode = tm }
+                    if let us = body["uiStyle"] as? String { s.uiStyle = us }
                     if let uac = body["updateAutoCheck"] as? Bool { s.updateAutoCheck = uac }
                     if let uci = (body["updateCheckIntervalHours"] as? NSNumber)?.intValue { s.updateCheckIntervalHours = uci }
                     if let uch = body["updateChannel"] as? String { s.updateChannel = uch }
@@ -1116,17 +1147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if let usb = body["updateShowButton"] as? Bool { s.updateShowButton = usb }
                     if let unt = body["updateNotesTiming"] as? String { s.updateNotesTiming = unt }
                     if let udm = body["updateDownloadMirror"] as? String { s.updateDownloadMirror = udm }
+                    if let db = (body["dailyBudgetUsd"] as? NSNumber)?.doubleValue { s.dailyBudgetUsd = db }
+                    if let mb = (body["monthlyBudgetUsd"] as? NSNumber)?.doubleValue { s.monthlyBudgetUsd = mb }
                 }
                 if updated.notificationsEnabled && self.canUseUserNotifications {
                     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
                 }
                 DispatchQueue.main.async {
                     self.setupMainMenu()
-                    self.mainWindow?.title = L10n.t(
-                        "\(AppInfo.name) v\(AppInfo.version) · 全渠道 AI Coding Agent 吞吐监控台",
-                        "\(AppInfo.name) v\(AppInfo.version) · Multi-Agent AI Telemetry Console",
-                        L10n.resolve(updated.language)
-                    )
+                    self.mainWindow?.title = AppInfo.name
                 }
                 self.pushLiveUpdate()
             }
@@ -1618,6 +1647,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
 
+        case "exportConfig":
+            bgQueue.async { [weak self] in
+                guard let self = self else { return }
+                let fmt = DateFormatter()
+                fmt.locale = Locale(identifier: "en_US_POSIX")
+                fmt.dateFormat = "yyyy-MM-dd"
+                let day = fmt.string(from: Date())
+                let backup = ConfigBackupPayload(
+                    schemaVersion: 1,
+                    appVersion: AppInfo.version,
+                    exportedAt: ISO8601DateFormatter().string(from: Date()),
+                    settings: self.store.settingsStore.get(),
+                    pricingOverrides: self.store.pricing.currentOverrides()
+                )
+                let pretty = JSONEncoder()
+                pretty.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                guard let data = try? pretty.encode(backup) else { return }
+                DispatchQueue.main.async {
+                    self.saveWithPanel(
+                        defaultName: "agent-pulse-config-\(day).json",
+                        content: data,
+                        contentType: .json
+                    )
+                }
+            }
+
+        case "importConfig":
+            DispatchQueue.main.async { [weak self] in
+                self?.openConfigImportPanel()
+            }
+
+        case "getProviderIcons":
+            pushProviderIcons()
+
         case "getRepoMeta":
             let force = (body["force"] as? Bool) ?? false
             updateQueue.async { [weak self] in
@@ -1772,6 +1835,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appURL = URL(fileURLWithPath: "/Applications/Gemini.app")
         if FileManager.default.fileExists(atPath: appURL.path) {
             NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        }
+    }
+
+    private func openConfigImportPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        let handleSelection: (URL) -> Void = { [weak self] url in
+            guard let self = self else { return }
+            self.bgQueue.async {
+                let lang = self.currentLanguage
+                guard let data = try? Data(contentsOf: url),
+                      var decoded = try? JSONDecoder().decode(ConfigBackupPayload.self, from: data) else {
+                    let msg = L10n.t("配置文件格式无效，请选择有效的 AgentPulse 备份 JSON", "Invalid config backup file", lang)
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.__pulseConfigImportResult && window.__pulseConfigImportResult(false, '\(msg.replacingOccurrences(of: "'", with: "\\'"))');")
+                    }
+                    return
+                }
+                decoded.settings.sanitize()
+                let restored = self.store.settingsStore.update { $0 = decoded.settings }
+                self.store.pricing.saveOverrides(decoded.pricingOverrides)
+                DispatchQueue.main.async {
+                    self.setupMainMenu()
+                    self.mainWindow?.title = AppInfo.name
+                    let msg = L10n.t("配置与模型单价已导入并立即生效", "Settings and pricing rules imported", L10n.resolve(restored.language))
+                    self.webView?.evaluateJavaScript("window.__pulseConfigImportResult && window.__pulseConfigImportResult(true, '\(msg.replacingOccurrences(of: "'", with: "\\'"))');")
+                }
+                self.pushLiveUpdate()
+            }
+        }
+        if let win = mainWindow {
+            panel.beginSheetModal(for: win) { resp in
+                if resp == .OK, let url = panel.url {
+                    handleSelection(url)
+                }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            handleSelection(url)
         }
     }
 

@@ -100,6 +100,7 @@ public struct FileCursor {
     public var codexLastTotal: CodexTotals = CodexTotals()
     public var codexPendingTools: [String] = []
     public var codexStepCounter: Int = 0
+    public var latestCodexRateLimit: CodexRateLimitSnapshot? = nil
     // Pi rolling state
     public var piStepCounter: Int = 0
     // Gemini CLI JSONL rolling state
@@ -463,6 +464,37 @@ public enum LogParsers {
             }
 
             if topType == "event_msg" && pType == "token_count" {
+                if let rl = payload["rate_limits"] as? [String: Any] {
+                    let primary = rl["primary"] as? [String: Any]
+                    let secondary = rl["secondary"] as? [String: Any]
+                    let pUsed = (primary?["used_percent"] as? NSNumber)?.doubleValue
+                    let sUsed = (secondary?["used_percent"] as? NSNumber)?.doubleValue
+                    if pUsed != nil || sUsed != nil {
+                        let obsTs = TimestampParser.parse(obj["timestamp"] as? String) ?? Date().timeIntervalSince1970
+                        if cursor.latestCodexRateLimit == nil || obsTs >= (cursor.latestCodexRateLimit?.observedAt ?? 0) {
+                            let creditsObj = rl["credits"] as? [String: Any]
+                            let balStr: String? = {
+                                if let s = creditsObj?["balance"] as? String, !s.isEmpty { return s }
+                                if let n = creditsObj?["balance"] as? NSNumber { return String(format: "%.2f", n.doubleValue) }
+                                return nil
+                            }()
+                            let fmt = DateFormatter()
+                            fmt.dateFormat = "MM-dd HH:mm"
+                            cursor.latestCodexRateLimit = CodexRateLimitSnapshot(
+                                planType: (rl["plan_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                primaryUsedPct: pUsed,
+                                primaryWindowMinutes: (primary?["window_minutes"] as? NSNumber)?.intValue,
+                                primaryResetsAt: (primary?["resets_at"] as? NSNumber)?.doubleValue,
+                                secondaryUsedPct: sUsed,
+                                secondaryWindowMinutes: (secondary?["window_minutes"] as? NSNumber)?.intValue,
+                                secondaryResetsAt: (secondary?["resets_at"] as? NSNumber)?.doubleValue,
+                                creditsBalance: balStr,
+                                observedAt: obsTs,
+                                observedAtText: fmt.string(from: Date(timeIntervalSince1970: obsTs))
+                            )
+                        }
+                    }
+                }
                 guard let info = payload["info"] as? [String: Any],
                       let lastUsage = info["last_token_usage"] as? [String: Any] else {
                     continue

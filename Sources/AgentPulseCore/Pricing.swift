@@ -129,6 +129,12 @@ public final class PricingCatalog {
         return rows
     }
 
+    public func currentOverrides() -> [String: ModelPrice] {
+        lock.lock()
+        defer { lock.unlock() }
+        return customOverrides
+    }
+
     public func saveOverrides(_ rules: [String: ModelPrice]) {
         lock.lock()
         self.customOverrides = rules

@@ -771,9 +771,15 @@ public enum VerifyVerdictEngine {
 
         if usedOutputs < 3 || evidenceInsufficient || prob < 0.55 {
             if isMatch {
+                let detail: String
+                if usedOutputs >= 3 && prob >= 0.55 && evidenceInsufficient {
+                    detail = "Top-1 指向 \(predDisplay)（\(probPctStr)），\(usedOutputs)/3 样本有效，但 Dubias 证据分级提示边际区分度有限，建议复测确认"
+                } else {
+                    detail = "Top-1 指向 \(predDisplay)（\(probPctStr)），但有效样本 \(usedOutputs)/3 或置信度偏低，建议复测确认"
+                }
                 return (
                     .uncertain,
-                    "Top-1 指向 \(predDisplay)（\(probPctStr)），但有效样本 \(usedOutputs)/3 或置信度偏低，建议复测确认",
+                    detail,
                     true
                 )
             } else {
@@ -957,21 +963,28 @@ public enum VerifyModelCatalog {
             )
         }
 
-        // 4. AGY
+        // 4. AGY (strip effort suffix into base models so Model picker and Effort picker never duplicate)
         do {
             var list: [String] = []
             var seen: Set<String> = []
             let hist = historyByAgent["agy"] ?? []
-            for m in hist { appendUnique(m, to: &list, seen: &seen) }
+            var extractedDefaultEffort: String? = nil
+            for m in hist {
+                let sp = VerifyVerdictEngine.splitModelAndEffort(m)
+                if extractedDefaultEffort == nil, let e = sp.effort, !e.isEmpty {
+                    extractedDefaultEffort = e
+                }
+                appendUnique(sp.model.isEmpty ? m : sp.model, to: &list, seen: &seen)
+            }
             for m in [
-                "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
-                "gemini-4-hydrogen-high", "claude-opus-5-5-high", "claude-sonnet-5-5-high",
+                "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen",
+                "gemini-helium", "claude-opus-5-5", "claude-sonnet-5-5",
             ] {
                 appendUnique(m, to: &list, seen: &seen)
             }
             out["agy"] = VerifyAgentModelHint(
-                defaultModel: hist.first ?? list.first,
-                defaultEffort: nil,
+                defaultModel: list.first,
+                defaultEffort: extractedDefaultEffort ?? "high",
                 models: Array(list.prefix(30))
             )
         }
@@ -1276,13 +1289,15 @@ public final class VerifyStore {
                 if r.verdict == .matched { matchedCnt += 1 }
                 if r.verdict == .mismatch { mismatchCnt += 1 }
                 let curPred = r.topPrediction
+                let curMatchesClaimed = curPred.map { VerifyVerdictEngine.modelsMatch($0, r.normalizedClaimedModel) } ?? false
+                let isStrongVerdict = (r.verdict == .matched || r.verdict == .mismatch)
                 let drifted: Bool
-                if let p = prevPred, let c = curPred, !VerifyVerdictEngine.modelsMatch(p, c) {
+                if let p = prevPred, let c = curPred, isStrongVerdict, !VerifyVerdictEngine.modelsMatch(p, c), !curMatchesClaimed {
                     drifted = true
                 } else {
                     drifted = false
                 }
-                if let c = curPred, !c.isEmpty, r.verdict != .error {
+                if let c = curPred, !c.isEmpty, isStrongVerdict {
                     prevPred = c
                 }
                 points.append(VerifyDriftPoint(

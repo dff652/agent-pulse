@@ -316,9 +316,9 @@ public final class ModelVerifyRunner {
         let env = detectEnvironment()
         let (targetId, targetLabel, endpointHost) = resolveTargetMeta(request: request)
         let split = VerifyVerdictEngine.splitModelAndEffort(request.claimedModel)
-        let effectiveEffort = (request.effort?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? request.effort!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : split.effort
+        let explicitEffort = request.effort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveEffort = split.effort
+            ?? ((explicitEffort?.isEmpty == false) ? explicitEffort : nil)
 
         let emit: (String, Int, Int, String, Bool) -> Void = { [weak self] stage, done, total, msg, running in
             let ev = VerifyProgressEvent(
@@ -773,6 +773,41 @@ public final class ModelVerifyRunner {
         )
     }
 
+    public static func buildCLIProbeArgs(
+        kind: VerifyTargetKind,
+        model: String,
+        effort: String?,
+        prompt: String
+    ) -> [String] {
+        var args: [String] = []
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let encodedEffort = VerifyVerdictEngine.splitModelAndEffort(cleanModel).effort
+        let extraEffort = (encodedEffort == nil) ? effort?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        switch kind {
+        case .pi:
+            args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--mode", "text"]
+            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
+            if let eff = extraEffort, !eff.isEmpty { args.append(contentsOf: ["--thinking", eff]) }
+            args.append(prompt)
+        case .claude:
+            args = ["-p", "--no-session-persistence", "--tools", "", "--bare", "--output-format", "text"]
+            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
+            if let eff = extraEffort, !eff.isEmpty { args.append(contentsOf: ["--effort", eff]) }
+            args.append(prompt)
+        case .agy:
+            // agy's -p flag takes the prompt directly as its flag value; keep --output-format separate
+            args = ["--output-format", "json", "--disable-slash-commands"]
+            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
+            if let eff = extraEffort, !eff.isEmpty {
+                args.append(contentsOf: ["--effort", eff])
+            }
+            args.append("-p=\(prompt)")
+        default:
+            break
+        }
+        return args
+    }
+
     private func collectOneLocalSample(
         jobId: String,
         kind: VerifyTargetKind,
@@ -789,29 +824,12 @@ public final class ModelVerifyRunner {
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        var args: [String] = []
-        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch kind {
-        case .pi:
-            args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--mode", "text"]
-            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
-            if let eff = effort, !eff.isEmpty { args.append(contentsOf: ["--thinking", eff]) }
-            args.append(challenge.prompt)
-        case .claude:
-            args = ["-p", "--no-session-persistence", "--tools", "", "--bare", "--output-format", "text"]
-            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
-            if let eff = effort, !eff.isEmpty { args.append(contentsOf: ["--effort", eff]) }
-            args.append(challenge.prompt)
-        case .agy:
-            args = ["-p", "--output-format", "json", "--disable-slash-commands"]
-            if !cleanModel.isEmpty { args.append(contentsOf: ["--model", cleanModel]) }
-            if let eff = effort, !eff.isEmpty, !cleanModel.lowercased().hasSuffix("-\(eff.lowercased())") {
-                args.append(contentsOf: ["--effort", eff])
-            }
-            args.append(challenge.prompt)
-        default:
-            break
-        }
+        let args = Self.buildCLIProbeArgs(
+            kind: kind,
+            model: model,
+            effort: effort,
+            prompt: challenge.prompt
+        )
 
         let res = runManagedProcess(
             jobId: jobId,
