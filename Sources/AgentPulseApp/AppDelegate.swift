@@ -925,6 +925,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let selectedPopHost = popoverHost
         let resolvedLang = L10n.resolve(todayAllSnap.settings.language)
         let todayAllSources = Array(Set(todayAllSnap.bySource.map { $0.name } + todayAllSnap.billingWindows.window7d.stats.sources))
+        let allActiveBySource = todayAllSnap.livePulse.activeBySource
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.latestTodaySnapshot = todayAllSnap
@@ -933,6 +934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 with: popoverSnap,
                 agentAllHostsSummary: popoverAgentAllHostsSnap.byHost,
                 todayAllSources: todayAllSources,
+                allActiveBySource: allActiveBySource,
                 selectedSource: selectedPopSrc,
                 selectedHost: selectedPopHost,
                 lang: resolvedLang

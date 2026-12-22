@@ -1157,21 +1157,55 @@ public final class BridgeStore {
         )
     }
 
-    public func refreshUsageQuota(force: Bool = false) -> BridgeActionResult {
-        var cliArgs = ["quota", "--refresh", "--wait", "20", "--json"]
-        if force { cliArgs.append("--force") }
-        let res = runCLI(cliArgs, timeoutSec: 25.0)
-        let raw = res.stdout.isEmpty ? res.stderr : res.stdout
-        if res.exitCode == 0 {
+    public static func parseRefreshUsageQuotaResult(exitCode: Int32, stdout: String, stderr: String) -> BridgeActionResult {
+        let raw = stdout.isEmpty ? stderr : stdout
+        if exitCode == 0 {
             return BridgeActionResult(ok: true, action: "refreshUsageQuota", message: "已刷新 Gemini.app 用量限额", output: nil)
         }
-        if raw.contains("gemini_in_use") {
-            return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "Gemini.app 正在前台使用中，已跳过刷新以免打断操作", output: raw)
+        var jsonObj: [String: Any]? = nil
+        if let data = raw.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            jsonObj = parsed
+        }
+        let status = (jsonObj?["status"] as? String) ?? ""
+        let reason = (jsonObj?["reason"] as? String) ?? ""
+        let errorCode = (jsonObj?["error"] as? String) ?? ""
+        let activeTasks = (jsonObj?["activeTasks"] as? Int) ?? 0
+
+        if status == "pending" {
+            if reason == "tasks_in_flight" || activeTasks > 0 {
+                let cntPart = activeTasks > 0 ? "\(activeTasks) 个" : ""
+                return BridgeActionResult(
+                    ok: false,
+                    action: "refreshUsageQuota",
+                    message: "当前有 \(cntPart) Bridge 任务运行中，刷新已排队等待空闲自动执行（或手动打开 Gemini 设置 → 用量限额 静默同步）",
+                    output: nil
+                )
+            }
+            return BridgeActionResult(
+                ok: false,
+                action: "refreshUsageQuota",
+                message: "Gemini.app 正忙或位于前台，刷新已排队等待空闲自动执行（或手动打开 Gemini 设置 → 用量限额 静默同步）",
+                output: nil
+            )
+        }
+        if errorCode == "gemini_in_use" || raw.contains("gemini_in_use") {
+            return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "Gemini.app 正在前台使用中，已跳过刷新以免打断操作", output: nil)
+        }
+        if errorCode == "usage_quota_parse_failed" || raw.contains("usage_quota_parse_failed") {
+            return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "未能从 Gemini.app 设置窗解析到用量限额（可手动打开 Gemini 设置 → 用量限额 静默同步）", output: raw)
         }
         if raw.contains("invalid choice: 'quota'") {
             return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "本机 gemini-task-bridge 版本较旧，请先在设置页点击「升级 Bridge」", output: raw)
         }
         return BridgeActionResult(ok: false, action: "refreshUsageQuota", message: "刷新额度失败（可手动打开 Gemini 设置 → 用量限额 自动静默采集）", output: raw)
+    }
+
+    public func refreshUsageQuota(force: Bool = false) -> BridgeActionResult {
+        var cliArgs = ["quota", "--refresh", "--wait", "20", "--json"]
+        if force { cliArgs.append("--force") }
+        let res = runCLI(cliArgs, timeoutSec: 25.0)
+        return Self.parseRefreshUsageQuotaResult(exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr)
     }
 
     // MARK: - Transparent 3-Step Guided Setup & Host Registration

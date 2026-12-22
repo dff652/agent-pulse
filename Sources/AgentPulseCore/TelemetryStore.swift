@@ -88,6 +88,7 @@ public final class TelemetryStore {
     private var stepTimings: [String: StepTiming] = [:]
     private var convDbMtimes: [String: TimeInterval] = [:]
     private var convDbMaxIdx: [String: Int] = [:]
+    private var convDbPendingIdxs: [String: Set<Int>] = [:]
     private var piModelContextWindows: [String: Int64] = [:]
     private var piModelsStoreMtime: TimeInterval = 0
     private var orcaDomainDbMtime: TimeInterval = 0
@@ -397,14 +398,32 @@ public final class TelemetryStore {
                     parsed = []
                 }
                 for var rec in parsed {
+                    let prevRec = turnsByKey[rec.dedupKey]
+                    let isRewrittenTurn = (prevRec != nil && abs(prevRec!.timestamp - rec.timestamp) > 2.0)
+                    if isRewrittenTurn {
+                        stepTimings.removeValue(forKey: rec.dedupKey)
+                    }
                     if let t = stepTimings[rec.dedupKey] {
-                        if rec.durationSec == nil, let d = t.durationSec {
-                            rec.durationSec = d
-                            rec.ttftSec = t.ttftSec
-                            rec.decodeSec = t.decodeSec
+                        let tsMatches = (t.startTimestamp == nil || abs(t.startTimestamp! - rec.timestamp) <= 15.0)
+                        if tsMatches {
+                            if rec.durationSec == nil, let d = t.durationSec {
+                                rec.durationSec = d
+                                rec.ttftSec = t.ttftSec
+                                rec.decodeSec = t.decodeSec
+                            }
+                            if rec.reasoningTokens == 0, let r = t.reasoningTokens, r > 0 {
+                                rec.reasoningTokens = min(r, rec.outputTokens)
+                            }
+                        } else {
+                            // Cached timing belongs to a previous run before rewind/retry; re-read from SQLite
+                            stepTimings.removeValue(forKey: rec.dedupKey)
                         }
-                        if rec.reasoningTokens == 0, let r = t.reasoningTokens, r > 0 {
-                            rec.reasoningTokens = min(r, rec.outputTokens)
+                    }
+                    if let convDb = item.convDbPath,
+                       rec.durationSec == nil || isRewrittenTurn {
+                        let maxRead = convDbMaxIdx[convDb] ?? -1
+                        if rec.stepIndex <= maxRead || isRewrittenTurn {
+                            convDbPendingIdxs[convDb, default: []].insert(rec.stepIndex)
                         }
                     }
                     turnsByKey[rec.dedupKey] = rec
@@ -418,7 +437,8 @@ public final class TelemetryStore {
                 let dbMtime = (try? fm.attributesOfItem(atPath: convDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                 let walMtime = (try? fm.attributesOfItem(atPath: convDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                 let effectiveMtime = max(dbMtime, walMtime)
-                if convDbMtimes[convDb] != effectiveMtime {
+                let hasPending = !(convDbPendingIdxs[convDb]?.isEmpty ?? true)
+                if convDbMtimes[convDb] != effectiveMtime || hasPending {
                     let enriched = loadConversationTimingsLocked(dbPath: convDb, cid: item.cid)
                     convDbMtimes[convDb] = effectiveMtime
                     updatedTurns += enriched
@@ -842,13 +862,15 @@ public final class TelemetryStore {
         }
     }
 
-    /// Reads newly appended `steps.metadata` protobuf blobs from `<root>/conversations/<cid>.db` strictly read-only.
+    /// Reads newly appended (and any previously in-progress/rewound) `steps.metadata` protobuf blobs
+    /// from `<root>/conversations/<cid>.db` strictly read-only.
     /// Prefers `?mode=ro` (reads live WAL rows up to the latest second), falling back to `?mode=ro&immutable=1`.
     private func loadConversationTimingsLocked(dbPath: String, cid: String) -> Int {
         guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             return 0
         }
         let lastIdx = convDbMaxIdx[dbPath] ?? -1
+        var pending = convDbPendingIdxs[dbPath] ?? []
         let uris = [
             "file:\(encoded)?mode=ro",
             "file:\(encoded)?mode=ro&immutable=1",
@@ -864,39 +886,82 @@ public final class TelemetryStore {
             defer { sqlite3_close(handle) }
             sqlite3_busy_timeout(handle, 120)
 
-            let sql = "SELECT idx, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL"
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let query = stmt else {
-                continue
+            let sortedPending = pending.sorted()
+            let whereClause: String
+            if sortedPending.isEmpty {
+                whereClause = "idx > ? AND metadata IS NOT NULL"
+            } else {
+                let inList = sortedPending.map(String.init).joined(separator: ",")
+                whereClause = "(idx > ? OR idx IN (\(inList))) AND metadata IS NOT NULL"
             }
+            let sqlWithType = "SELECT idx, step_type, metadata FROM steps WHERE \(whereClause)"
+            let sqlFallback = "SELECT idx, 0, metadata FROM steps WHERE \(whereClause)"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, sqlWithType, -1, &stmt, nil) != SQLITE_OK {
+                stmt = nil
+                guard sqlite3_prepare_v2(handle, sqlFallback, -1, &stmt, nil) == SQLITE_OK else {
+                    continue
+                }
+            }
+            guard let query = stmt else { continue }
             defer { sqlite3_finalize(query) }
             sqlite3_bind_int64(query, 1, Int64(lastIdx))
 
             var maxIdx = lastIdx
             var enriched = 0
             var stepRc: Int32 = SQLITE_ROW
+            var seenInQuery: Set<Int> = []
             while true {
                 stepRc = sqlite3_step(query)
                 if stepRc != SQLITE_ROW { break }
                 let idx = Int(sqlite3_column_int64(query, 0))
+                let stepType = Int(sqlite3_column_int64(query, 1))
+                seenInQuery.insert(idx)
                 if idx > maxIdx { maxIdx = idx }
-                guard let ptr = sqlite3_column_blob(query, 1) else { continue }
-                let len = Int(sqlite3_column_bytes(query, 1))
+                guard let ptr = sqlite3_column_blob(query, 2) else { continue }
+                let len = Int(sqlite3_column_bytes(query, 2))
                 guard len > 0 else { continue }
                 let data = Data(bytes: ptr, count: len)
-                guard let timing = LogParsers.parseAntigravityStepMetadataTiming(data) else { continue }
+                let timing = LogParsers.parseAntigravityStepMetadataTiming(data)
+
+                // Non-model steps (e.g. tool calls) have step_type != 15 and no token usage (field 9).
+                // Skip them so tool-call durations never overwrite or pollute PLANNER_RESPONSE speed.
+                if stepType != 0 && stepType != 15 && !(timing?.hasTokenUsage ?? false) {
+                    pending.remove(idx)
+                    continue
+                }
+
+                // Still streaming (tDone not flushed yet): track in pending so next WAL update enriches it.
+                guard let timing = timing, let dur = timing.durationSec else {
+                    pending.insert(idx)
+                    if let r = timing?.reasoningTokens, r > 0 {
+                        let dedupKey = "agy:\(cid):\(idx)"
+                        if var rec = turnsByKey[dedupKey], rec.reasoningTokens == 0 {
+                            rec.reasoningTokens = min(r, rec.outputTokens)
+                            turnsByKey[dedupKey] = rec
+                            enriched += 1
+                        }
+                    }
+                    continue
+                }
 
                 let dedupKey = "agy:\(cid):\(idx)"
-                stepTimings[dedupKey] = timing
                 if var rec = turnsByKey[dedupKey] {
+                    // Guard against stale SQLite row right after a conversation rewind/retry
+                    if let startTs = timing.startTimestamp, abs(startTs - rec.timestamp) > 15.0 {
+                        pending.insert(idx)
+                        continue
+                    }
+                    pending.remove(idx)
+                    stepTimings[dedupKey] = timing
                     var changed = false
-                    if rec.durationSec == nil, let d = timing.durationSec {
-                        rec.durationSec = d
+                    if rec.durationSec != dur || rec.ttftSec != timing.ttftSec || rec.decodeSec != timing.decodeSec {
+                        rec.durationSec = dur
                         rec.ttftSec = timing.ttftSec
                         rec.decodeSec = timing.decodeSec
                         changed = true
                     }
-                    if rec.reasoningTokens == 0, let r = timing.reasoningTokens, r > 0 {
+                    if let r = timing.reasoningTokens, r > 0, rec.reasoningTokens == 0 {
                         rec.reasoningTokens = min(r, rec.outputTokens)
                         changed = true
                     }
@@ -904,10 +969,21 @@ public final class TelemetryStore {
                         turnsByKey[dedupKey] = rec
                         enriched += 1
                     }
+                } else {
+                    pending.remove(idx)
+                    stepTimings[dedupKey] = timing
                 }
             }
             if stepRc == SQLITE_DONE {
                 convDbMaxIdx[dbPath] = maxIdx
+                // Drop stale pending indices that disappeared or fell far behind maxIdx (abandoned/cancelled steps)
+                let minKeep = maxIdx - 60
+                pending = pending.filter { $0 >= minKeep && (seenInQuery.contains($0) || $0 > lastIdx) }
+                if pending.isEmpty {
+                    convDbPendingIdxs.removeValue(forKey: dbPath)
+                } else {
+                    convDbPendingIdxs[dbPath] = pending
+                }
                 return enriched
             }
         }
@@ -1430,6 +1506,15 @@ public final class TelemetryStore {
 
     // MARK: - Helpers
 
+    /// Guards against corrupt sub-250ms durations producing impossible 2000+ tok/s spikes.
+    public static func isSaneTimedTurn(outputTokens: Int64, durationSec: Double) -> Bool {
+        guard outputTokens > 0, durationSec >= 0.05, durationSec <= 600.0 else { return false }
+        if durationSec < 0.25 && (Double(outputTokens) / durationSec) > 2000.0 {
+            return false
+        }
+        return true
+    }
+
     private func computeLivePulse(
         allTurns: [TurnRecord],
         sourceFilter: String,
@@ -1453,39 +1538,99 @@ public final class TelemetryStore {
         var reqs5m = 0
         var buckets15 = [Int64](repeating: 0, count: 15)
 
-        // Real weighted output generation speed & TTFT over nested recent windows (2m -> 5m -> 15m)
-        var timedOut2m: Int64 = 0, timedDur2m: Double = 0, ttftSum2m: Double = 0, ttftCnt2m = 0
-        var timedOut5m: Int64 = 0, timedDur5m: Double = 0, ttftSum5m: Double = 0, ttftCnt5m = 0
-        var timedOut15m: Int64 = 0, timedDur15m: Double = 0, ttftSum15m: Double = 0, ttftCnt15m = 0
+        // Real weighted output generation speed, pure decode speed & TTFT over nested recent windows (2m -> 5m -> 15m)
+        var timedOut2m: Int64 = 0, timedDur2m: Double = 0, timedReqs2m = 0
+        var decOut2m: Int64 = 0, decDur2m: Double = 0, ttftSum2m: Double = 0, ttftCnt2m = 0
+        var timedOut5m: Int64 = 0, timedDur5m: Double = 0, timedReqs5m = 0
+        var decOut5m: Int64 = 0, decDur5m: Double = 0, ttftSum5m: Double = 0, ttftCnt5m = 0
+        var timedOut15m: Int64 = 0, timedDur15m: Double = 0, timedReqs15m = 0
+        var decOut15m: Int64 = 0, decDur15m: Double = 0, ttftSum15m: Double = 0, ttftCnt15m = 0
+
+        struct SourceLiveAcc {
+            var activeSessions: Set<String> = []
+            var rpm1m: Int = 0
+            var tpm1m: Int64 = 0
+            var out2m: Int64 = 0, dur2m: Double = 0
+            var decOut2m: Int64 = 0, decDur2m: Double = 0
+            var ttftSum2m: Double = 0, ttftCnt2m: Int = 0
+            var out5m: Int64 = 0, dur5m: Double = 0
+            var decOut5m: Int64 = 0, decDur5m: Double = 0
+            var ttftSum5m: Double = 0, ttftCnt5m: Int = 0
+        }
+        var perSourceAcc: [String: SourceLiveAcc] = [:]
 
         var activeMap: [String: (latest: TurnRecord, cost: Double)] = [:]
 
         for rec in allTurns {
             if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+            let chId = rec.source.channelId
             if rec.timestamp >= win15m && rec.timestamp <= nowTs + 5.0 {
                 let ageSec = max(0.0, nowTs - rec.timestamp)
                 let minAgo = min(14, Int(ageSec / 60.0))
                 buckets15[14 - minAgo] += rec.totalTokens
 
-                if let dur = rec.durationSec, dur >= 0.05, dur <= 600.0, rec.outputTokens > 0 {
+                if let dur = rec.durationSec, Self.isSaneTimedTurn(outputTokens: rec.outputTokens, durationSec: dur) {
+                    let saneDecode: Double? = {
+                        guard let dec = rec.decodeSec, Self.isSaneTimedTurn(outputTokens: rec.outputTokens, durationSec: dec) else {
+                            return nil
+                        }
+                        return dec
+                    }()
                     timedOut15m += rec.outputTokens
                     timedDur15m += dur
+                    timedReqs15m += 1
+                    if let dec = saneDecode {
+                        decOut15m += rec.outputTokens
+                        decDur15m += dec
+                    }
                     if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
                         ttftSum15m += ttft; ttftCnt15m += 1
                     }
                     if rec.timestamp >= win5m {
                         timedOut5m += rec.outputTokens
                         timedDur5m += dur
+                        timedReqs5m += 1
+                        if let dec = saneDecode {
+                            decOut5m += rec.outputTokens
+                            decDur5m += dec
+                        }
                         if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
                             ttftSum5m += ttft; ttftCnt5m += 1
                         }
+                        var sAcc = perSourceAcc[chId] ?? SourceLiveAcc()
+                        sAcc.out5m += rec.outputTokens
+                        sAcc.dur5m += dur
+                        if let dec = saneDecode {
+                            sAcc.decOut5m += rec.outputTokens
+                            sAcc.decDur5m += dec
+                        }
+                        if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+                            sAcc.ttftSum5m += ttft; sAcc.ttftCnt5m += 1
+                        }
+                        perSourceAcc[chId] = sAcc
                     }
                     if rec.timestamp >= activeCutoff {
                         timedOut2m += rec.outputTokens
                         timedDur2m += dur
+                        timedReqs2m += 1
+                        if let dec = saneDecode {
+                            decOut2m += rec.outputTokens
+                            decDur2m += dec
+                        }
                         if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
                             ttftSum2m += ttft; ttftCnt2m += 1
                         }
+                        var sAcc = perSourceAcc[chId] ?? SourceLiveAcc()
+                        sAcc.out2m += rec.outputTokens
+                        sAcc.dur2m += dur
+                        if let dec = saneDecode {
+                            sAcc.decOut2m += rec.outputTokens
+                            sAcc.decDur2m += dec
+                        }
+                        if let ttft = rec.ttftSec, ttft >= 0.01, ttft <= 300.0 {
+                            sAcc.ttftSum2m += ttft; sAcc.ttftCnt2m += 1
+                        }
+                        perSourceAcc[chId] = sAcc
                     }
                 }
             }
@@ -1499,9 +1644,16 @@ public final class TelemetryStore {
                     eff1m += rec.effectiveTokens
                     out1m += rec.outputTokens
                     reqs1m += 1
+                    var sAcc = perSourceAcc[chId] ?? SourceLiveAcc()
+                    sAcc.rpm1m += 1
+                    sAcc.tpm1m += rec.totalTokens
+                    perSourceAcc[chId] = sAcc
                 }
             }
             if rec.timestamp >= activeCutoff {
+                var sAcc = perSourceAcc[chId] ?? SourceLiveAcc()
+                sAcc.activeSessions.insert(rec.conversationId)
+                perSourceAcc[chId] = sAcc
                 let c = pricing.estimate(
                     model: rec.model,
                     input: rec.inputTokens,
@@ -1516,6 +1668,38 @@ public final class TelemetryStore {
                     activeMap[rec.conversationId] = (rec, c)
                 }
             }
+        }
+
+        let activeBySource: [ActiveSourcePulse] = perSourceAcc.compactMap { (chId, acc) in
+            guard !acc.activeSessions.isEmpty || acc.rpm1m > 0 else { return nil }
+            let spd: Double
+            let decSpd: Double
+            let ttft: Double
+            if acc.dur2m > 0 {
+                spd = ((Double(acc.out2m) / acc.dur2m) * 10.0).rounded() / 10.0
+                decSpd = acc.decDur2m > 0 ? ((Double(acc.decOut2m) / acc.decDur2m) * 10.0).rounded() / 10.0 : 0
+                ttft = acc.ttftCnt2m > 0 ? ((acc.ttftSum2m / Double(acc.ttftCnt2m)) * 100.0).rounded() / 100.0 : 0
+            } else if acc.dur5m > 0 {
+                spd = ((Double(acc.out5m) / acc.dur5m) * 10.0).rounded() / 10.0
+                decSpd = acc.decDur5m > 0 ? ((Double(acc.decOut5m) / acc.decDur5m) * 10.0).rounded() / 10.0 : 0
+                ttft = acc.ttftCnt5m > 0 ? ((acc.ttftSum5m / Double(acc.ttftCnt5m)) * 100.0).rounded() / 100.0 : 0
+            } else {
+                spd = 0; decSpd = 0; ttft = 0
+            }
+            return ActiveSourcePulse(
+                channelId: chId,
+                activeSessionsCount: acc.activeSessions.count,
+                liveSpeedTokPerSec: spd,
+                liveDecodeTokPerSec: decSpd,
+                liveTtftSec: ttft,
+                rpm1m: acc.rpm1m,
+                totalTpm1m: acc.tpm1m
+            )
+        }.sorted { lhs, rhs in
+            if lhs.activeSessionsCount != rhs.activeSessionsCount {
+                return lhs.activeSessionsCount > rhs.activeSessionsCount
+            }
+            return lhs.totalTpm1m > rhs.totalTpm1m
         }
 
         let activeList = activeMap.values
@@ -1540,28 +1724,40 @@ public final class TelemetryStore {
             }
 
         let liveSpeed: Double
+        let liveDecodeSpeed: Double
+        let liveTimedReqs: Int
         let liveWindow: String
         let liveTtft: Double
         if timedDur2m > 0 {
             liveSpeed = ((Double(timedOut2m) / timedDur2m) * 10.0).rounded() / 10.0
+            liveDecodeSpeed = decDur2m > 0 ? ((Double(decOut2m) / decDur2m) * 10.0).rounded() / 10.0 : 0
+            liveTimedReqs = timedReqs2m
             liveWindow = "2m"
             liveTtft = ttftCnt2m > 0 ? ((ttftSum2m / Double(ttftCnt2m)) * 100.0).rounded() / 100.0 : 0
         } else if timedDur5m > 0 {
             liveSpeed = ((Double(timedOut5m) / timedDur5m) * 10.0).rounded() / 10.0
+            liveDecodeSpeed = decDur5m > 0 ? ((Double(decOut5m) / decDur5m) * 10.0).rounded() / 10.0 : 0
+            liveTimedReqs = timedReqs5m
             liveWindow = "5m"
             liveTtft = ttftCnt5m > 0 ? ((ttftSum5m / Double(ttftCnt5m)) * 100.0).rounded() / 100.0 : 0
         } else if timedDur15m > 0 {
             liveSpeed = ((Double(timedOut15m) / timedDur15m) * 10.0).rounded() / 10.0
+            liveDecodeSpeed = decDur15m > 0 ? ((Double(decOut15m) / decDur15m) * 10.0).rounded() / 10.0 : 0
+            liveTimedReqs = timedReqs15m
             liveWindow = "15m"
             liveTtft = ttftCnt15m > 0 ? ((ttftSum15m / Double(ttftCnt15m)) * 100.0).rounded() / 100.0 : 0
         } else {
             liveSpeed = 0
+            liveDecodeSpeed = 0
+            liveTimedReqs = 0
             liveWindow = "idle"
             liveTtft = 0
         }
 
         return LivePulseSnapshot(
             liveSpeedTokPerSec: liveSpeed,
+            liveDecodeTokPerSec: liveDecodeSpeed,
+            liveTimedReqs: liveTimedReqs,
             liveSpeedWindow: liveWindow,
             liveTtftSec: liveTtft,
             totalTokPerSec1m: ((Double(tok1m) / 60.0) * 10.0).rounded() / 10.0,
@@ -1581,6 +1777,7 @@ public final class TelemetryStore {
             reqs5m: reqs5m,
             activeSessionsCount: activeMap.count,
             activeSessions: activeList,
+            activeBySource: activeBySource,
             recentMinutes15: buckets15,
             updatedAt: formatter.string(from: now)
         )
@@ -2076,7 +2273,7 @@ private struct BucketAcc {
         sources.insert(rec.source.rawValue)
         costUsd += cost.costUsd
         cacheSavedUsd += cost.cacheSavedUsd
-        if let dur = rec.durationSec, dur >= 0.05, dur <= 600.0, rec.outputTokens > 0 {
+        if let dur = rec.durationSec, TelemetryStore.isSaneTimedTurn(outputTokens: rec.outputTokens, durationSec: dur) {
             timedReqs += 1
             timedOutputTokens += rec.outputTokens
             timedDurationSec += dur

@@ -1040,7 +1040,7 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.9.0", "AppInfo.version bumped to 0.9.0")
+    expect(AppInfo.version == "0.9.1", "AppInfo.version bumped to 0.9.1")
 }
 
 // Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
@@ -1937,6 +1937,120 @@ do {
     let decodedBackup = try JSONDecoder().decode(ConfigBackupPayload.self, from: backupData)
     expect(decodedBackup.settings.themeMode == "dark" && decodedBackup.settings.uiStyle == "minimal" && decodedBackup.pricingOverrides["custom-model"]?.outputPerMillion == 8.0,
            "ConfigBackupPayload round-trips settings and pricing overrides cleanly")
+
+    // BridgeStore quota refresh result parsing (pending tasks_in_flight, legacy pending, parse_failed, ok)
+    let rPendingTasks = BridgeStore.parseRefreshUsageQuotaResult(
+        exitCode: 3,
+        stdout: #"{"ok":false,"completed":false,"requestId":"abc","status":"pending","reason":"tasks_in_flight","activeTasks":2,"queued":true}"#,
+        stderr: ""
+    )
+    expect(!rPendingTasks.ok && rPendingTasks.output == nil && rPendingTasks.message.contains("2 个") && rPendingTasks.message.contains("排队"),
+           "BridgeStore explains tasks_in_flight pending quota refresh clearly without raw JSON")
+
+    let rPendingLegacy = BridgeStore.parseRefreshUsageQuotaResult(
+        exitCode: 3,
+        stdout: #"{"ok":false,"completed":false,"requestId":"abc","status":"pending"}"#,
+        stderr: ""
+    )
+    expect(!rPendingLegacy.ok && rPendingLegacy.output == nil && rPendingLegacy.message.contains("排队"),
+           "BridgeStore handles legacy pending quota refresh gracefully")
+
+    let rParseFail = BridgeStore.parseRefreshUsageQuotaResult(
+        exitCode: 2,
+        stdout: #"{"ok":false,"completed":true,"status":"failed","error":"usage_quota_parse_failed"}"#,
+        stderr: ""
+    )
+    expect(!rParseFail.ok && rParseFail.message.contains("未能") && rParseFail.output != nil,
+           "BridgeStore surfaces usage_quota_parse_failed specifically")
+
+    let rQuotaOk = BridgeStore.parseRefreshUsageQuotaResult(exitCode: 0, stdout: #"{"ok":true}"#, stderr: "")
+    expect(rQuotaOk.ok && rQuotaOk.output == nil, "BridgeStore handles successful quota refresh")
+
+    // Speed outlier guard + AGY timing rewind & streaming accuracy test
+    expect(!TelemetryStore.isSaneTimedTurn(outputTokens: 1200, durationSec: 0.10),
+           "isSaneTimedTurn rejects corrupt sub-250ms >2000 tok/s spikes")
+    expect(TelemetryStore.isSaneTimedTurn(outputTokens: 800, durationSec: 4.0),
+           "isSaneTimedTurn accepts realistic 200 tok/s turns")
+
+    let tmpRewind = makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tmpRewind) }
+    let agyRoot = tmpRewind.appendingPathComponent(".gemini/antigravity")
+    let cidRew = "conv-rewind-1"
+    let logDir = agyRoot.appendingPathComponent("brain/\(cidRew)/.system_generated/logs")
+    let convDir = agyRoot.appendingPathComponent("conversations")
+    try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: convDir, withIntermediateDirectories: true)
+    let trURL = logDir.appendingPathComponent("transcript.jsonl")
+    let dbURL = convDir.appendingPathComponent("\(cidRew).db")
+
+    let nowSec = UInt64(Date().timeIntervalSince1970)
+    let isoFmt = ISO8601DateFormatter()
+    isoFmt.formatOptions = [.withInternetDateTime]
+
+    // Create SQLite DB where idx=10 is initially a short GENERIC tool step (step_type=5, dur=1.0s)
+    var rwDb: OpaquePointer?
+    expect(sqlite3_open(dbURL.path, &rwDb) == SQLITE_OK, "Open temp AGY SQLite DB")
+    if let h = rwDb {
+        sqlite3_exec(h, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, metadata BLOB);", nil, nil, nil)
+        let toolMeta = encodeTimestampField(fieldNum: 1, sec: nowSec - 60, nanos: 0)
+            + encodeTimestampField(fieldNum: 6, sec: nowSec - 59, nanos: 0)
+            + encodeTimestampField(fieldNum: 7, sec: nowSec - 59, nanos: 0)
+        var ins: OpaquePointer?
+        sqlite3_prepare_v2(h, "INSERT INTO steps (idx, step_type, metadata) VALUES (10, 5, ?);", -1, &ins, nil)
+        toolMeta.withUnsafeBytes { raw in
+            _ = sqlite3_bind_blob(ins, 1, raw.baseAddress, Int32(raw.count), nil)
+            _ = sqlite3_step(ins)
+        }
+        sqlite3_finalize(ins)
+        sqlite3_close(h)
+    }
+
+    // Initial scan caches DB maxIdx=10 (but must ignore step_type=5 tool step)
+    let t0Iso = isoFmt.string(from: Date(timeIntervalSince1970: Double(nowSec - 60)))
+    try (#"{"step_index":8,"created_at":"\#(t0Iso)","model":"gemini-4-neon-high","input_tokens":1000,"cache_read_tokens":9000,"output_tokens":200}"# + "\n")
+        .write(to: trURL, atomically: true, encoding: .utf8)
+
+    let emptyDir = tmpRewind.appendingPathComponent("empty")
+    try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+    let rewStore = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmpRewind),
+        settingsStore: SettingsStore(fileURL: tmpRewind.appendingPathComponent("s.json")),
+        bridgeStore: BridgeStore(paths: BridgePaths(rootURL: emptyDir)),
+        verifyStore: VerifyStore(historyURL: tmpRewind.appendingPathComponent("vh.json"), profilesURL: tmpRewind.appendingPathComponent("vp.json"), secretStore: InMemoryVerifySecretStore())
+    )
+    _ = rewStore.refreshIncremental()
+
+    // Now simulate rewind: idx=10 becomes a PLANNER_RESPONSE (step_type=15, dur=20s, ttft=15s, decode=5s, out=1000)
+    let tNewSec = nowSec - 25
+    let tNewIso = isoFmt.string(from: Date(timeIntervalSince1970: Double(tNewSec)))
+    let fhRew = try FileHandle(forWritingTo: trURL)
+    try fhRew.seekToEnd()
+    try fhRew.write(contentsOf: Data((#"{"step_index":10,"created_at":"\#(tNewIso)","model":"gemini-4-neon-high","input_tokens":1000,"cache_read_tokens":9000,"output_tokens":1000}"# + "\n").utf8))
+    try fhRew.close()
+
+    var rwDb2: OpaquePointer?
+    if sqlite3_open(dbURL.path, &rwDb2) == SQLITE_OK, let h = rwDb2 {
+        let modelMeta = encodeTimestampField(fieldNum: 1, sec: tNewSec, nanos: 0)
+            + encodeTimestampField(fieldNum: 6, sec: tNewSec + 15, nanos: 0)
+            + encodeTimestampField(fieldNum: 7, sec: tNewSec + 20, nanos: 0)
+        var upd: OpaquePointer?
+        sqlite3_prepare_v2(h, "UPDATE steps SET step_type = 15, metadata = ? WHERE idx = 10;", -1, &upd, nil)
+        modelMeta.withUnsafeBytes { raw in
+            _ = sqlite3_bind_blob(upd, 1, raw.baseAddress, Int32(raw.count), nil)
+            _ = sqlite3_step(upd)
+        }
+        sqlite3_finalize(upd)
+        sqlite3_close(h)
+    }
+
+    _ = rewStore.refreshIncremental()
+    let snapRew = rewStore.snapshot(range: .today, sourceFilter: "all", hostFilter: "all")
+    expect(abs(snapRew.livePulse.liveSpeedTokPerSec - 50.0) < 0.5,
+           "Rewound step_index=10 must re-read real 20s duration (50 tok/s), got \(snapRew.livePulse.liveSpeedTokPerSec)")
+    expect(abs(snapRew.livePulse.liveDecodeTokPerSec - 200.0) < 1.0,
+           "Live pulse computes pure post-TTFT decode speed (200 tok/s), got \(snapRew.livePulse.liveDecodeTokPerSec)")
+    expect(snapRew.livePulse.activeBySource.first?.channelId == "agy" && snapRew.livePulse.activeBySource.first?.activeSessionsCount == 1,
+           "Live pulse reports activeBySource with channelId=agy for tab breathing dots")
 } catch {
     expect(false, "UpdateEngine test threw unexpected error: \(error)")
 }

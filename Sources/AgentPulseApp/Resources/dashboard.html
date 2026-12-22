@@ -744,10 +744,25 @@ tbody tr:hover { background: var(--surface-soft); }
   padding: 12px 16px; background: var(--surface);
   font-size: 12.5px; line-height: 1.65; user-select: text;
 }
-.cl-body h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 6px; }
+.cl-body h3 {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-soft); color: var(--muted);
+  margin: 10px 0 6px;
+}
+.cl-body h3.cl-sec-add { background: var(--green-soft); color: var(--green); }
+.cl-body h3.cl-sec-chg { background: var(--accent-soft); color: var(--accent); }
+.cl-body h3.cl-sec-fix { background: var(--amber-soft); color: var(--amber); }
 .cl-body h3:first-child { margin-top: 0; }
-.cl-body ul { margin: 4px 0 8px 18px; padding: 0; }
-.cl-body li { margin-bottom: 4px; }
+.cl-body ul { margin: 4px 0 10px 18px; padding: 0; }
+.cl-body li { margin-bottom: 5px; }
+.cl-count { font-size: 11px; color: var(--muted); font-weight: 500; }
+.src-live-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--green);
+  flex-shrink: 0; animation: pulse 1.6s ease-in-out infinite;
+}
+body.style-minimal .src-live-dot { background: var(--text); opacity: .72; animation: none; }
 .cl-body code {
   background: var(--surface-soft); border: 1px solid var(--border);
   border-radius: 4px; padding: 1px 4px; font-size: 11px;
@@ -1176,7 +1191,7 @@ tbody tr:hover { background: var(--surface-soft); }
         </svg>
       </div>
       <div class="brand-title">AgentPulse</div>
-      <button type="button" class="ver-pill" id="topbarVerPill" title="查看更新记录">v0.9.0</button>
+      <button type="button" class="ver-pill" id="topbarVerPill" title="查看更新记录">v0.9.1</button>
     </div>
 
     <div class="nav-pill-bar" id="navTabs">
@@ -1692,6 +1707,7 @@ tbody tr:hover { background: var(--surface-soft); }
           <span class="panel-sub" id="brQuotaMeta" style="margin-left:8px">通过已授权 Bridge 静默被动采集 / 按需刷新</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center">
+          <span class="bridge-status-pill bs-warn hidden" id="brQuotaPendingPill"></span>
           <span class="bridge-status-pill bs-muted" id="brQuotaCredits">AI 点数 -</span>
           <button class="btn btn-sm" id="btnBrRefreshQuota" title="无任务运行时通过 Bridge 读取 Gemini.app 设置 → 用量限额（仅短暂打开设置窗，不抢任务）">↻ 刷新额度</button>
         </div>
@@ -2649,7 +2665,7 @@ tbody tr:hover { background: var(--surface-soft); }
   <div class="footer-note">
     <span id="footerTagline"></span>
     <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <a class="link-inline" id="footerVer" style="font-weight:700;color:var(--text)" title="点击查看更新记录">AgentPulse v0.9.0</a>
+      <a class="link-inline" id="footerVer" style="font-weight:700;color:var(--text)" title="点击查看更新记录">AgentPulse v0.9.1</a>
       <span>· MIT ·</span>
       <a class="link-inline" id="footerChangelog">更新记录</a>
       <button class="star-pill" id="footerStarBtn" type="button" title="前往 GitHub 为 AgentPulse 点亮 Star">
@@ -2808,7 +2824,7 @@ tbody tr:hover { background: var(--surface-soft); }
     <div class="drawer-head">
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="cl-ver-tag current" id="clDrawerVerPill">v0.9.0</span>
+          <span class="cl-ver-tag current" id="clDrawerVerPill">v0.9.1</span>
           <h3 style="margin:0;font-size:16px">AgentPulse 更新记录</h3>
         </div>
         <div class="muted" id="clDrawerSub" style="margin-top:4px;font-size:12px">内置版本变更日志（CHANGELOG.md）</div>
@@ -3172,11 +3188,19 @@ function renderSourceFilterBar() {
     ...promotedExtras.map((e) => ({ id: e.id, label: e.label, icon: providerIconHtml(e.id) })),
   ];
 
-  seg.innerHTML = visibleList.map((item) => `
-    <button class="${state.source === item.id ? "active" : ""}" data-source="${item.id}">
-      ${item.icon}<span>${esc(item.label)}</span>
+  const liveMap = state.liveActiveSourceMap || {};
+  seg.innerHTML = visibleList.map((item) => {
+    const ap = item.id !== "all" ? liveMap[item.id] : null;
+    const dot = ap ? '<span class="src-live-dot"></span>' : "";
+    const tip = ap
+      ? `${item.label} ${tr("活跃中", "live")} · ${ap.active_sessions_count} ${tr("会话", "active")}${ap.live_speed_tok_per_sec > 0 ? " · " + Math.round(ap.live_speed_tok_per_sec) + " tok/s" : ""}`
+      : item.label;
+    return `
+    <button class="${state.source === item.id ? "active" : ""}" data-source="${item.id}" title="${esc(tip)}">
+      ${item.icon}<span>${esc(item.label)}</span>${dot}
     </button>
-  `).join("");
+  `;
+  }).join("");
 
   seg.querySelectorAll("button").forEach((b) => {
     b.addEventListener("click", () => selectSourceFilter(b.dataset.source));
@@ -3955,6 +3979,8 @@ function renderAll() {
   };
 
   const liveSpd = Number(lp.live_speed_tok_per_sec || 0);
+  const liveDecSpd = Number(lp.live_decode_tok_per_sec || 0);
+  const liveTimedReqs = Number(lp.live_timed_reqs || 0);
   const avgSpd = Number(ov.avg_output_tok_per_sec || 0);
   const showLiveSpd = liveSpd > 0 ? liveSpd : avgSpd;
   const speedEl = document.getElementById("pulseSpeed");
@@ -3962,6 +3988,33 @@ function renderAll() {
     ? `${fmtRate(showLiveSpd)} tok/s${liveSpd > 0 && lp.live_speed_window && lp.live_speed_window !== "2m" ? " (" + lp.live_speed_window + ")" : (liveSpd <= 0 ? " (窗口均)" : "")}`
     : "-";
   speedEl.classList.toggle("live-accent", liveSpd > 0);
+  if (speedEl.parentElement) {
+    const activeSrcList = Array.isArray(lp.active_by_source) ? lp.active_by_source : [];
+    const srcSummary = state.source !== "all"
+      ? state.source.toUpperCase()
+      : (activeSrcList.length ? activeSrcList.map((x) => x.channel_id.toUpperCase()).join(" / ") : tr("全部渠道", "All"));
+    const decPart = liveDecSpd > 0 ? ` · ${tr("纯解码", "Decode")} ${fmtRate(liveDecSpd)} tok/s` : "";
+    const reqPart = liveTimedReqs > 0 ? ` · ${liveTimedReqs} reqs` : "";
+    speedEl.parentElement.title = liveSpd > 0
+      ? `${tr("来源", "Source")}: ${srcSummary} (${lp.live_speed_window || "2m"}${reqPart}) · ${tr("端到端", "E2E")} ${fmtRate(liveSpd)} tok/s${decPart}`
+      : tr("基于真实请求起止耗时的模型输出生成速率（Σ output ÷ Σ 请求耗时）", "Weighted model output speed (Σ output ÷ Σ duration)");
+  }
+  // Update live active provider dots on source filter bar
+  const nextLiveMap = {};
+  if (Array.isArray(lp.active_by_source)) {
+    lp.active_by_source.forEach((ap) => {
+      if (ap && ap.channel_id) nextLiveMap[ap.channel_id] = ap;
+    });
+  }
+  if (state.source === "all") {
+    state.liveActiveSourceMap = nextLiveMap;
+  } else {
+    state.liveActiveSourceMap = Object.assign({}, state.liveActiveSourceMap || {}, nextLiveMap);
+    if (!nextLiveMap[state.source] && state.liveActiveSourceMap) {
+      delete state.liveActiveSourceMap[state.source];
+    }
+  }
+  renderSourceFilterBar();
   const showTpm = (lp.total_tpm_1m > 0) ? lp.total_tpm_1m : lp.total_tpm_5m;
   document.getElementById("pulseTpmSub").textContent = lp.total_tpm_1m > 0
     ? `${fmtNum(lp.total_tpm_1m)} TPM · ${lp.rpm_1m || 0} RPM`
@@ -4580,7 +4633,7 @@ function renderBridge(b, forceConfig = false) {
   document.getElementById("brQuarantine").textContent = `隔离 ${counts.failed || 0}`;
 
   // Usage Limits Quota card
-  renderBridgeQuota(b.usage_quota);
+  renderBridgeQuota(b.usage_quota, b);
 
   // Throughput & Gemini.app Diagnostic Telemetry
   const tp = b.throughput || {};
@@ -4757,10 +4810,30 @@ function confirmRemovePair(pairId) {
 }
 window.confirmRemovePair = confirmRemovePair;
 
-function renderBridgeQuota(q) {
+function renderBridgeQuota(q, b) {
   const metaEl = document.getElementById("brQuotaMeta");
   const credEl = document.getElementById("brQuotaCredits");
+  const pendEl = document.getElementById("brQuotaPendingPill");
+  const btnEl = document.getElementById("btnBrRefreshQuota");
   const bodyEl = document.getElementById("brQuotaBody");
+  const activeSlots = (b && b.active_slots) ? b.active_slots : 0;
+  const hasPendingQuota = !!(b && Array.isArray(b.recent_controls) && b.recent_controls.some(
+    (c) => c.kind === "refresh_usage_quota" && (c.status === "inbox" || c.status === "in_flight" || c.status === "pending")
+  ));
+  if (pendEl) {
+    if (hasPendingQuota) {
+      pendEl.textContent = activeSlots > 0 ? `刷新排队中（${activeSlots} 任务运行中）` : "刷新排队等待空闲";
+      pendEl.title = "已有额度刷新在排队，待 Gemini.app 空闲后自动执行；也可直接打开 Gemini.app「设置 → 用量限额」静默同步";
+      pendEl.classList.remove("hidden");
+    } else {
+      pendEl.classList.add("hidden");
+    }
+  }
+  if (btnEl) {
+    btnEl.title = activeSlots > 0
+      ? `当前有 ${activeSlots} 个任务运行中，主动刷新会排队等待空闲；如需立刻更新，请直接打开 Gemini.app「设置 → 用量限额」自动静默同步`
+      : "无任务运行时通过 Bridge 读取 Gemini.app 设置 → 用量限额（仅短暂打开设置窗，不抢任务）";
+  }
   if (!q || (q.current_usage_pct == null && q.weekly_usage_pct == null)) {
     metaEl.textContent = "通过已授权 Bridge 静默被动采集 / 按需刷新";
     credEl.textContent = "AI 点数 -";
@@ -4962,6 +5035,25 @@ function parseChangelogReleases(md) {
   return releases;
 }
 
+function renderChangelogBodyHTML(lines) {
+  let html = renderSimpleMarkdown(lines.join("\n"));
+  html = html.replace(/<h3>([^<]+)<\/h3>/g, (_, rawTitle) => {
+    const t = rawTitle.trim();
+    const low = t.toLowerCase();
+    if (low === "added" || t === "新增") {
+      return `<h3 class="cl-sec-add">${tr("新增", "Added")}</h3>`;
+    }
+    if (low === "changed" || low === "improved" || t === "优化" || t === "变更") {
+      return `<h3 class="cl-sec-chg">${tr("优化", "Improved")}</h3>`;
+    }
+    if (low === "fixed" || t === "修复") {
+      return `<h3 class="cl-sec-fix">${tr("修复", "Fixed")}</h3>`;
+    }
+    return `<h3>${esc(t)}</h3>`;
+  });
+  return html;
+}
+
 function renderChangelogHTML(md, currentVer) {
   const releases = parseChangelogReleases(md);
   if (!releases.length) {
@@ -4972,17 +5064,19 @@ function renderChangelogHTML(md, currentVer) {
     const relNorm = rel.version.replace(/^v/i, "");
     const isCurrent = curNorm && relNorm === curNorm;
     const verLabel = rel.version.startsWith("v") ? rel.version : ("v" + rel.version);
+    const itemCount = rel.lines.filter((ln) => /^\s*-\s+/.test(ln)).length;
     return `
       <details class="cl-release" ${idx === 0 ? "open" : ""}>
         <summary>
           <span class="cl-sum-left">
             <span class="cl-ver-tag ${isCurrent ? "current" : ""}">${esc(verLabel)}</span>
-            ${isCurrent ? '<span class="chip-ok">当前版本</span>' : ""}
+            ${isCurrent ? `<span class="chip-ok">${tr("当前版本", "Current")}</span>` : ""}
             ${rel.date ? `<span class="cl-date">${esc(rel.date)}</span>` : ""}
+            ${itemCount > 0 ? `<span class="cl-count">· ${tr(`${itemCount} 项更新`, `${itemCount} changes`)}</span>` : ""}
           </span>
           <span class="cl-chev">▸</span>
         </summary>
-        <div class="cl-body">${renderSimpleMarkdown(rel.lines.join("\n"))}</div>
+        <div class="cl-body">${renderChangelogBodyHTML(rel.lines)}</div>
       </details>`;
   }).join("");
 }
@@ -5812,7 +5906,10 @@ document.getElementById("skillDrawerMask").addEventListener("click", (ev) => {
   if (ev.target.id === "skillDrawerMask") document.getElementById("skillDrawerMask").classList.add("hidden");
 });
 document.getElementById("btnBrRefreshQuota").addEventListener("click", () => {
-  showToast("正在安全刷新 Gemini.app 用量限额…");
+  const activeSlots = state.data && state.data.bridge ? (state.data.bridge.active_slots || 0) : 0;
+  showToast(activeSlots > 0
+    ? `当前有 ${activeSlots} 个任务运行中，正在排队刷新额度（也可手动打开 Gemini 设置 → 用量限额 静默同步）…`
+    : "正在安全刷新 Gemini.app 用量限额…");
   postNative({ action: "bridgeRefreshQuota", force: true });
 });
 document.getElementById("btnBrSetupRefresh").addEventListener("click", () => {

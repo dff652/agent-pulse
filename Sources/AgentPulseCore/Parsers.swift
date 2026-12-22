@@ -56,17 +56,23 @@ public struct StepTiming: Equatable {
     public var ttftSec: Double?
     public var decodeSec: Double?
     public var reasoningTokens: Int64?
+    public var startTimestamp: Double?
+    public var hasTokenUsage: Bool
 
     public init(
         durationSec: Double? = nil,
         ttftSec: Double? = nil,
         decodeSec: Double? = nil,
-        reasoningTokens: Int64? = nil
+        reasoningTokens: Int64? = nil,
+        startTimestamp: Double? = nil,
+        hasTokenUsage: Bool = false
     ) {
         self.durationSec = durationSec
         self.ttftSec = ttftSec
         self.decodeSec = decodeSec
         self.reasoningTokens = reasoningTokens
+        self.startTimestamp = startTimestamp
+        self.hasTokenUsage = hasTokenUsage
     }
 }
 
@@ -1184,6 +1190,7 @@ public enum LogParsers {
             var tFirst: Double = 0
             var tDone: Double = 0
             var reasoningTok: Int64? = nil
+            var sawTokenUsage = false
 
             while i < n {
                 guard let tag = readVarint(bytes, n, &i) else { break }
@@ -1205,6 +1212,7 @@ public enum LogParsers {
                         else if fn == 6 { tFirst = ts }
                         else if fn == 7 { tDone = ts }
                     } else if fn == 9 {
+                        sawTokenUsage = true
                         if let rt = parseProtoTokenUsageReasoning(bytes, start: i, end: i + len) {
                             reasoningTok = rt
                         }
@@ -1221,12 +1229,13 @@ public enum LogParsers {
             var duration: Double? = nil
             var ttft: Double? = nil
             var decode: Double? = nil
-            if tStart > 1_600_000_000.0, tDone > tStart {
-                let d = tDone - tStart
+            let startTs: Double? = tStart > 1_600_000_000.0 ? tStart : nil
+            if let s = startTs, tDone > s {
+                let d = tDone - s
                 if d >= 0.05 && d <= 600.0 {
                     duration = d
-                    if tFirst > tStart && tFirst <= tDone + 0.05 {
-                        let candidateTtft = tFirst - tStart
+                    if tFirst > s && tFirst <= tDone + 0.05 {
+                        let candidateTtft = tFirst - s
                         if candidateTtft >= 0.01 && candidateTtft <= 300.0 {
                             ttft = candidateTtft
                         }
@@ -1238,7 +1247,14 @@ public enum LogParsers {
             }
 
             guard duration != nil || reasoningTok != nil else { return nil }
-            return StepTiming(durationSec: duration, ttftSec: ttft, decodeSec: decode, reasoningTokens: reasoningTok)
+            return StepTiming(
+                durationSec: duration,
+                ttftSec: ttft,
+                decodeSec: decode,
+                reasoningTokens: reasoningTok,
+                startTimestamp: startTs,
+                hasTokenUsage: sawTokenUsage
+            )
         }
     }
 

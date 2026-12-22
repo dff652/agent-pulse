@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.9.0"
+    public static let version = "0.9.1"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"
@@ -63,6 +63,10 @@ public enum AgentSource: String, Codable, CaseIterable, Hashable {
         case .openCode: return "opencode"
         case .cline: return "cline"
         }
+    }
+
+    public var channelId: String {
+        family == "antigravity" ? "agy" : family
     }
 
     public var host: AgentHost {
@@ -220,9 +224,51 @@ public struct BucketStats: Codable, Equatable {
     }
 }
 
+public struct ActiveSourcePulse: Codable, Equatable {
+    public var channelId: String
+    public var activeSessionsCount: Int
+    public var liveSpeedTokPerSec: Double
+    public var liveDecodeTokPerSec: Double
+    public var liveTtftSec: Double
+    public var rpm1m: Int
+    public var totalTpm1m: Int64
+
+    public init(
+        channelId: String,
+        activeSessionsCount: Int,
+        liveSpeedTokPerSec: Double = 0,
+        liveDecodeTokPerSec: Double = 0,
+        liveTtftSec: Double = 0,
+        rpm1m: Int = 0,
+        totalTpm1m: Int64 = 0
+    ) {
+        self.channelId = channelId
+        self.activeSessionsCount = activeSessionsCount
+        self.liveSpeedTokPerSec = liveSpeedTokPerSec
+        self.liveDecodeTokPerSec = liveDecodeTokPerSec
+        self.liveTtftSec = liveTtftSec
+        self.rpm1m = rpm1m
+        self.totalTpm1m = totalTpm1m
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case channelId = "channel_id"
+        case activeSessionsCount = "active_sessions_count"
+        case liveSpeedTokPerSec = "live_speed_tok_per_sec"
+        case liveDecodeTokPerSec = "live_decode_tok_per_sec"
+        case liveTtftSec = "live_ttft_sec"
+        case rpm1m = "rpm_1m"
+        case totalTpm1m = "total_tpm_1m"
+    }
+}
+
 public struct LivePulseSnapshot: Codable, Equatable {
     /// True recent model output generation speed (Σ output / Σ request duration, tok/s)
     public var liveSpeedTokPerSec: Double
+    /// Pure post-TTFT decode speed (Σ output / Σ decodeSec, tok/s) over the same timed window
+    public var liveDecodeTokPerSec: Double
+    /// Number of timed requests backing liveSpeedTokPerSec
+    public var liveTimedReqs: Int
     /// Which recent timed window produced liveSpeedTokPerSec: "2m" | "5m" | "15m" | "idle"
     public var liveSpeedWindow: String
     /// True recent average TTFT (seconds) over the same timed window
@@ -248,11 +294,14 @@ public struct LivePulseSnapshot: Codable, Equatable {
     public var reqs5m: Int
     public var activeSessionsCount: Int
     public var activeSessions: [ActiveSessionPulse]
+    public var activeBySource: [ActiveSourcePulse]
     public var recentMinutes15: [Int64]
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
         case liveSpeedTokPerSec = "live_speed_tok_per_sec"
+        case liveDecodeTokPerSec = "live_decode_tok_per_sec"
+        case liveTimedReqs = "live_timed_reqs"
         case liveSpeedWindow = "live_speed_window"
         case liveTtftSec = "live_ttft_sec"
         case totalTokPerSec1m = "total_tok_per_sec_1m"
@@ -272,6 +321,7 @@ public struct LivePulseSnapshot: Codable, Equatable {
         case reqs5m = "reqs_5m"
         case activeSessionsCount = "active_sessions_count"
         case activeSessions = "active_sessions"
+        case activeBySource = "active_by_source"
         case recentMinutes15 = "recent_minutes_15"
         case updatedAt = "updated_at"
     }

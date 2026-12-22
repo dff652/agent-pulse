@@ -6,6 +6,7 @@ final class PopoverModel: ObservableObject {
     @Published var snap: DashboardPayload?
     @Published var agentAllHostsSummary: [NamedBucketItem] = []
     @Published var todayAllSources: [String] = []
+    @Published var allActiveBySource: [ActiveSourcePulse] = []
     @Published var selectedSource: String = "all"
     @Published var selectedHost: String = "all"
     @Published var lang: AppLanguage = .zh
@@ -65,6 +66,7 @@ final class PopoverViewController: NSViewController {
         with snap: DashboardPayload,
         agentAllHostsSummary: [NamedBucketItem],
         todayAllSources: [String],
+        allActiveBySource: [ActiveSourcePulse] = [],
         selectedSource: String,
         selectedHost: String,
         lang: AppLanguage = .zh
@@ -73,6 +75,9 @@ final class PopoverViewController: NSViewController {
         model.agentAllHostsSummary = agentAllHostsSummary
         if model.todayAllSources != todayAllSources {
             model.todayAllSources = todayAllSources
+        }
+        if model.allActiveBySource != allActiveBySource {
+            model.allActiveBySource = allActiveBySource
         }
         if model.selectedSource != selectedSource {
             model.selectedSource = selectedSource
@@ -113,6 +118,45 @@ private let HOST_OPTIONS: [ChannelOption] = [
     ChannelOption(id: "native", labelZh: "原生端", labelEn: "Native", dotColor: nil),
     ChannelOption(id: "orca", labelZh: "Orca", labelEn: "Orca", dotColor: .purple),
 ]
+
+private struct BreathingDotView: NSViewRepresentable {
+    let size: CGFloat
+    let color: NSColor
+    let animate: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        v.wantsLayer = true
+        updateLayer(v)
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        updateLayer(nsView)
+    }
+
+    private func updateLayer(_ v: NSView) {
+        guard let layer = v.layer else { return }
+        layer.cornerRadius = size / 2.0
+        layer.backgroundColor = color.cgColor
+        let key = "ap.breathing"
+        if animate {
+            if layer.animation(forKey: key) == nil {
+                let anim = CABasicAnimation(keyPath: "opacity")
+                anim.fromValue = 1.0
+                anim.toValue = 0.28
+                anim.duration = 1.4
+                anim.autoreverses = true
+                anim.repeatCount = .infinity
+                anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(anim, forKey: key)
+            }
+        } else {
+            layer.removeAnimation(forKey: key)
+            layer.opacity = 0.85
+        }
+    }
+}
 
 struct PopoverContentView: View {
     @ObservedObject var model: PopoverModel
@@ -264,12 +308,39 @@ struct PopoverContentView: View {
         }
     }
 
+    private func channelDisplayName(_ id: String) -> String {
+        if let opt = (CHANNEL_OPTIONS + EXTRA_CHANNEL_OPTIONS).first(where: { $0.id == id }) {
+            return opt.label(model.lang)
+        }
+        return id.uppercased()
+    }
+
     private var channelPicker: some View {
         let opts = visibleChannelOptions
         let compact = opts.count > 5
+        let activeMap = Dictionary(uniqueKeysWithValues: model.allActiveBySource.map { ($0.channelId, $0) })
         return HStack(spacing: compact ? 2 : 3) {
             ForEach(opts) { opt in
                 let selected = model.selectedSource == opt.id
+                let activePulse = opt.id != "all" ? activeMap[opt.id] : nil
+                let isChannelLive = activePulse != nil
+                let tabHelp: String = {
+                    guard let ap = activePulse else { return opt.label(model.lang) }
+                    var parts: [String] = [
+                        L10n.t("\(opt.label(model.lang)) 活跃中 · \(ap.activeSessionsCount) 会话", "\(opt.label(model.lang)) live · \(ap.activeSessionsCount) active", model.lang)
+                    ]
+                    if ap.liveSpeedTokPerSec > 0 {
+                        var spd = "\(formatRatePerSec(ap.liveSpeedTokPerSec)) tok/s"
+                        if ap.liveDecodeTokPerSec > 0 {
+                            spd += L10n.t("（解码 \(formatRatePerSec(ap.liveDecodeTokPerSec)) tok/s）", " (decode \(formatRatePerSec(ap.liveDecodeTokPerSec)) tok/s)", model.lang)
+                        }
+                        parts.append(spd)
+                    }
+                    if ap.rpm1m > 0 {
+                        parts.append("\(ap.rpm1m) RPM")
+                    }
+                    return parts.joined(separator: " · ")
+                }()
                 Button {
                     onSelectSource(opt.id)
                 } label: {
@@ -281,6 +352,14 @@ struct PopoverContentView: View {
                             .font(.system(size: compact ? 10 : 11, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                        if isChannelLive {
+                            BreathingDotView(
+                                size: 5.0,
+                                color: isMinimal ? NSColor.labelColor.withAlphaComponent(0.75) : NSColor.systemGreen,
+                                animate: !isMinimal
+                            )
+                            .frame(width: 5.0, height: 5.0)
+                        }
                     }
                     .foregroundColor(selected ? (isMinimal ? .primary : .accentColor) : .secondary)
                     .frame(maxWidth: .infinity)
@@ -290,6 +369,7 @@ struct PopoverContentView: View {
                     .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
                 }
                 .buttonStyle(.plain)
+                .help(tabHelp)
             }
         }
         .padding(3)
@@ -377,18 +457,62 @@ struct PopoverContentView: View {
             .frame(maxWidth: .infinity, minHeight: 94, alignment: .topLeading)
             .background(cardBackground)
 
+            let isLiveSpeed = lp.liveSpeedTokPerSec > 0
+            let showSpeed = isLiveSpeed ? lp.liveSpeedTokPerSec : ov.avgOutputTokPerSec
+            let showTtft = lp.liveTtftSec > 0 ? lp.liveTtftSec : ov.avgTtftSec
+            let activeSourcesLabel: String = {
+                if model.selectedSource != "all" {
+                    return channelDisplayName(model.selectedSource)
+                }
+                let names = lp.activeBySource.map { channelDisplayName($0.channelId) }
+                if names.isEmpty { return "" }
+                if names.count == 1 { return names[0] }
+                return "\(names[0])+\(names.count - 1)"
+            }()
+            let speedCardTooltip: String = {
+                var lines: [String] = []
+                let scopeName = model.selectedSource == "all"
+                    ? (lp.activeBySource.isEmpty ? L10n.t("全部渠道", "All Providers", model.lang) : lp.activeBySource.map { channelDisplayName($0.channelId) }.joined(separator: " / "))
+                    : channelDisplayName(model.selectedSource)
+                if isLiveSpeed {
+                    let reqPart = lp.liveTimedReqs > 0 ? L10n.t(" · \(lp.liveTimedReqs) 次请求", " · \(lp.liveTimedReqs) reqs", model.lang) : ""
+                    lines.append(L10n.t("来源：\(scopeName)（近 \(lp.liveSpeedWindow) 窗\(reqPart)）", "Source: \(scopeName) (\(lp.liveSpeedWindow) window\(reqPart))", model.lang))
+                    lines.append(L10n.t("端到端速率：\(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s（含首字等待与思考）", "End-to-end: \(formatRatePerSec(lp.liveSpeedTokPerSec)) tok/s (incl. TTFT & thinking)", model.lang))
+                    if lp.liveDecodeTokPerSec > 0 {
+                        lines.append(L10n.t("纯解码速率：\(formatRatePerSec(lp.liveDecodeTokPerSec)) tok/s（首字后吐字速率）", "Pure decode: \(formatRatePerSec(lp.liveDecodeTokPerSec)) tok/s (post-TTFT)", model.lang))
+                    }
+                    if model.selectedSource == "all" && lp.activeBySource.count > 1 {
+                        for ap in lp.activeBySource {
+                            let sp = ap.liveSpeedTokPerSec > 0 ? "\(formatRatePerSec(ap.liveSpeedTokPerSec)) tok/s" : "-"
+                            lines.append("· \(channelDisplayName(ap.channelId)): \(sp) (\(ap.activeSessionsCount)s)")
+                        }
+                    }
+                } else {
+                    lines.append(L10n.t("来源：\(scopeName) · 今日加权平均（已测 \(ov.timedReqs) 次）", "Source: \(scopeName) · Today weighted avg (\(ov.timedReqs) timed)", model.lang))
+                }
+                return lines.joined(separator: "\n")
+            }()
             VStack(alignment: .leading, spacing: 3) {
-                let isLiveSpeed = lp.liveSpeedTokPerSec > 0
-                let showSpeed = isLiveSpeed ? lp.liveSpeedTokPerSec : ov.avgOutputTokPerSec
-                let showTtft = lp.liveTtftSec > 0 ? lp.liveTtftSec : ov.avgTtftSec
-                HStack {
+                HStack(spacing: 4) {
                     Text(isLiveSpeed ? L10n.t("实时生成速率", "Live Output Speed", model.lang) : L10n.t("平均生成速率", "Avg Output Speed", model.lang))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
-                    Spacer()
+                        .lineLimit(1)
+                    if isLiveSpeed && model.selectedSource == "all" && !activeSourcesLabel.isEmpty {
+                        Text(activeSourcesLabel)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(isMinimal ? .secondary : .green)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 0.5)
+                            .background((isMinimal ? Color.primary : Color.green).opacity(0.1))
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
                     Text(showTtft > 0 ? String(format: "TTFT %.1fs", showTtft) : L10n.t("近15m波形", "15m Spark", model.lang))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor((showTtft > 0 && !isMinimal) ? .accentColor : .secondary)
+                        .lineLimit(1)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(showSpeed > 0 ? formatRatePerSec(showSpeed) : "-")
@@ -398,7 +522,12 @@ struct PopoverContentView: View {
                     Text("tok/s")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor((isLiveSpeed && !isMinimal) ? .green.opacity(0.85) : .secondary)
-                    if !isLiveSpeed && showSpeed > 0 {
+                    if isLiveSpeed && lp.liveDecodeTokPerSec > 0 && lp.liveDecodeTokPerSec > lp.liveSpeedTokPerSec * 1.15 {
+                        Text(L10n.t("解码 \(formatRatePerSec(lp.liveDecodeTokPerSec))", "dec \(formatRatePerSec(lp.liveDecodeTokPerSec))", model.lang))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    } else if !isLiveSpeed && showSpeed > 0 {
                         Text(L10n.t("(今日均)", "(avg)", model.lang))
                             .font(.system(size: 9.5))
                             .foregroundColor(.secondary)
@@ -424,6 +553,7 @@ struct PopoverContentView: View {
             .padding(10)
             .frame(maxWidth: .infinity, minHeight: 94, alignment: .topLeading)
             .background(cardBackground)
+            .help(speedCardTooltip)
         }
     }
 
