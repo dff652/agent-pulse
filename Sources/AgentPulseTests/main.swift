@@ -813,7 +813,7 @@ do {
     expect(hm.days.last?.date == dayFmt.string(from: now), "Heatmap ends on today (\(dayFmt.string(from: now))), got \(hm.days.last?.date ?? "nil")")
 
     // Summary stats (130d ago turn excluded!)
-    let expectedTotal: Int64 = 1_000 + 2_000 + 3_000 + 4_000 + (5_000 + 8_500) + (20_000 + 13_000) + 100_000
+    let expectedTotal: Int64 = [1_000, 2_000, 3_000, 4_000, 5_000, 8_500, 20_000, 13_000, 100_000].reduce(0, +)
     expect(hm.activeDays == 7, "Heatmap activeDays == 7 (130d excluded), got \(hm.activeDays)")
     expect(hm.totalTokens == expectedTotal, "Heatmap totalTokens == \(expectedTotal), got \(hm.totalTokens)")
     expect(hm.peakDate == dayFmt.string(from: now) && hm.peakTotal == 100_000, "Heatmap peak is today (100,000), got \(hm.peakDate ?? "nil") / \(hm.peakTotal)")
