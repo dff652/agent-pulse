@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-labelledby="title desc">
+  <title id="title">AgentPulse — Native macOS Multi-Agent AI Telemetry Console</title>
+  <desc id="desc">AgentPulse monitors real-time token speed, TTFT, prompt cache efficiency, 5h and 7d rolling windows, local quotas, and model verification across local AI coding agents on macOS.</desc>
+  <defs>
+    <linearGradient id="bgLight" x1="0" y1="0" x2="1200" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#EEF4FF"/>
+    </linearGradient>
+    <linearGradient id="pulseStroke" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="65%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1198" height="378" rx="24" fill="url(#bgLight)" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Left: Identity & Value -->
+  <g id="title-block" transform="translate(56, 48)">
+    <!-- Eyebrow Pill -->
+    <rect x="0" y="0" width="446" height="34" rx="17" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <circle cx="20" cy="17" r="5" fill="#10B981"/>
+    <text x="34" y="23" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600" fill="#334155">macOS 13+ · Universal · Local Read-Only</text>
+
+    <!-- Pulse Icon + Brand Title -->
+    <g transform="translate(0, 58)">
+      <rect x="0" y="4" width="52" height="52" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <path d="M9 30 H18 L23 16 L29 44 L34 30 H43" fill="none" stroke="#2563EB" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="68" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="52" font-weight="800" letter-spacing="-1.2" fill="#0F172A">AgentPulse</text>
+      <rect x="366" y="14" width="76" height="28" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+      <text x="404" y="34" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#2563EB">v0.9.0</text>
+    </g>
+
+    <!-- Plain-language Value -->
+    <text x="0" y="158" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#1E293B">原生 macOS 多 Agent AI 编程实时遥测控制台</text>
+    <text x="0" y="190" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18.5" fill="#475569">真实 tok/s · 首字延迟 TTFT · 缓存复用 · 滚动额度 · 模型验真</text>
+
+    <!-- Supported Channels Strip -->
+    <g transform="translate(0, 224)">
+      <rect x="0" y="0" width="66" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="33" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#0F172A">AGY</text>
+
+      <rect x="74" y="0" width="82" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="115" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#0F172A">Claude</text>
+
+      <rect x="164" y="0" width="80" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="204" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#0F172A">Codex</text>
+
+      <rect x="252" y="0" width="48" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="276" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#0F172A">Pi</text>
+
+      <rect x="308" y="0" width="82" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="349" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#0F172A">Gemini</text>
+
+      <rect x="398" y="0" width="164" height="34" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <text x="480" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="600" fill="#475569">OpenCode · Cline</text>
+    </g>
+
+    <!-- Trust Line -->
+    <text x="0" y="290" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#64748B">0 Cloud Uploads · 0 Extra Permissions · MIT License</text>
+  </g>
+
+  <!-- Right: Project-Native Telemetry Proof Board -->
+  <g id="project-proof" transform="translate(674, 34)">
+    <!-- macOS Menu Bar Status Pill -->
+    <rect x="218" y="0" width="252" height="34" rx="17" fill="#0F172A"/>
+    <path d="M234 17 H242 L246 9 L251 25 L255 17 H263" fill="none" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="274" y="23" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#F8FAFC">95 tok/s · LIVE 2</text>
+
+    <!-- Main Telemetry Instrument Card -->
+    <rect x="0" y="48" width="470" height="264" rx="18" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+
+    <!-- Top Dual KPIs -->
+    <g transform="translate(22, 22)">
+      <text x="0" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#64748B">实时生成速率</text>
+      <text x="0" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="34" font-weight="800" fill="#059669">95 <tspan font-size="18" font-weight="700">tok/s</tspan></text>
+      <text x="0" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#64748B">TTFT 6.2s · 640K TPM</text>
+
+      <line x1="214" y1="36" x2="214" y2="116" stroke="#E2E8F0" stroke-width="1.5"/>
+
+      <text x="236" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#64748B">缓存命中效率</text>
+      <text x="236" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="34" font-weight="800" fill="#0F172A">97.2%</text>
+      <text x="236" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600" fill="#059669">Prompt Cache 省 84%</text>
+    </g>
+
+    <!-- Token Composition Stacked Bar -->
+    <g transform="translate(22, 160)">
+      <rect x="0" y="0" width="426" height="10" rx="5" fill="#E2E8F0"/>
+      <rect x="0" y="0" width="328" height="10" rx="5" fill="#10B981"/>
+      <rect x="332" y="0" width="52" height="10" rx="3" fill="#3B82F6"/>
+      <rect x="388" y="0" width="22" height="10" rx="3" fill="#6366F1"/>
+      <rect x="414" y="0" width="12" height="10" rx="3" fill="#F59E0B"/>
+    </g>
+
+    <!-- Rolling Window + Quota Row -->
+    <g transform="translate(22, 188)">
+      <!-- Left sub-card: 5h & 7d -->
+      <rect x="0" y="0" width="206" height="96" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <text x="14" y="26" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#2563EB">5h / 7d 滚动窗</text>
+      <!-- Mini sparkline bars -->
+      <rect x="14" y="64" width="14" height="18" rx="3" fill="#93C5FD"/>
+      <rect x="34" y="54" width="14" height="28" rx="3" fill="#93C5FD"/>
+      <rect x="54" y="44" width="14" height="38" rx="3" fill="#60A5FA"/>
+      <rect x="74" y="58" width="14" height="24" rx="3" fill="#60A5FA"/>
+      <rect x="94" y="38" width="14" height="44" rx="3" fill="#2563EB"/>
+      <text x="122" y="62" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#0F172A">246M</text>
+      <text x="122" y="82" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#64748B">滚动回落</text>
+
+      <!-- Right sub-card: Local Quotas -->
+      <rect x="220" y="0" width="206" height="96" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+      <text x="234" y="26" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#0F172A">官方本地额度</text>
+      <text x="234" y="52" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#475569">Codex 5h</text>
+      <text x="412" y="52" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#0F172A">12%</text>
+      <rect x="234" y="60" width="178" height="7" rx="3.5" fill="#E2E8F0"/>
+      <rect x="234" y="60" width="26" height="7" rx="3.5" fill="#2563EB"/>
+      <text x="234" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#64748B">Gemini · 离线预算</text>
+    </g>
+  </g>
+</svg>
