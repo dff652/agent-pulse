@@ -1040,7 +1040,7 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.9.1", "AppInfo.version bumped to 0.9.1")
+    expect(AppInfo.version == "0.10.0", "AppInfo.version bumped to 0.10.0")
 }
 
 // Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
@@ -2051,6 +2051,55 @@ do {
            "Live pulse computes pure post-TTFT decode speed (200 tok/s), got \(snapRew.livePulse.liveDecodeTokPerSec)")
     expect(snapRew.livePulse.activeBySource.first?.channelId == "agy" && snapRew.livePulse.activeBySource.first?.activeSessionsCount == 1,
            "Live pulse reports activeBySource with channelId=agy for tab breathing dots")
+
+    // Fast ASCII ISO-8601 parser parity with Foundation ISO8601DateFormatter (Z, fractional, +/- offsets)
+    let isoSamples = [
+        "2026-12-25T12:34:56Z",
+        "2026-12-25T12:34:56.789Z",
+        "2026-12-25T20:34:56+08:00",
+        "2026-12-25T07:34:56.125-05:00",
+        "2024-02-29T23:59:59Z",
+    ]
+    let refIso1 = ISO8601DateFormatter(); refIso1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let refIso2 = ISO8601DateFormatter(); refIso2.formatOptions = [.withInternetDateTime]
+    for s in isoSamples {
+        let fast = TimestampParser.parseFastASCII(s)
+        let ref = (refIso1.date(from: s) ?? refIso2.date(from: s))?.timeIntervalSince1970
+        expect(fast != nil && ref != nil && abs(fast! - ref!) < 0.001, "Fast ASCII ISO parser matches ICU for \(s)")
+    }
+
+    // Persistent SQLite index round-trip: second TelemetryStore instance reloads turns without re-parsing old files
+    let rewStore2 = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmpRewind),
+        settingsStore: SettingsStore(fileURL: tmpRewind.appendingPathComponent("s.json")),
+        bridgeStore: BridgeStore(paths: BridgePaths(rootURL: emptyDir)),
+        verifyStore: VerifyStore(historyURL: tmpRewind.appendingPathComponent("vh.json"), profilesURL: tmpRewind.appendingPathComponent("vp.json"), secretStore: InMemoryVerifySecretStore())
+    )
+    let persistedSnap = rewStore2.snapshot(range: .today, sourceFilter: "all", hostFilter: "all")
+    expect(persistedSnap.overall.reqs == 2 && abs(persistedSnap.livePulse.liveSpeedTokPerSec - 50.0) < 0.5,
+           "Persisted SQLite index restores hot turns & timings immediately on cold start without re-parsing")
+    let persistedDrill = rewStore2.sessionDrilldown(conversationId: cidRew)
+    expect(persistedDrill?.turns.count == 2, "Persisted SQLite index serves sessionDrilldown immediately")
+
+    // Corrupt index.sqlite auto-recovery
+    let idxFile = tmpRewind.appendingPathComponent(".cache/agent-pulse/index-v1.sqlite")
+    try Data("NOT A SQLITE FILE".utf8).write(to: idxFile, options: .atomic)
+    let recoveredStore = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmpRewind),
+        settingsStore: SettingsStore(fileURL: tmpRewind.appendingPathComponent("s.json")),
+        bridgeStore: BridgeStore(paths: BridgePaths(rootURL: emptyDir)),
+        verifyStore: VerifyStore(historyURL: tmpRewind.appendingPathComponent("vh.json"), profilesURL: tmpRewind.appendingPathComponent("vp.json"), secretStore: InMemoryVerifySecretStore())
+    )
+    _ = recoveredStore.refreshIncremental()
+    expect(recoveredStore.snapshot(range: .today).overall.reqs == 2, "Corrupt SQLite index auto-rebuilds cleanly from source logs")
+
+    // Silent menu bar launch setting default & persistence
+    expect(AppSettings.default.launchSilentlyInMenuBar == true, "AppSettings.default.launchSilentlyInMenuBar defaults to true")
+    let silentSettingsStore = SettingsStore(fileURL: tmpRewind.appendingPathComponent("silent_settings.json"))
+    expect(silentSettingsStore.get().launchSilentlyInMenuBar == true, "Fresh SettingsStore defaults launchSilentlyInMenuBar to true")
+    _ = silentSettingsStore.update { $0.launchSilentlyInMenuBar = false }
+    let silentSettingsReload = SettingsStore(fileURL: tmpRewind.appendingPathComponent("silent_settings.json"))
+    expect(silentSettingsReload.get().launchSilentlyInMenuBar == false, "SettingsStore persists launchSilentlyInMenuBar=false across reload")
 } catch {
     expect(false, "UpdateEngine test threw unexpected error: \(error)")
 }

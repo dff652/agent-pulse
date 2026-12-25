@@ -292,4 +292,11 @@ final class AppIconResolver {
         defer { lock.unlock() }
         return cachedDataURIs ?? [:]
     }
+
+    /// Frees base64 PNG data URIs when WKWebView is torn down in background mode (rebuilt lazily on reopen).
+    func clearWebDataURIs() {
+        lock.lock()
+        cachedDataURIs = nil
+        lock.unlock()
+    }
 }

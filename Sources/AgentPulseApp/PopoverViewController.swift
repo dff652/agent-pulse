@@ -10,6 +10,7 @@ final class PopoverModel: ObservableObject {
     @Published var selectedSource: String = "all"
     @Published var selectedHost: String = "all"
     @Published var lang: AppLanguage = .zh
+    @Published var isVisible: Bool = false
 }
 
 final class PopoverViewController: NSViewController {
@@ -60,6 +61,12 @@ final class PopoverViewController: NSViewController {
         self.addChild(host)
         host.view.frame = NSRect(x: 0, y: 0, width: 416, height: 668)
         self.view = host.view
+    }
+
+    func setVisible(_ visible: Bool) {
+        if model.isVisible != visible {
+            model.isVisible = visible
+        }
     }
 
     func update(
@@ -356,7 +363,7 @@ struct PopoverContentView: View {
                             BreathingDotView(
                                 size: 5.0,
                                 color: isMinimal ? NSColor.labelColor.withAlphaComponent(0.75) : NSColor.systemGreen,
-                                animate: !isMinimal
+                                animate: !isMinimal && model.isVisible
                             )
                             .frame(width: 5.0, height: 5.0)
                         }

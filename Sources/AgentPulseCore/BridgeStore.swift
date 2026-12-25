@@ -573,8 +573,191 @@ public final class BridgeStore {
     private var cachedPairsMtime: TimeInterval = 0
     private var cachedPairsRaw: [String: Any] = [:]
     private var cachedPayloadEstTokens: [String: Int64] = [:]
-    private var cachedDiagSignature: String = ""
-    private var cachedDiagTelemetry: BridgeDiagnosticTelemetry = BridgeDiagnosticTelemetry()
+
+    // Incremental diagnostic*.log tailing state (reads only appended bytes; avoids full multi-MB re-parse)
+    private struct DiagLogCursor {
+        var fileName: String = ""
+        var inode: UInt64 = 0
+        var offset: UInt64 = 0
+        var trailing: Data = Data()
+        var toolCounts: [String: Int] = [:]
+        var toolCallTotal: Int = 0
+        var streamDurations: [Double] = []
+        var streamFrames: [Int] = []
+        var firstPacketSecs: [Double] = []
+        var rpcLatencies: [Double] = []
+        var lastStreamSec: Double? = nil
+        var lastStreamFrames: Int? = nil
+        var lastStreamRawBytes: Int? = nil
+        var overQuotaModes: Int = 0
+        var disabledModes: Int = 0
+        var smartModelSelection: Bool? = nil
+        var lastQuotaCheckAt: String? = nil
+
+        mutating func reset(fileName: String, inode: UInt64) {
+            self = DiagLogCursor(fileName: fileName, inode: inode)
+        }
+
+        mutating func ingestLineBytes(_ lineData: Data) {
+            // Fast UTF-8 byte pre-filter: ~98% of diagnostic lines match none of our 7 markers -> 0 String allocations!
+            guard Self.mightContainInterestingMarker(lineData) else { return }
+            guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { return }
+
+            if line.contains("Executing function call "),
+               let colonRange = line.range(of: "): ") {
+                let tool = line[colonRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tool.isEmpty {
+                    toolCounts[tool, default: 0] += 1
+                    toolCallTotal += 1
+                }
+                return
+            }
+
+            if line.contains("Loop exited normally after ") && line.contains("[Stream] [") {
+                if let dur = BridgeStore.extractBracketSeconds(line, marker: "[Stream] [") {
+                    streamDurations.append(dur)
+                    lastStreamSec = (dur * 10.0).rounded() / 10.0
+                }
+                if let afterRange = line.range(of: "Loop exited normally after ") {
+                    let tail = line[afterRange.upperBound...]
+                    let digits = tail.prefix { $0.isNumber }
+                    if let frames = Int(digits) {
+                        streamFrames.append(frames)
+                        lastStreamFrames = frames
+                    }
+                }
+                return
+            }
+
+            if line.contains("] RECV#1:") && line.contains("[Stream] [") {
+                if let sec = BridgeStore.extractBracketSeconds(line, marker: "[Stream] ["), sec >= 0 && sec < 120 {
+                    firstPacketSecs.append(sec)
+                }
+                return
+            }
+
+            if line.contains("isMessageTreeCompleted=true [raw=") {
+                if let r = line.range(of: "[raw=") {
+                    let tail = line[r.upperBound...]
+                    let digits = tail.prefix { $0.isNumber }
+                    if let b = Int(digits) {
+                        lastStreamRawBytes = b
+                    }
+                }
+                return
+            }
+
+            if let qRange = line.range(of: "Quota info updated, ") {
+                let tail = line[qRange.upperBound...]
+                let digits = tail.prefix { $0.isNumber }
+                if let n = Int(digits) {
+                    overQuotaModes = n
+                    lastQuotaCheckAt = BridgeStore.formatLogPrefixTimestamp(line)
+                }
+                return
+            }
+
+            if line.contains(" modes disabled") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                let digits = trimmed.prefix { $0.isNumber }
+                if let n = Int(digits) {
+                    disabledModes = n
+                }
+                return
+            }
+
+            if let sRange = line.range(of: "Smart model selection enabled: ") {
+                let v = line[sRange.upperBound...].trimmingCharacters(in: .whitespaces)
+                if v.hasPrefix("true") { smartModelSelection = true }
+                else if v.hasPrefix("false") { smartModelSelection = false }
+                return
+            }
+
+            if let lRange = line.range(of: #"latencyMs=NoPII<String>(value: ""#) {
+                let tail = line[lRange.upperBound...]
+                if let endQ = tail.firstIndex(of: "\"") {
+                    if let ms = Double(tail[..<endQ]), ms >= 0 && ms < 60_000 {
+                        rpcLatencies.append(ms)
+                        if rpcLatencies.count > 250 {
+                            rpcLatencies.removeFirst(rpcLatencies.count - 150)
+                        }
+                    }
+                }
+            }
+        }
+
+        private static let kExec = Data("Executing function call ".utf8)
+        private static let kStream = Data("[Stream] [".utf8)
+        private static let kCompleted = Data("isMessageTreeCompleted=true [raw=".utf8)
+        private static let kQuota = Data("Quota info updated, ".utf8)
+        private static let kDisabled = Data(" modes disabled".utf8)
+        private static let kSmart = Data("Smart model selection enabled: ".utf8)
+        private static let kLatency = Data("latencyMs=NoPII".utf8)
+
+        private static func mightContainInterestingMarker(_ d: Data) -> Bool {
+            if d.range(of: kLatency) != nil { return true }
+            if d.range(of: kExec) != nil { return true }
+            if d.range(of: kStream) != nil { return true }
+            if d.range(of: kCompleted) != nil { return true }
+            if d.range(of: kQuota) != nil { return true }
+            if d.range(of: kDisabled) != nil { return true }
+            if d.range(of: kSmart) != nil { return true }
+            return false
+        }
+
+        func buildTelemetry() -> BridgeDiagnosticTelemetry {
+            var out = BridgeDiagnosticTelemetry()
+            out.logAvailable = !fileName.isEmpty
+            out.latestLogFile = fileName.isEmpty ? nil : fileName
+            out.toolCallTotal = toolCallTotal
+            out.topTools = toolCounts
+                .sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
+                .prefix(10)
+                .map { ToolCountItem(name: $0.key, count: $0.value) }
+            out.streamCount = streamDurations.count
+            if !streamDurations.isEmpty {
+                let avg = streamDurations.reduce(0, +) / Double(streamDurations.count)
+                out.avgStreamSec = (avg * 10.0).rounded() / 10.0
+                out.maxStreamSec = ((streamDurations.max() ?? 0) * 10.0).rounded() / 10.0
+            }
+            if !streamFrames.isEmpty {
+                out.avgStreamFrames = streamFrames.reduce(0, +) / streamFrames.count
+            }
+            if !firstPacketSecs.isEmpty {
+                let avgFp = firstPacketSecs.reduce(0, +) / Double(firstPacketSecs.count)
+                out.avgFirstPacketSec = (avgFp * 1000.0).rounded() / 1000.0
+            }
+            out.lastStreamSec = lastStreamSec
+            out.lastStreamFrames = lastStreamFrames
+            out.lastStreamRawBytes = lastStreamRawBytes
+            if !rpcLatencies.isEmpty {
+                let recent = rpcLatencies.suffix(100)
+                let avgRpc = recent.reduce(0, +) / Double(recent.count)
+                out.avgRpcLatencyMs = avgRpc.rounded()
+                out.rpcSampleCount = recent.count
+            }
+            out.overQuotaModes = overQuotaModes
+            out.disabledModes = disabledModes
+            out.smartModelSelection = smartModelSelection
+            out.lastQuotaCheckAt = lastQuotaCheckAt
+            return out
+        }
+    }
+
+    private var diagCursor = DiagLogCursor()
+    private var cachedDiagTelemetry = BridgeDiagnosticTelemetry()
+    private var lastDiagCheckAt: TimeInterval = 0
+
+    // Short-lived BridgeSnapshot cache so multi-view ticks (todayAll / popover / dashboard) share one computation
+    private var cachedSnapshotSig: String = ""
+    private var cachedSnapshotAt: TimeInterval = 0
+    private var cachedSnapshot: BridgeSnapshot? = nil
+
+    // Cached controls & tail logs (re-read only when directory / log mtime+size changes)
+    private var cachedControlsSig: String = ""
+    private var cachedControls: [BridgeControlItem] = []
+    private var cachedLogSig: String = ""
+    private var cachedLogs: [String] = []
 
     private static let activeStatuses: Set<String> = [
         "dispatching", "in_flight", "needs_attention", "captured_to_outbox", "direct_t3_sending",
@@ -592,39 +775,84 @@ public final class BridgeStore {
         return [paths.rootURL.path]
     }
 
+    /// Cheap lock-only check for whether Bridge currently has active/queued tasks needing elapsed-time ticks.
+    public func hasActiveWork() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let snap = cachedSnapshot, snap.installed else { return false }
+        return snap.activeSlots > 0 || snap.queuedCount > 0 || snap.needsAttentionCount > 0
+    }
+
     // MARK: - Snapshot
 
     public func snapshot(now: Date = Date()) -> BridgeSnapshot {
-        let localFmt = Self.makeLocalDateTimeFormatter()
-        let nowStr = localFmt.string(from: now)
+        return autoreleasepool {
+            let nowTs = now.timeIntervalSince1970
+            let nowStr = FastTimeFormat.localDateTime(nowTs)
 
-        guard paths.isInstalled else {
-            return BridgeSnapshot(
-                installed: false,
-                rootPath: paths.rootURL.path,
-                cliPath: paths.cliURL?.path,
-                statusSummary: "uninstalled",
-                health: nil,
-                config: BridgeConfigSnapshot(),
-                counts: BridgeQueueCounts(),
-                activeSlots: 0,
-                maxParallelTasks: 1,
-                queuedCount: 0,
-                needsAttentionCount: 0,
-                statusCounts: [:],
-                throughput: BridgeThroughputSummary(),
-                diagnostics: BridgeDiagnosticTelemetry(),
-                usageQuota: nil,
-                pairs: [],
-                scopeQuotas: [],
-                activeTasks: [],
-                recentTasks: [],
-                recentControls: [],
-                recentLogs: [],
-                updatedAt: nowStr
-            )
+            guard paths.isInstalled else {
+                return BridgeSnapshot(
+                    installed: false,
+                    rootPath: paths.rootURL.path,
+                    cliPath: paths.cliURL?.path,
+                    statusSummary: "uninstalled",
+                    health: nil,
+                    config: BridgeConfigSnapshot(),
+                    counts: BridgeQueueCounts(),
+                    activeSlots: 0,
+                    maxParallelTasks: 1,
+                    queuedCount: 0,
+                    needsAttentionCount: 0,
+                    statusCounts: [:],
+                    throughput: BridgeThroughputSummary(),
+                    diagnostics: BridgeDiagnosticTelemetry(),
+                    usageQuota: nil,
+                    pairs: [],
+                    scopeQuotas: [],
+                    activeTasks: [],
+                    recentTasks: [],
+                    recentControls: [],
+                    recentLogs: [],
+                    updatedAt: nowStr
+                )
+            }
+
+            let sig = computeSnapshotSignature(nowTs: nowTs)
+            lock.lock()
+            if let cached = cachedSnapshot,
+               cachedSnapshotSig == sig,
+               abs(nowTs - cachedSnapshotAt) < 1.8 {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            let snap = buildSnapshot(now: now, nowTs: nowTs, nowStr: nowStr)
+            lock.lock()
+            cachedSnapshotSig = sig
+            cachedSnapshotAt = nowTs
+            cachedSnapshot = snap
+            lock.unlock()
+            return snap
         }
+    }
 
+    private func computeSnapshotSignature(nowTs: TimeInterval) -> String {
+        let root = paths.rootURL
+        let h = Self.fileMtimeSize(root.appendingPathComponent(".daemon_health.json"))
+        let l = Self.fileMtimeSize(root.appendingPathComponent("ledger.json"))
+        let p = Self.fileMtimeSize(root.appendingPathComponent("pairs.json"))
+        let c = Self.fileMtimeSize(root.appendingPathComponent("bridge_config.json"))
+        let q = Self.fileMtimeSize(root.appendingPathComponent(".usage_quota.json"))
+        let lg = Self.fileMtimeSize(root.appendingPathComponent("logs/bridge.log"))
+        let ci = Self.fileMtime(root.appendingPathComponent("control/inbox"))
+        let cf = Self.fileMtime(root.appendingPathComponent("control/in_flight"))
+        let cd = Self.fileMtime(root.appendingPathComponent("control/done"))
+        let secBucket = Int(nowTs / 2.0)
+        return "\(h)|\(l)|\(p)|\(c)|\(q)|\(lg)|\(Int(ci))|\(Int(cf))|\(Int(cd))|\(secBucket)"
+    }
+
+    private func buildSnapshot(now: Date, nowTs: TimeInterval, nowStr: String) -> BridgeSnapshot {
         let health = readDaemonHealth(now: now)
         let config = readConfig()
         let counts = readQueueCounts()
@@ -633,6 +861,10 @@ public final class BridgeStore {
 
         let dispatches = (ledgerDict["dispatches"] as? [String: [String: Any]]) ?? [:]
         let tasks = (ledgerDict["tasks"] as? [String: [String: Any]]) ?? [:]
+
+        // Single directory read for sent/payloads instead of N per-task fileExists syscalls
+        let payloadsDir = paths.rootURL.appendingPathComponent("sent/payloads")
+        let existingPayloadFiles = Set((try? FileManager.default.contentsOfDirectory(atPath: payloadsDir.path)) ?? [])
 
         // Build ownerScope lookup by pairId
         var scopeByPair: [String: String] = [:]
@@ -644,6 +876,7 @@ public final class BridgeStore {
 
         // Parse dispatches merged with delivery task records
         var allTaskItems: [BridgeTaskItem] = []
+        allTaskItems.reserveCapacity(dispatches.count)
         var activeByPair: [String: (taskId: String, status: String)] = [:]
         var statusCounts: [String: Int] = [:]
 
@@ -680,9 +913,13 @@ public final class BridgeStore {
             let payloadRel = (tObj?["payloadRelPath"] as? String) ?? (receipt?["payloadRelPath"] as? String)
             let hasPayload: Bool
             if let rel = payloadRel, !rel.isEmpty {
-                hasPayload = FileManager.default.fileExists(atPath: paths.rootURL.appendingPathComponent(rel).path)
+                if rel.hasPrefix("sent/payloads/") {
+                    hasPayload = existingPayloadFiles.contains(String(rel.dropFirst("sent/payloads/".count)))
+                } else {
+                    hasPayload = FileManager.default.fileExists(atPath: paths.rootURL.appendingPathComponent(rel).path)
+                }
             } else {
-                hasPayload = FileManager.default.fileExists(atPath: paths.rootURL.appendingPathComponent("sent/payloads/\(tid).json").path)
+                hasPayload = existingPayloadFiles.contains("\(tid).json")
             }
 
             let captureChannel = (tObj?["captureChannel"] as? String) ?? (receipt?["captureChannel"] as? String)
@@ -697,10 +934,10 @@ public final class BridgeStore {
                 ownerScope: scope,
                 adapter: adapter,
                 status: status,
-                createdAt: Self.formatDisplayTime(createdDate, fallback: createdAtRaw, formatter: localFmt),
-                dispatchedAt: dispatchedDate.map { localFmt.string(from: $0) },
-                completedAt: completedDate.map { localFmt.string(from: $0) },
-                updatedAt: Self.formatDisplayTime(updatedDate, fallback: updatedAtRaw, formatter: localFmt),
+                createdAt: Self.formatDisplayTimeFast(createdDate, fallback: createdAtRaw),
+                dispatchedAt: dispatchedDate.map { FastTimeFormat.localDateTime($0.timeIntervalSince1970) },
+                completedAt: completedDate.map { FastTimeFormat.localDateTime($0.timeIntervalSince1970) },
+                updatedAt: Self.formatDisplayTimeFast(updatedDate, fallback: updatedAtRaw),
                 elapsedSec: elapsed,
                 captureChannel: captureChannel,
                 messageBytes: messageBytes,
@@ -779,7 +1016,7 @@ public final class BridgeStore {
                 createdVia: (pObj["createdVia"] as? String) ?? "cli",
                 inFlightTaskId: active?.taskId,
                 inFlightStatus: active?.status,
-                updatedAt: Self.formatDisplayTime(updatedDate, fallback: updatedRaw, formatter: localFmt)
+                updatedAt: Self.formatDisplayTimeFast(updatedDate, fallback: updatedRaw)
             ))
         }
 
@@ -813,10 +1050,10 @@ public final class BridgeStore {
             statusSummary = "healthy"
         }
 
-        let recentControls = readRecentControls(localFmt: localFmt)
-        let recentLogs = readTailLines(url: paths.rootURL.appendingPathComponent("logs/bridge.log"), maxBytes: 32_768, maxLines: 80)
+        let recentControls = readRecentControlsCached()
+        let recentLogs = readTailLinesCached(url: paths.rootURL.appendingPathComponent("logs/bridge.log"), maxBytes: 32_768, maxLines: 80)
         let throughput = computeThroughput(dispatches: dispatches, tasks: tasks, now: now)
-        let diagnostics = readDiagnosticTelemetry()
+        let diagnostics = readDiagnosticTelemetry(nowTs: nowTs)
         let usageQuota = readUsageQuota(now: now)
 
         return BridgeSnapshot(
@@ -2138,8 +2375,18 @@ public final class BridgeStore {
         return max(1, Int64((cjkCount * 0.67 + otherCount * 0.25).rounded()))
     }
 
-    private func readDiagnosticTelemetry() -> BridgeDiagnosticTelemetry {
+    private func readDiagnosticTelemetry(nowTs: TimeInterval = Date().timeIntervalSince1970) -> BridgeDiagnosticTelemetry {
         guard let dir = paths.geminiDiagnosticLogsDir else { return BridgeDiagnosticTelemetry() }
+
+        // Throttle filesystem check & incremental read to once per 5 seconds (0 overhead on burst ticks)
+        lock.lock()
+        if lastDiagCheckAt > 0 && (nowTs - lastDiagCheckAt) < 5.0 {
+            let res = cachedDiagTelemetry
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: dir,
@@ -2149,173 +2396,134 @@ public final class BridgeStore {
             return BridgeDiagnosticTelemetry()
         }
 
-        let diagFiles = files
-            .filter { $0.lastPathComponent.hasPrefix("diagnostic") && $0.pathExtension == "log" }
-            .compactMap { url -> (url: URL, mtime: TimeInterval, size: UInt64)? in
-                let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                let mt = rv?.contentModificationDate?.timeIntervalSince1970 ?? 0
-                let sz = UInt64(rv?.fileSize ?? 0)
-                return (url, mt, sz)
+        var latestURL: URL? = nil
+        var latestMtime: TimeInterval = -1
+        var latestSize: UInt64 = 0
+        for url in files {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("diagnostic") && url.pathExtension == "log" else { continue }
+            let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let mt = rv?.contentModificationDate?.timeIntervalSince1970 ?? 0
+            if mt > latestMtime {
+                latestMtime = mt
+                latestSize = UInt64(rv?.fileSize ?? 0)
+                latestURL = url
             }
-            .sorted { $0.mtime > $1.mtime }
+        }
 
-        guard let latest = diagFiles.first else {
+        guard let targetURL = latestURL else {
+            lock.lock()
+            lastDiagCheckAt = nowTs
+            cachedDiagTelemetry = BridgeDiagnosticTelemetry()
+            lock.unlock()
             return BridgeDiagnosticTelemetry()
         }
 
-        let sig = "\(latest.url.lastPathComponent):\(latest.size):\(Int(latest.mtime))"
+        let attrs = try? fm.attributesOfItem(atPath: targetURL.path)
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let fileName = targetURL.lastPathComponent
+
         lock.lock()
-        if sig == cachedDiagSignature {
+        var cursor = diagCursor
+        let sameFile = (cursor.fileName == fileName && cursor.inode == inode && latestSize >= cursor.offset)
+        if sameFile && latestSize == cursor.offset {
+            lastDiagCheckAt = nowTs
             let res = cachedDiagTelemetry
             lock.unlock()
             return res
         }
         lock.unlock()
 
-        let parsed = Self.parseDiagnosticLog(url: latest.url, maxBytes: 4_194_304)
+        if !sameFile {
+            cursor.reset(fileName: fileName, inode: inode)
+            // Cap initial tail at 4 MB if opening a massive existing log for the first time
+            let maxInitial: UInt64 = 4_194_304
+            if latestSize > maxInitial {
+                cursor.offset = latestSize - maxInitial
+            }
+        }
+
+        Self.ingestDiagnosticBytes(url: targetURL, cursor: &cursor)
+        let built: BridgeDiagnosticTelemetry
+        if !cursor.trailing.isEmpty {
+            var preview = cursor
+            preview.ingestLineBytes(preview.trailing)
+            built = preview.buildTelemetry()
+        } else {
+            built = cursor.buildTelemetry()
+        }
+
         lock.lock()
-        cachedDiagSignature = sig
-        cachedDiagTelemetry = parsed
+        diagCursor = cursor
+        cachedDiagTelemetry = built
+        lastDiagCheckAt = nowTs
         lock.unlock()
-        return parsed
+        return built
+    }
+
+    private static func ingestDiagnosticBytes(url: URL, cursor: inout DiagLogCursor) {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? fh.close() }
+        do {
+            try fh.seek(toOffset: cursor.offset)
+            let newline: UInt8 = 0x0A
+            var pending = Data()
+            if !cursor.trailing.isEmpty {
+                pending.append(cursor.trailing)
+                cursor.trailing.removeAll(keepingCapacity: false)
+            }
+            while true {
+                var eof = false
+                autoreleasepool {
+                    guard let chunk = try? fh.read(upToCount: 65_536), !chunk.isEmpty else {
+                        eof = true
+                        return
+                    }
+                    cursor.offset += UInt64(chunk.count)
+                    pending.append(chunk)
+                    var start = pending.startIndex
+                    while let nl = pending[start...].firstIndex(of: newline) {
+                        if nl > start {
+                            cursor.ingestLineBytes(pending.subdata(in: start..<nl))
+                        }
+                        start = pending.index(after: nl)
+                    }
+                    if start > pending.startIndex {
+                        if start < pending.endIndex {
+                            pending = pending.subdata(in: start..<pending.endIndex)
+                        } else {
+                            pending.removeAll(keepingCapacity: true)
+                        }
+                    }
+                }
+                if eof { break }
+            }
+            if !pending.isEmpty {
+                // If line lacks trailing newline at EOF, still ingest if parsing standalone or keep in trailing
+                cursor.trailing = pending
+            }
+        } catch {
+            return
+        }
     }
 
     public static func parseDiagnosticLog(url: URL, maxBytes: Int = 4_194_304) -> BridgeDiagnosticTelemetry {
-        var out = BridgeDiagnosticTelemetry()
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return out }
-        defer { try? fh.close() }
-        let fileSize = (try? fh.seekToEnd()) ?? 0
-        guard fileSize > 0 else { return out }
-        let offset = fileSize > UInt64(maxBytes) ? fileSize - UInt64(maxBytes) : 0
-        try? fh.seek(toOffset: offset)
-        guard let data = try? fh.readToEnd(), let text = String(data: data, encoding: .utf8) else { return out }
-
-        out.logAvailable = true
-        out.latestLogFile = url.lastPathComponent
-
-        var toolCounts: [String: Int] = [:]
-        var streamDurations: [Double] = []
-        var streamFrames: [Int] = []
-        var firstPacketSecs: [Double] = []
-        var rpcLatencies: [Double] = []
-
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = String(rawLine)
-
-            // 1. Client tool calls: "Executing function call (1/1): view_file"
-            if line.contains("Executing function call "),
-               let colonRange = line.range(of: "): ") {
-                let tool = line[colonRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !tool.isEmpty {
-                    toolCounts[tool, default: 0] += 1
-                    out.toolCallTotal += 1
-                }
-                continue
-            }
-
-            // 2. Stream completion: "[Stream] [154.046s] Loop exited normally after 406 responses"
-            if line.contains("Loop exited normally after ") && line.contains("[Stream] [") {
-                if let dur = extractBracketSeconds(line, marker: "[Stream] [") {
-                    streamDurations.append(dur)
-                    out.lastStreamSec = (dur * 10.0).rounded() / 10.0
-                }
-                if let afterRange = line.range(of: "Loop exited normally after ") {
-                    let tail = line[afterRange.upperBound...]
-                    let digits = tail.prefix { $0.isNumber }
-                    if let frames = Int(digits) {
-                        streamFrames.append(frames)
-                        out.lastStreamFrames = frames
-                    }
-                }
-                continue
-            }
-
-            // 3. First packet latency: "[Stream] [0.125s] RECV#1:"
-            if line.contains("] RECV#1:") && line.contains("[Stream] [") {
-                if let sec = extractBracketSeconds(line, marker: "[Stream] ["), sec >= 0 && sec < 120 {
-                    firstPacketSecs.append(sec)
-                }
-                continue
-            }
-
-            // 4. Final stream raw payload size: "isMessageTreeCompleted=true [raw=141644B]"
-            if line.contains("isMessageTreeCompleted=true [raw=") {
-                if let r = line.range(of: "[raw=") {
-                    let tail = line[r.upperBound...]
-                    let digits = tail.prefix { $0.isNumber }
-                    if let b = Int(digits) {
-                        out.lastStreamRawBytes = b
-                    }
-                }
-                continue
-            }
-
-            // 5. Quota info: "Quota info updated, 0 modes over quota"
-            if let qRange = line.range(of: "Quota info updated, ") {
-                let tail = line[qRange.upperBound...]
-                let digits = tail.prefix { $0.isNumber }
-                if let n = Int(digits) {
-                    out.overQuotaModes = n
-                    out.lastQuotaCheckAt = formatLogPrefixTimestamp(line)
-                }
-                continue
-            }
-
-            // 6. Disabled modes: "0 modes disabled,"
-            if line.contains(" modes disabled") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                let digits = trimmed.prefix { $0.isNumber }
-                if let n = Int(digits) {
-                    out.disabledModes = n
-                }
-                continue
-            }
-
-            // 7. Smart model selection
-            if let sRange = line.range(of: "Smart model selection enabled: ") {
-                let v = line[sRange.upperBound...].trimmingCharacters(in: .whitespaces)
-                if v.hasPrefix("true") { out.smartModelSelection = true }
-                else if v.hasPrefix("false") { out.smartModelSelection = false }
-                continue
-            }
-
-            // 8. RPC latency: latencyMs=NoPII<String>(value: "174.35")
-            if let lRange = line.range(of: #"latencyMs=NoPII<String>(value: ""#) {
-                let tail = line[lRange.upperBound...]
-                if let endQ = tail.firstIndex(of: "\"") {
-                    if let ms = Double(tail[..<endQ]), ms >= 0 && ms < 60_000 {
-                        rpcLatencies.append(ms)
-                    }
-                }
-            }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return BridgeDiagnosticTelemetry()
         }
-
-        out.topTools = toolCounts
-            .sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
-            .prefix(10)
-            .map { ToolCountItem(name: $0.key, count: $0.value) }
-
-        out.streamCount = streamDurations.count
-        if !streamDurations.isEmpty {
-            let avg = streamDurations.reduce(0, +) / Double(streamDurations.count)
-            out.avgStreamSec = (avg * 10.0).rounded() / 10.0
-            out.maxStreamSec = ((streamDurations.max() ?? 0) * 10.0).rounded() / 10.0
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        guard fileSize > 0 else { return BridgeDiagnosticTelemetry() }
+        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        var cursor = DiagLogCursor(fileName: url.lastPathComponent, inode: inode)
+        if fileSize > UInt64(maxBytes) {
+            cursor.offset = fileSize - UInt64(maxBytes)
         }
-        if !streamFrames.isEmpty {
-            out.avgStreamFrames = streamFrames.reduce(0, +) / streamFrames.count
+        ingestDiagnosticBytes(url: url, cursor: &cursor)
+        if !cursor.trailing.isEmpty {
+            cursor.ingestLineBytes(cursor.trailing)
+            cursor.trailing.removeAll(keepingCapacity: false)
         }
-        if !firstPacketSecs.isEmpty {
-            let avgFp = firstPacketSecs.reduce(0, +) / Double(firstPacketSecs.count)
-            out.avgFirstPacketSec = (avgFp * 1000.0).rounded() / 1000.0
-        }
-        if !rpcLatencies.isEmpty {
-            let recent = rpcLatencies.suffix(100)
-            let avgRpc = recent.reduce(0, +) / Double(recent.count)
-            out.avgRpcLatencyMs = avgRpc.rounded()
-            out.rpcSampleCount = recent.count
-        }
-
-        return out
+        return cursor.buildTelemetry()
     }
 
     private static func extractBracketSeconds(_ line: String, marker: String) -> Double? {
@@ -2347,9 +2555,8 @@ public final class BridgeStore {
         let capturedRaw = obj["capturedAt"] as? String
         let capturedDate = capturedRaw.flatMap { Self.parseISO($0) }
         let ageSec = capturedDate.map { max(0, Int(now.timeIntervalSince($0))) }
-        let localFmt = Self.makeLocalDateTimeFormatter()
         return BridgeUsageQuota(
-            capturedAt: capturedDate.map { localFmt.string(from: $0) } ?? capturedRaw,
+            capturedAt: capturedDate.map { FastTimeFormat.localDateTime($0.timeIntervalSince1970) } ?? capturedRaw,
             capturedAgeSec: ageSec,
             source: obj["source"] as? String,
             currentUsagePct: (obj["currentUsagePct"] as? NSNumber)?.intValue,
@@ -2387,13 +2594,12 @@ public final class BridgeStore {
             isStale = true
         }
 
-        let localFmt = Self.makeLocalDateTimeFormatter()
         let startedRaw = obj["startedAt"] as? String
         return BridgeDaemonHealth(
             bridgeVersion: (obj["bridgeVersion"] as? String) ?? "unknown",
             pid: (obj["pid"] as? NSNumber)?.intValue,
-            startedAt: startedRaw.flatMap { r in Self.parseISO(r).map { localFmt.string(from: $0) } ?? r },
-            lastScanAt: lastScanDate.map { localFmt.string(from: $0) } ?? lastScanRaw,
+            startedAt: startedRaw.flatMap { r in Self.parseISO(r).map { FastTimeFormat.localDateTime($0.timeIntervalSince1970) } ?? r },
+            lastScanAt: lastScanDate.map { FastTimeFormat.localDateTime($0.timeIntervalSince1970) } ?? lastScanRaw,
             heartbeatAgeSec: ageSec,
             isStale: isStale,
             axTrusted: (obj["axTrusted"] as? Bool) ?? false,
@@ -2480,7 +2686,25 @@ public final class BridgeStore {
         return raw
     }
 
-    private func readRecentControls(localFmt: DateFormatter) -> [BridgeControlItem] {
+    private func readRecentControlsCached() -> [BridgeControlItem] {
+        let root = paths.rootURL
+        let sig = "\(Int(Self.fileMtime(root.appendingPathComponent("control/in_flight"))))|\(Int(Self.fileMtime(root.appendingPathComponent("control/inbox"))))|\(Int(Self.fileMtime(root.appendingPathComponent("control/done"))))"
+        lock.lock()
+        if !cachedControlsSig.isEmpty && cachedControlsSig == sig {
+            let res = cachedControls
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+        let fresh = readRecentControls()
+        lock.lock()
+        cachedControlsSig = sig
+        cachedControls = fresh
+        lock.unlock()
+        return fresh
+    }
+
+    private func readRecentControls() -> [BridgeControlItem] {
         let fm = FileManager.default
         var collected: [(mtime: TimeInterval, item: BridgeControlItem)] = []
         let buckets: [(dir: String, fallbackStatus: String)] = [
@@ -2513,7 +2737,7 @@ public final class BridgeStore {
                 let status = (obj["status"] as? String) ?? fallbackStatus
                 let err = obj["error"] as? String
                 let summary = Self.summarizeControl(kind: kind, obj: obj)
-                let updatedStr = localFmt.string(from: Date(timeIntervalSince1970: mt))
+                let updatedStr = FastTimeFormat.localDateTime(mt)
                 collected.append((mt, BridgeControlItem(
                     requestId: reqId,
                     kind: kind,
@@ -2572,6 +2796,23 @@ public final class BridgeStore {
         return obj
     }
 
+    private func readTailLinesCached(url: URL, maxBytes: Int, maxLines: Int) -> [String] {
+        let sig = Self.fileMtimeSize(url)
+        lock.lock()
+        if !cachedLogSig.isEmpty && cachedLogSig == sig {
+            let res = cachedLogs
+            lock.unlock()
+            return res
+        }
+        lock.unlock()
+        let lines = readTailLines(url: url, maxBytes: maxBytes, maxLines: maxLines)
+        lock.lock()
+        cachedLogSig = sig
+        cachedLogs = lines
+        lock.unlock()
+        return lines
+    }
+
     private func readTailLines(url: URL, maxBytes: Int, maxLines: Int) -> [String] {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? fh.close() }
@@ -2611,6 +2852,13 @@ public final class BridgeStore {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
     }
 
+    private static func fileMtimeSize(_ url: URL) -> String {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "0:0" }
+        let mt = Int(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 10.0)
+        let sz = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        return "\(mt):\(sz)"
+    }
+
     private static func makeLocalDateTimeFormatter() -> DateFormatter {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -2619,13 +2867,13 @@ public final class BridgeStore {
     }
 
     private static func parseISO(_ raw: String) -> Date? {
-        guard !raw.isEmpty else { return nil }
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: raw) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: raw)
+        guard let ts = TimestampParser.parse(raw) else { return nil }
+        return Date(timeIntervalSince1970: ts)
+    }
+
+    private static func formatDisplayTimeFast(_ date: Date?, fallback: String) -> String {
+        if let d = date { return FastTimeFormat.localDateTime(d.timeIntervalSince1970) }
+        return fallback
     }
 
     private static func formatDisplayTime(_ date: Date?, fallback: String, formatter: DateFormatter) -> String {

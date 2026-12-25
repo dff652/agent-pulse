@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "AgentPulse"
-    public static let version = "0.9.1"
+    public static let version = "0.10.0"
     public static let repoName = "dff652/agent-pulse"
     public static let repoURL = "https://github.com/dff652/agent-pulse"
     public static let license = "MIT"

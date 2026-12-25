@@ -1,4 +1,5 @@
 import CoreServices
+import Darwin
 import Foundation
 import SQLite3
 
@@ -80,12 +81,36 @@ public final class TelemetryStore {
     public let verifyStore: VerifyStore
 
     private let lock = NSLock()
-    private var turnsByKey: [String: TurnRecord] = [:]
+    private let indexDB: TelemetryIndexDB
+    private let hotStore = CompactHotStore()
+    private var hotWindowCutoff: TimeInterval = Date().timeIntervalSince1970 - 8.0 * 86400.0
+    public private(set) var hasWarmIndex: Bool = false
+    private var historicalWriteRevision: UInt64 = 1
+
+    // Cached historical (< hotWindowCutoff) aggregates for 16-week heatmap & monthly budget
+    private struct HistoricalAggCacheKey: Equatable {
+        var histRev: UInt64
+        var pricingRev: UInt64
+        var sourceFilter: String
+        var hostFilter: String
+        var excludeProbes: Bool
+        var excludedIdsCount: Int
+        var gridStartDay: String
+        var monthStartDay: String
+        var upperExclusiveSec: Int64
+    }
+    private struct HistoricalAggCacheValue {
+        var dayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)]
+        var monthCostUsd: Double
+    }
+    private var histAggCacheKey: HistoricalAggCacheKey? = nil
+    private var histAggCacheVal: HistoricalAggCacheValue? = nil
+
     private var fileCursors: [String: FileCursor] = [:]
     private var dbMeta: [String: (title: String, project: String)] = [:]
     private var dbMtimes: [String: TimeInterval] = [:]
-    // Per-conversation SQLite timing cache (Antigravity + Orca steps.metadata)
-    private var stepTimings: [String: StepTiming] = [:]
+    // Ephemeral unmatched step timings ONLY for steps not yet seen in transcript.jsonl (immediately evicted on match)
+    private var unmatchedStepTimings: [String: StepTiming] = [:]
     private var convDbMtimes: [String: TimeInterval] = [:]
     private var convDbMaxIdx: [String: Int] = [:]
     private var convDbPendingIdxs: [String: Set<Int>] = [:]
@@ -102,24 +127,66 @@ public final class TelemetryStore {
     private var lastBridgeSignature: String = ""
     private var latestCodexRateLimit: CodexRateLimitSnapshot? = nil
 
-    // Live watching
+    // Live watching (true path-targeted FSEvents + activity-gated decay timer + 60s safety sweep)
     private var fsStream: FSEventStreamRef?
-    private let watchQueue = DispatchQueue(label: "io.agentpulse.fsevents", qos: .utility)
+    private let watchQueue = DispatchQueue(label: "io.agentpulse.fsevents", qos: .utility, autoreleaseFrequency: .workItem)
     private var onChangeCallback: (() -> Void)?
-    private var sweepTimer: DispatchSourceTimer?
+    private var decayTimer: DispatchSourceTimer?
+    private var reconcileTimer: DispatchSourceTimer?
+    private var wasActiveOnLastTick: Bool = false
+    private var lastDiscoveryAt: TimeInterval = 0
 
     public init(
         paths: TelemetryPaths = .defaultHome(),
         pricing: PricingCatalog = PricingCatalog(),
         settingsStore: SettingsStore = SettingsStore(),
         bridgeStore: BridgeStore = BridgeStore(),
-        verifyStore: VerifyStore = VerifyStore()
+        verifyStore: VerifyStore = VerifyStore(),
+        indexDbURL: URL? = nil
     ) {
         self.paths = paths
         self.pricing = pricing
         self.settingsStore = settingsStore
         self.bridgeStore = bridgeStore
         self.verifyStore = verifyStore
+
+        let resolvedIndexURL = indexDbURL ?? paths.agyAppRoot
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(".cache/agent-pulse/index-v1.sqlite")
+        self.indexDB = TelemetryIndexDB(dbURL: resolvedIndexURL)
+
+        // Hydrate cursors & last-8-days compact hot set via streaming SQLite read (zero 35MB [TurnRecord] burst!)
+        autoreleasepool {
+            let persisted = self.indexDB.loadPersistedState()
+            self.fileCursors = persisted.fileCursors
+            self.convDbMtimes = persisted.convDbMtimes
+            self.convDbMaxIdx = persisted.convDbMaxIdx
+            self.jsonFileSignatures = persisted.jsonFileSignatures
+            self.dbMtimes = persisted.dbMtimes
+            self.dbMeta = persisted.dbMeta
+            self.openCodeDbMtime = persisted.openCodeDbMtime
+            self.orcaDomainDbMtime = persisted.orcaDomainDbMtime
+            self.piModelsStoreMtime = persisted.piModelsStoreMtime
+            self.geminiProjectsMtime = persisted.geminiProjectsMtime
+            self.latestCodexRateLimit = persisted.latestCodexRateLimit
+
+            let expectedHot = self.indexDB.countTurns(startTs: self.hotWindowCutoff)
+            self.hotStore.reserveCapacity(expectedHot)
+            self.indexDB.streamTurns(startTs: self.hotWindowCutoff, endTs: nil) { rec in
+                self.hotStore.upsert(rec)
+            }
+            self.hasWarmIndex = !self.fileCursors.isEmpty || expectedHot > 0
+            self.indexDB.releaseMemory()
+        }
+    }
+
+    /// Returns idle SQLite page caches and empty macOS malloc magazines back to the OS kernel.
+    public func releaseTransientMemory() {
+        lock.lock()
+        indexDB.releaseMemory()
+        lock.unlock()
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     deinit {
@@ -130,6 +197,12 @@ public final class TelemetryStore {
 
     @discardableResult
     public func refreshIncremental(minMtime: TimeInterval? = nil) -> Int {
+        return autoreleasepool {
+            refreshIncrementalBody(minMtime: minMtime)
+        }
+    }
+
+    private func refreshIncrementalBody(minMtime: TimeInterval? = nil) -> Int {
         let t0 = Date()
         var newlyDiscoveredFiles: [(path: String, source: AgentSource, cid: String, convDbPath: String?)] = []
         var dbsToCheck: [URL] = []
@@ -280,6 +353,14 @@ public final class TelemetryStore {
         defer { lock.unlock() }
 
         self.orcaSessionDirCount = orcaDirs
+        self.lastDiscoveryAt = Date().timeIntervalSince1970
+
+        var dirtyTurns: [TurnRecord] = []
+        var dirtyCursors: [FileCursor] = []
+        var dirtyConvDbStates: [(dbPath: String, mtime: TimeInterval, maxIdx: Int)] = []
+        var dirtyKvMtimes: [(key: String, mtime: TimeInterval, size: UInt64)] = []
+        var dirtyDbMeta: [(cid: String, title: String, project: String)] = []
+        var codexRateLimitChanged = false
 
         // Refresh Gemini CLI projects.json hash -> workspace path mapping when changed
         if fm.fileExists(atPath: paths.geminiCliProjectsFile.path) {
@@ -287,6 +368,7 @@ public final class TelemetryStore {
             if geminiProjectsMtime != mtime {
                 geminiProjectsMtime = mtime
                 loadGeminiProjectsLocked(url: paths.geminiCliProjectsFile)
+                dirtyKvMtimes.append(("gemini_projects", mtime, 0))
             }
         }
 
@@ -297,6 +379,7 @@ public final class TelemetryStore {
             if piModelsStoreMtime != mtime {
                 piModelsStoreMtime = mtime
                 loadPiModelsStoreLocked(url: piModelsURL)
+                dirtyKvMtimes.append(("pi_models_store", mtime, 0))
             }
         }
 
@@ -311,6 +394,7 @@ public final class TelemetryStore {
                 orcaDomainDbMtime = effectiveMtime
                 let prevCount = orcaPiSessionPaths.count
                 loadOrcaDomainAttributionLocked(dbPath: orcaDbPath)
+                dirtyKvMtimes.append(("orca_domain_db", effectiveMtime, 0))
                 if orcaPiSessionPaths.count != prevCount {
                     orcaAttributionUpdated = true
                 }
@@ -318,13 +402,15 @@ public final class TelemetryStore {
         }
 
         // Load SQLite metadata only when DB mtime changed
-        var metaUpdated = false
+        var changedMetaCids: [(cid: String, title: String, project: String)] = []
         for dbURL in dbsToCheck {
             let mtime = (try? fm.attributesOfItem(atPath: dbURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             if dbMtimes[dbURL.path] != mtime {
                 dbMtimes[dbURL.path] = mtime
-                loadSQLiteMetadataLocked(dbURL: dbURL)
-                metaUpdated = true
+                let changed = loadSQLiteMetadataLocked(dbURL: dbURL)
+                changedMetaCids.append(contentsOf: changed)
+                dirtyDbMeta.append(contentsOf: changed)
+                dirtyKvMtimes.append(("db:\(dbURL.path)", mtime, 0))
             }
         }
 
@@ -334,144 +420,52 @@ public final class TelemetryStore {
                 let mtime = (try? fm.attributesOfItem(atPath: item.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                 if mtime < cutoff { continue }
             }
-            var cursor: FileCursor
-            if let existing = fileCursors[item.path] {
-                cursor = existing
-                // Refresh title/project from updated DB metadata for Antigravity conversations
-                if item.source.family == "antigravity", let m = dbMeta[item.cid] {
-                    cursor.title = m.title
-                    cursor.project = m.project
-                }
-                if cursor.source == .pi && isOrcaPiSessionPath(item.path) {
-                    cursor.source = .piOrca
-                }
-                if cursor.source == .geminiCli && cursor.project == "(无工作区)" {
-                    let projHash = URL(fileURLWithPath: item.path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
-                    if let mapped = geminiProjectMap[projHash], !mapped.isEmpty {
-                        cursor.project = extractProjectName(from: mapped)
-                    }
-                }
-            } else {
-                let m = dbMeta[item.cid]
-                let defaultProj: String
-                if item.source.family == "claude" {
-                    defaultProj = inferClaudeProjectFromPath(item.path)
-                } else if item.source == .geminiCli {
-                    let projHash = URL(fileURLWithPath: item.path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
-                    defaultProj = geminiProjectMap[projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
-                } else {
-                    defaultProj = "(无工作区)"
-                }
-                var initialSource = item.source
-                if initialSource == .pi && isOrcaPiSessionPath(item.path) {
-                    initialSource = .piOrca
-                }
-                cursor = FileCursor(
-                    path: item.path,
-                    source: initialSource,
-                    conversationId: item.cid,
-                    project: m?.project ?? defaultProj,
-                    title: m?.title ?? String(item.cid.prefix(8))
+            updatedTurns += ingestSingleLogFileLocked(
+                path: item.path,
+                source: item.source,
+                cid: item.cid,
+                convDbPath: item.convDbPath,
+                dirtyTurns: &dirtyTurns,
+                dirtyCursors: &dirtyCursors,
+                dirtyConvDbStates: &dirtyConvDbStates,
+                codexRateLimitChanged: &codexRateLimitChanged
+            )
+            // Flush SQLite batch every 4,000 turns during initial bulk cold ingest to keep peak RAM tiny (<20 MB)
+            if dirtyTurns.count >= 4000 {
+                flushDirtyStateLocked(
+                    dirtyTurns: &dirtyTurns,
+                    dirtyCursors: &dirtyCursors,
+                    dirtyConvDbStates: &dirtyConvDbStates,
+                    dirtyKvMtimes: &dirtyKvMtimes,
+                    dirtyDbMeta: &dirtyDbMeta,
+                    codexRateLimitChanged: &codexRateLimitChanged
                 )
-            }
-
-            let lines = LogParsers.readAppendedLines(cursor: &cursor)
-            if !lines.isEmpty {
-                let parsed: [TurnRecord]
-                switch item.source.family {
-                case "antigravity":
-                    parsed = LogParsers.parseAntigravityLines(lines, cursor: &cursor)
-                case "claude":
-                    parsed = LogParsers.parseClaudeLines(lines, cursor: &cursor)
-                case "codex":
-                    parsed = LogParsers.parseCodexLines(lines, cursor: &cursor)
-                    if let rl = cursor.latestCodexRateLimit {
-                        if self.latestCodexRateLimit == nil || rl.observedAt >= (self.latestCodexRateLimit?.observedAt ?? 0) {
-                            self.latestCodexRateLimit = rl
-                        }
-                    }
-                case "pi":
-                    parsed = LogParsers.parsePiLines(lines, cursor: &cursor, modelContextWindows: piModelContextWindows)
-                case "gemini-cli":
-                    parsed = LogParsers.parseGeminiCliLines(lines, cursor: &cursor, projectMap: geminiProjectMap)
-                default:
-                    parsed = []
-                }
-                for var rec in parsed {
-                    let prevRec = turnsByKey[rec.dedupKey]
-                    let isRewrittenTurn = (prevRec != nil && abs(prevRec!.timestamp - rec.timestamp) > 2.0)
-                    if isRewrittenTurn {
-                        stepTimings.removeValue(forKey: rec.dedupKey)
-                    }
-                    if let t = stepTimings[rec.dedupKey] {
-                        let tsMatches = (t.startTimestamp == nil || abs(t.startTimestamp! - rec.timestamp) <= 15.0)
-                        if tsMatches {
-                            if rec.durationSec == nil, let d = t.durationSec {
-                                rec.durationSec = d
-                                rec.ttftSec = t.ttftSec
-                                rec.decodeSec = t.decodeSec
-                            }
-                            if rec.reasoningTokens == 0, let r = t.reasoningTokens, r > 0 {
-                                rec.reasoningTokens = min(r, rec.outputTokens)
-                            }
-                        } else {
-                            // Cached timing belongs to a previous run before rewind/retry; re-read from SQLite
-                            stepTimings.removeValue(forKey: rec.dedupKey)
-                        }
-                    }
-                    if let convDb = item.convDbPath,
-                       rec.durationSec == nil || isRewrittenTurn {
-                        let maxRead = convDbMaxIdx[convDb] ?? -1
-                        if rec.stepIndex <= maxRead || isRewrittenTurn {
-                            convDbPendingIdxs[convDb, default: []].insert(rec.stepIndex)
-                        }
-                    }
-                    turnsByKey[rec.dedupKey] = rec
-                    updatedTurns += 1
-                }
-            }
-            fileCursors[item.path] = cursor
-
-            // Incrementally enrich Antigravity / Orca turns with nanosecond timing from conversations/<cid>.db
-            if let convDb = item.convDbPath {
-                let dbMtime = (try? fm.attributesOfItem(atPath: convDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                let walMtime = (try? fm.attributesOfItem(atPath: convDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                let effectiveMtime = max(dbMtime, walMtime)
-                let hasPending = !(convDbPendingIdxs[convDb]?.isEmpty ?? true)
-                if convDbMtimes[convDb] != effectiveMtime || hasPending {
-                    let enriched = loadConversationTimingsLocked(dbPath: convDb, cid: item.cid)
-                    convDbMtimes[convDb] = effectiveMtime
-                    updatedTurns += enriched
-                }
             }
         }
 
-        // Backfill project/title into already-parsed AGY turns when SQLite metadata updates
-        if metaUpdated {
-            for (k, var rec) in turnsByKey where rec.source.family == "antigravity" {
-                if let m = dbMeta[rec.conversationId] {
-                    if rec.title != m.title || rec.project != m.project {
-                        rec.title = m.title
-                        rec.project = m.project
-                        turnsByKey[k] = rec
-                    }
-                }
+        // Backfill project/title ONLY for sessions whose metadata actually changed (O(changed) instead of O(75K))
+        if !changedMetaCids.isEmpty {
+            indexDB.beginTransaction()
+            for m in changedMetaCids {
+                hotStore.backfillSessionMeta(cid: m.cid, title: m.title, project: m.project)
+                indexDB.backfillSessionMeta(cid: m.cid, title: m.title, project: m.project)
             }
+            indexDB.commitTransaction()
+            historicalWriteRevision &+= 1
         }
 
         // Backfill Pi -> Pi Orca source attribution when Orca domain DB records arrive after initial file scan
         if orcaAttributionUpdated {
             var orcaPiCids: Set<String> = []
-            for (path, cursor) in fileCursors where cursor.source == .piOrca {
+            for (_, cursor) in fileCursors where cursor.source == .piOrca {
                 orcaPiCids.insert(cursor.conversationId)
-                _ = path
             }
             if !orcaPiCids.isEmpty {
-                for (k, var rec) in turnsByKey where rec.source == .pi && orcaPiCids.contains(rec.conversationId) {
-                    rec.source = .piOrca
-                    turnsByKey[k] = rec
-                    updatedTurns += 1
-                }
+                updatedTurns += hotStore.backfillPiOrcaSource(cids: orcaPiCids)
+                indexDB.beginTransaction()
+                indexDB.backfillPiOrcaSource(cids: orcaPiCids)
+                indexDB.commitTransaction()
+                historicalWriteRevision &+= 1
             }
         }
 
@@ -483,17 +477,20 @@ public final class TelemetryStore {
             if let cutoff = minMtime, jsonFileSignatures[gItem.path] == nil, mtime < cutoff { continue }
             if let prev = jsonFileSignatures[gItem.path], prev.mtime == mtime && prev.size == size { continue }
             jsonFileSignatures[gItem.path] = (mtime, size)
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: gItem.path)) else { continue }
-            let defaultProj = geminiProjectMap[gItem.projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
-            let recs = LogParsers.parseGeminiCliSessionJSON(
-                data,
-                fallbackSessionId: gItem.fallbackCid,
-                projectMap: geminiProjectMap,
-                defaultProject: defaultProj
-            )
-            for rec in recs {
-                turnsByKey[rec.dedupKey] = rec
-                updatedTurns += 1
+            dirtyKvMtimes.append(("json:\(gItem.path)", mtime, size))
+            autoreleasepool {
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: gItem.path)) else { return }
+                let defaultProj = geminiProjectMap[gItem.projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
+                let recs = LogParsers.parseGeminiCliSessionJSON(
+                    data,
+                    fallbackSessionId: gItem.fallbackCid,
+                    projectMap: geminiProjectMap,
+                    defaultProject: defaultProj
+                )
+                for rec in recs {
+                    recordTurnLocked(rec, dirtyTurns: &dirtyTurns)
+                    updatedTurns += 1
+                }
             }
         }
 
@@ -507,21 +504,24 @@ public final class TelemetryStore {
                 if let cutoff = minMtime, jsonFileSignatures[ocItem.path] == nil, mtime < cutoff { continue }
                 if let prev = jsonFileSignatures[ocItem.path], prev.mtime == mtime && prev.size == size { continue }
                 jsonFileSignatures[ocItem.path] = (mtime, size)
-                guard let data = try? Data(contentsOf: URL(fileURLWithPath: ocItem.path)),
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                let sMeta = ocSessionMeta[ocItem.sessionId]
-                let tools = loadOpenCodeLegacyPartsToolsLocked(msgId: ocItem.msgId)
-                if let rec = LogParsers.parseOpenCodeMessageJSON(
-                    obj,
-                    fallbackSessionId: ocItem.sessionId,
-                    fallbackMsgId: ocItem.msgId,
-                    project: sMeta?.project ?? "(无工作区)",
-                    title: sMeta?.title ?? String(ocItem.sessionId.prefix(8)),
-                    toolNames: tools,
-                    fallbackTimestampSec: mtime > 0 ? mtime : nil
-                ) {
-                    turnsByKey[rec.dedupKey] = rec
-                    updatedTurns += 1
+                dirtyKvMtimes.append(("json:\(ocItem.path)", mtime, size))
+                autoreleasepool {
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: ocItem.path)),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                    let sMeta = ocSessionMeta[ocItem.sessionId]
+                    let tools = loadOpenCodeLegacyPartsToolsLocked(msgId: ocItem.msgId)
+                    if let rec = LogParsers.parseOpenCodeMessageJSON(
+                        obj,
+                        fallbackSessionId: ocItem.sessionId,
+                        fallbackMsgId: ocItem.msgId,
+                        project: sMeta?.project ?? "(无工作区)",
+                        title: sMeta?.title ?? String(ocItem.sessionId.prefix(8)),
+                        toolNames: tools,
+                        fallbackTimestampSec: mtime > 0 ? mtime : nil
+                    ) {
+                        recordTurnLocked(rec, dirtyTurns: &dirtyTurns)
+                        updatedTurns += 1
+                    }
                 }
             }
         }
@@ -533,8 +533,9 @@ public final class TelemetryStore {
             let walMtime = (try? fm.attributesOfItem(atPath: ocDbPath + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             let effectiveMtime = max(dbMtime, walMtime)
             if openCodeDbMtime != effectiveMtime {
-                let loaded = loadOpenCodeDatabaseLocked(dbPath: ocDbPath)
+                let loaded = loadOpenCodeDatabaseLocked(dbPath: ocDbPath, dirtyTurns: &dirtyTurns)
                 openCodeDbMtime = effectiveMtime
+                dirtyKvMtimes.append(("opencode_db", effectiveMtime, 0))
                 updatedTurns += loaded
             }
         }
@@ -555,17 +556,442 @@ public final class TelemetryStore {
             if let cutoff = minMtime, jsonFileSignatures[task.uiPath] == nil, combinedMtime < cutoff { continue }
             if let prev = jsonFileSignatures[task.uiPath], prev.mtime == combinedMtime && prev.size == combinedSize { continue }
             jsonFileSignatures[task.uiPath] = (combinedMtime, combinedSize)
-            guard let uiData = try? Data(contentsOf: URL(fileURLWithPath: task.uiPath)) else { continue }
-            let metaData = task.metaPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
-            let recs = LogParsers.parseClineTask(taskId: task.taskId, uiMessagesData: uiData, taskMetadataData: metaData)
-            for rec in recs {
-                turnsByKey[rec.dedupKey] = rec
-                updatedTurns += 1
+            dirtyKvMtimes.append(("json:\(task.uiPath)", combinedMtime, combinedSize))
+            autoreleasepool {
+                guard let uiData = try? Data(contentsOf: URL(fileURLWithPath: task.uiPath)) else { return }
+                let metaData = task.metaPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+                let recs = LogParsers.parseClineTask(taskId: task.taskId, uiMessagesData: uiData, taskMetadataData: metaData)
+                for rec in recs {
+                    recordTurnLocked(rec, dirtyTurns: &dirtyTurns)
+                    updatedTurns += 1
+                }
             }
+        }
+
+        flushDirtyStateLocked(
+            dirtyTurns: &dirtyTurns,
+            dirtyCursors: &dirtyCursors,
+            dirtyConvDbStates: &dirtyConvDbStates,
+            dirtyKvMtimes: &dirtyKvMtimes,
+            dirtyDbMeta: &dirtyDbMeta,
+            codexRateLimitChanged: &codexRateLimitChanged
+        )
+
+        // Evict any stale unmatched step timings so memory never grows unbounded
+        if unmatchedStepTimings.count > 256 {
+            unmatchedStepTimings.removeAll(keepingCapacity: false)
         }
 
         self.lastScanDurationMs = max(1, Int((Date().timeIntervalSince(t0) * 1000.0).rounded()))
         return updatedTurns
+    }
+
+    private func recordTurnLocked(_ rec: TurnRecord, dirtyTurns: inout [TurnRecord]) {
+        dirtyTurns.append(rec)
+        if rec.timestamp >= hotWindowCutoff {
+            hotStore.upsert(rec)
+        } else {
+            historicalWriteRevision &+= 1
+        }
+    }
+
+    private func flushDirtyStateLocked(
+        dirtyTurns: inout [TurnRecord],
+        dirtyCursors: inout [FileCursor],
+        dirtyConvDbStates: inout [(dbPath: String, mtime: TimeInterval, maxIdx: Int)],
+        dirtyKvMtimes: inout [(key: String, mtime: TimeInterval, size: UInt64)],
+        dirtyDbMeta: inout [(cid: String, title: String, project: String)],
+        codexRateLimitChanged: inout Bool
+    ) {
+        let hasWork = !dirtyTurns.isEmpty || !dirtyCursors.isEmpty || !dirtyConvDbStates.isEmpty || !dirtyKvMtimes.isEmpty || !dirtyDbMeta.isEmpty || codexRateLimitChanged
+        guard hasWork else { return }
+        indexDB.beginTransaction()
+        if !dirtyTurns.isEmpty {
+            indexDB.upsertTurns(dirtyTurns)
+            dirtyTurns.removeAll(keepingCapacity: true)
+        }
+        if !dirtyCursors.isEmpty {
+            indexDB.upsertCursors(dirtyCursors)
+            dirtyCursors.removeAll(keepingCapacity: true)
+        }
+        if !dirtyConvDbStates.isEmpty {
+            indexDB.upsertConvDbStates(dirtyConvDbStates)
+            dirtyConvDbStates.removeAll(keepingCapacity: true)
+        }
+        if !dirtyKvMtimes.isEmpty {
+            indexDB.upsertKvMtimes(dirtyKvMtimes)
+            dirtyKvMtimes.removeAll(keepingCapacity: true)
+        }
+        if !dirtyDbMeta.isEmpty {
+            indexDB.upsertDbMeta(dirtyDbMeta)
+            dirtyDbMeta.removeAll(keepingCapacity: true)
+        }
+        if codexRateLimitChanged, let rl = latestCodexRateLimit {
+            indexDB.saveLatestCodexRateLimit(rl)
+            codexRateLimitChanged = false
+        }
+        indexDB.commitTransaction()
+    }
+
+    private func ingestSingleLogFileLocked(
+        path: String,
+        source: AgentSource,
+        cid: String,
+        convDbPath: String?,
+        dirtyTurns: inout [TurnRecord],
+        dirtyCursors: inout [FileCursor],
+        dirtyConvDbStates: inout [(dbPath: String, mtime: TimeInterval, maxIdx: Int)],
+        codexRateLimitChanged: inout Bool
+    ) -> Int {
+        let fm = FileManager.default
+        var cursor: FileCursor
+        var cursorMetaChanged = false
+        if let existing = fileCursors[path] {
+            cursor = existing
+            if source.family == "antigravity", let m = dbMeta[cid] {
+                if cursor.title != m.title || cursor.project != m.project {
+                    cursor.title = m.title
+                    cursor.project = m.project
+                    cursorMetaChanged = true
+                }
+            }
+            if cursor.source == .pi && isOrcaPiSessionPath(path) {
+                cursor.source = .piOrca
+                cursorMetaChanged = true
+            }
+            if cursor.source == .geminiCli && cursor.project == "(无工作区)" {
+                let projHash = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                if let mapped = geminiProjectMap[projHash], !mapped.isEmpty {
+                    cursor.project = extractProjectName(from: mapped)
+                    cursorMetaChanged = true
+                }
+            }
+        } else {
+            let m = dbMeta[cid]
+            let defaultProj: String
+            if source.family == "claude" {
+                defaultProj = inferClaudeProjectFromPath(path)
+            } else if source == .geminiCli {
+                let projHash = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                defaultProj = geminiProjectMap[projHash].map { extractProjectName(from: $0) } ?? "(无工作区)"
+            } else {
+                defaultProj = "(无工作区)"
+            }
+            var initialSource = source
+            if initialSource == .pi && isOrcaPiSessionPath(path) {
+                initialSource = .piOrca
+            }
+            cursor = FileCursor(
+                path: path,
+                source: initialSource,
+                conversationId: cid,
+                project: m?.project ?? defaultProj,
+                title: m?.title ?? String(cid.prefix(8))
+            )
+            cursorMetaChanged = true
+        }
+
+        let prevOffset = cursor.offset
+        let prevInode = cursor.inode
+        var updatedTurns = 0
+
+        LogParsers.streamAppendedLines(cursor: &cursor) { lines, cur in
+            let parsed: [TurnRecord]
+            switch source.family {
+            case "antigravity":
+                parsed = LogParsers.parseAntigravityLines(lines, cursor: &cur)
+            case "claude":
+                parsed = LogParsers.parseClaudeLines(lines, cursor: &cur)
+            case "codex":
+                parsed = LogParsers.parseCodexLines(lines, cursor: &cur)
+                if let rl = cur.latestCodexRateLimit {
+                    if self.latestCodexRateLimit == nil || rl.observedAt >= (self.latestCodexRateLimit?.observedAt ?? 0) {
+                        self.latestCodexRateLimit = rl
+                        codexRateLimitChanged = true
+                    }
+                }
+            case "pi":
+                parsed = LogParsers.parsePiLines(lines, cursor: &cur, modelContextWindows: piModelContextWindows)
+            case "gemini-cli":
+                parsed = LogParsers.parseGeminiCliLines(lines, cursor: &cur, projectMap: geminiProjectMap)
+            default:
+                parsed = []
+            }
+            for var rec in parsed {
+                let prevTs = hotStore.timestamp(forDedupKey: rec.dedupKey)
+                let isRewrittenTurn = (prevTs != nil && abs(prevTs! - rec.timestamp) > 2.0)
+                if isRewrittenTurn {
+                    unmatchedStepTimings.removeValue(forKey: rec.dedupKey)
+                }
+                if let t = unmatchedStepTimings[rec.dedupKey] {
+                    let tsMatches = (t.startTimestamp == nil || abs(t.startTimestamp! - rec.timestamp) <= 15.0)
+                    if tsMatches {
+                        if rec.durationSec == nil, let d = t.durationSec {
+                            rec.durationSec = d
+                            rec.ttftSec = t.ttftSec
+                            rec.decodeSec = t.decodeSec
+                        }
+                        if rec.reasoningTokens == 0, let r = t.reasoningTokens, r > 0 {
+                            rec.reasoningTokens = min(r, rec.outputTokens)
+                        }
+                    }
+                    // Immediately evict once consumed/checked so unmatchedStepTimings stays near-zero RAM
+                    unmatchedStepTimings.removeValue(forKey: rec.dedupKey)
+                }
+                if let convDb = convDbPath,
+                   rec.durationSec == nil || isRewrittenTurn {
+                    let maxRead = convDbMaxIdx[convDb] ?? -1
+                    if rec.stepIndex <= maxRead || isRewrittenTurn {
+                        convDbPendingIdxs[convDb, default: []].insert(rec.stepIndex)
+                    }
+                }
+                recordTurnLocked(rec, dirtyTurns: &dirtyTurns)
+                updatedTurns += 1
+            }
+        }
+
+        if cursorMetaChanged || cursor.offset != prevOffset || cursor.inode != prevInode {
+            fileCursors[path] = cursor
+            dirtyCursors.append(cursor)
+        }
+
+        // Incrementally enrich Antigravity / Orca turns with nanosecond timing from conversations/<cid>.db
+        if let convDb = convDbPath {
+            let dbMtime = (try? fm.attributesOfItem(atPath: convDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let walMtime = (try? fm.attributesOfItem(atPath: convDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let effectiveMtime = max(dbMtime, walMtime)
+            let hasPending = !(convDbPendingIdxs[convDb]?.isEmpty ?? true)
+            if convDbMtimes[convDb] != effectiveMtime || hasPending {
+                // Flush pending turns first so DB timing updates can also update indexDB rows
+                if !dirtyTurns.isEmpty {
+                    indexDB.beginTransaction()
+                    indexDB.upsertTurns(dirtyTurns)
+                    dirtyTurns.removeAll(keepingCapacity: true)
+                    indexDB.commitTransaction()
+                }
+                let enriched = loadConversationTimingsLocked(dbPath: convDb, cid: cid)
+                convDbMtimes[convDb] = effectiveMtime
+                dirtyConvDbStates.append((convDb, effectiveMtime, convDbMaxIdx[convDb] ?? -1))
+                updatedTurns += enriched
+            }
+        }
+
+        return updatedTurns
+    }
+
+    /// O(changed files) targeted FSEvents handler: inspects ONLY the 1-5 paths reported by macOS FSEvents
+    /// instead of walking all 3,000+ historical files and directories.
+    private func refreshForChangedPaths(_ rawPaths: [String]) -> (updatedTurns: Int, bridgeChanged: Bool, needsDiscovery: Bool) {
+        return autoreleasepool {
+            let fm = FileManager.default
+            let bridgeRoot = bridgeStore.paths.rootURL.path
+            let agyAppPrefix = paths.agyAppRoot.path + "/"
+            let agyCliPrefix = paths.agyCliRoot.path + "/"
+            let agyIdePrefix = paths.agyIdeRoot.path + "/"
+            let orcaPrefix = paths.orcaSessionsRoot.path + "/"
+            let claudePrefix = paths.claudeProjectsRoot.path + "/"
+            let codexPrefix = paths.codexSessionsRoot.path + "/"
+            let piPrefix = paths.piAgentRoot.appendingPathComponent("sessions").path + "/"
+            let geminiPrefix = paths.geminiCliTmpRoot.path + "/"
+            let openCodePrefix = paths.openCodeDataRoot.path + "/"
+
+            var bridgeTouched = false
+            var needsDiscovery = false
+            var seenPaths: Set<String> = []
+            var updatedTurns = 0
+
+            lock.lock()
+            defer { lock.unlock() }
+
+            var dirtyTurns: [TurnRecord] = []
+            var dirtyCursors: [FileCursor] = []
+            var dirtyConvDbStates: [(dbPath: String, mtime: TimeInterval, maxIdx: Int)] = []
+            var dirtyKvMtimes: [(key: String, mtime: TimeInterval, size: UInt64)] = []
+            var dirtyDbMeta: [(cid: String, title: String, project: String)] = []
+            var codexRateLimitChanged = false
+
+            for raw in rawPaths {
+                let p = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+                guard !p.isEmpty, seenPaths.insert(p).inserted else { continue }
+
+                if bridgeStore.paths.isInstalled && (p == bridgeRoot || p.hasPrefix(bridgeRoot + "/")) {
+                    bridgeTouched = true
+                    continue
+                }
+
+                // 1. Antigravity / Orca transcript.jsonl
+                if p.hasSuffix("/.system_generated/logs/transcript.jsonl") {
+                    let src: AgentSource
+                    if p.hasPrefix(agyAppPrefix) { src = .agyApp }
+                    else if p.hasPrefix(agyCliPrefix) { src = .agyCli }
+                    else if p.hasPrefix(agyIdePrefix) { src = .agyIde }
+                    else if p.hasPrefix(orcaPrefix) { src = .agyOrca }
+                    else { continue }
+                    let u = URL(fileURLWithPath: p)
+                    let convDir = u.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    let cid = convDir.lastPathComponent
+                    let rootDir = convDir.deletingLastPathComponent().deletingLastPathComponent()
+                    let cdb = rootDir.appendingPathComponent("conversations/\(cid).db").path
+                    let convDb = fm.fileExists(atPath: cdb) ? cdb : nil
+                    updatedTurns += ingestSingleLogFileLocked(
+                        path: p,
+                        source: src,
+                        cid: cid,
+                        convDbPath: convDb,
+                        dirtyTurns: &dirtyTurns,
+                        dirtyCursors: &dirtyCursors,
+                        dirtyConvDbStates: &dirtyConvDbStates,
+                        codexRateLimitChanged: &codexRateLimitChanged
+                    )
+                    continue
+                }
+
+                // 2. Antigravity / Orca per-conversation SQLite timing DB (.db / .db-wal)
+                if p.contains("/conversations/") && (p.hasSuffix(".db") || p.hasSuffix(".db-wal")) {
+                    let baseDb = p.hasSuffix("-wal") ? String(p.dropLast(4)) : p
+                    guard fm.fileExists(atPath: baseDb) else { continue }
+                    let cid = URL(fileURLWithPath: baseDb).deletingPathExtension().lastPathComponent
+                    let dbMtime = (try? fm.attributesOfItem(atPath: baseDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    let walMtime = (try? fm.attributesOfItem(atPath: baseDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    let effectiveMtime = max(dbMtime, walMtime)
+                    let hasPending = !(convDbPendingIdxs[baseDb]?.isEmpty ?? true)
+                    if convDbMtimes[baseDb] != effectiveMtime || hasPending {
+                        if !dirtyTurns.isEmpty {
+                            indexDB.beginTransaction()
+                            indexDB.upsertTurns(dirtyTurns)
+                            dirtyTurns.removeAll(keepingCapacity: true)
+                            indexDB.commitTransaction()
+                        }
+                        let enriched = loadConversationTimingsLocked(dbPath: baseDb, cid: cid)
+                        convDbMtimes[baseDb] = effectiveMtime
+                        dirtyConvDbStates.append((baseDb, effectiveMtime, convDbMaxIdx[baseDb] ?? -1))
+                        updatedTurns += enriched
+                    }
+                    continue
+                }
+
+                // 3. conversation_summaries.db
+                if p.hasSuffix("/conversation_summaries.db") || p.hasSuffix("/conversation_summaries.db-wal") {
+                    let baseDb = p.hasSuffix("-wal") ? String(p.dropLast(4)) : p
+                    let dbURL = URL(fileURLWithPath: baseDb)
+                    let mtime = (try? fm.attributesOfItem(atPath: baseDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    if dbMtimes[baseDb] != mtime {
+                        dbMtimes[baseDb] = mtime
+                        let changed = loadSQLiteMetadataLocked(dbURL: dbURL)
+                        dirtyDbMeta.append(contentsOf: changed)
+                        dirtyKvMtimes.append(("db:\(baseDb)", mtime, 0))
+                        if !changed.isEmpty {
+                            indexDB.beginTransaction()
+                            for m in changed {
+                                hotStore.backfillSessionMeta(cid: m.cid, title: m.title, project: m.project)
+                                indexDB.backfillSessionMeta(cid: m.cid, title: m.title, project: m.project)
+                            }
+                            indexDB.commitTransaction()
+                            historicalWriteRevision &+= 1
+                            updatedTurns += changed.count
+                        }
+                    }
+                    continue
+                }
+
+                // 4. Claude / Codex / Pi / Gemini CLI JSONL files
+                if p.hasSuffix(".jsonl") && fm.fileExists(atPath: p) {
+                    let u = URL(fileURLWithPath: p)
+                    let stem = u.deletingPathExtension().lastPathComponent
+                    if p.hasPrefix(claudePrefix) {
+                        let isOrca = p.contains("-orca-workspaces-")
+                        updatedTurns += ingestSingleLogFileLocked(
+                            path: p,
+                            source: isOrca ? .claudeOrca : .claudeCode,
+                            cid: stem,
+                            convDbPath: nil,
+                            dirtyTurns: &dirtyTurns,
+                            dirtyCursors: &dirtyCursors,
+                            dirtyConvDbStates: &dirtyConvDbStates,
+                            codexRateLimitChanged: &codexRateLimitChanged
+                        )
+                        continue
+                    } else if p.hasPrefix(codexPrefix) {
+                        updatedTurns += ingestSingleLogFileLocked(
+                            path: p,
+                            source: .codex,
+                            cid: stem,
+                            convDbPath: nil,
+                            dirtyTurns: &dirtyTurns,
+                            dirtyCursors: &dirtyCursors,
+                            dirtyConvDbStates: &dirtyConvDbStates,
+                            codexRateLimitChanged: &codexRateLimitChanged
+                        )
+                        continue
+                    } else if p.hasPrefix(piPrefix) {
+                        let cid: String
+                        if let idx = stem.firstIndex(of: "_") {
+                            let tail = String(stem[stem.index(after: idx)...])
+                            cid = tail.isEmpty ? stem : tail
+                        } else {
+                            cid = stem
+                        }
+                        updatedTurns += ingestSingleLogFileLocked(
+                            path: p,
+                            source: .pi,
+                            cid: cid,
+                            convDbPath: nil,
+                            dirtyTurns: &dirtyTurns,
+                            dirtyCursors: &dirtyCursors,
+                            dirtyConvDbStates: &dirtyConvDbStates,
+                            codexRateLimitChanged: &codexRateLimitChanged
+                        )
+                        continue
+                    } else if p.hasPrefix(geminiPrefix) && stem.hasPrefix("session-") {
+                        updatedTurns += ingestSingleLogFileLocked(
+                            path: p,
+                            source: .geminiCli,
+                            cid: stem,
+                            convDbPath: nil,
+                            dirtyTurns: &dirtyTurns,
+                            dirtyCursors: &dirtyCursors,
+                            dirtyConvDbStates: &dirtyConvDbStates,
+                            codexRateLimitChanged: &codexRateLimitChanged
+                        )
+                        continue
+                    }
+                }
+
+                // 5. OpenCode SQLite DB
+                if p.hasPrefix(openCodePrefix) && (p.hasSuffix("/opencode.db") || p.hasSuffix("/opencode.db-wal")) {
+                    let baseDb = p.hasSuffix("-wal") ? String(p.dropLast(4)) : p
+                    let dbMtime = (try? fm.attributesOfItem(atPath: baseDb)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    let walMtime = (try? fm.attributesOfItem(atPath: baseDb + "-wal")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    let effectiveMtime = max(dbMtime, walMtime)
+                    if openCodeDbMtime != effectiveMtime {
+                        let loaded = loadOpenCodeDatabaseLocked(dbPath: baseDb, dirtyTurns: &dirtyTurns)
+                        openCodeDbMtime = effectiveMtime
+                        dirtyKvMtimes.append(("opencode_db", effectiveMtime, 0))
+                        updatedTurns += loaded
+                    }
+                    continue
+                }
+
+                // 6. Gemini JSON / Cline JSON / Orca domain DB -> mark discovery throttled
+                if p.hasSuffix("ui_messages.json") || p.hasSuffix("task_metadata.json") ||
+                   (p.hasPrefix(geminiPrefix) && p.hasSuffix(".json")) ||
+                   p.hasPrefix(paths.orcaDomainDbURL.path) {
+                    needsDiscovery = true
+                }
+            }
+
+            flushDirtyStateLocked(
+                dirtyTurns: &dirtyTurns,
+                dirtyCursors: &dirtyCursors,
+                dirtyConvDbStates: &dirtyConvDbStates,
+                dirtyKvMtimes: &dirtyKvMtimes,
+                dirtyDbMeta: &dirtyDbMeta,
+                codexRateLimitChanged: &codexRateLimitChanged
+            )
+
+            let bridgeChanged = bridgeTouched ? checkBridgeSignatureChanged() : false
+            return (updatedTurns, bridgeChanged, needsDiscovery)
+        }
     }
 
     private func inferClaudeProjectFromPath(_ path: String) -> String {
@@ -661,7 +1087,7 @@ public final class TelemetryStore {
     }
 
     /// Reads OpenCode's `opencode.db` strictly read-only (`?mode=ro`, fallback `?mode=ro&immutable=1`).
-    private func loadOpenCodeDatabaseLocked(dbPath: String) -> Int {
+    private func loadOpenCodeDatabaseLocked(dbPath: String, dirtyTurns: inout [TurnRecord]) -> Int {
         guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             return 0
         }
@@ -750,7 +1176,7 @@ public final class TelemetryStore {
                     fallbackTimestampSec: fallbackTs
                 ) {
                     stepBySess[sid] = step
-                    turnsByKey[rec.dedupKey] = rec
+                    recordTurnLocked(rec, dirtyTurns: &dirtyTurns)
                     loaded += 1
                 }
             }
@@ -824,26 +1250,27 @@ public final class TelemetryStore {
         return orcaPiSessionPaths.contains(resolved)
     }
 
-    private func loadSQLiteMetadataLocked(dbURL: URL) {
+    private func loadSQLiteMetadataLocked(dbURL: URL) -> [(cid: String, title: String, project: String)] {
         guard let encoded = dbURL.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-            return
+            return []
         }
         let uri = "file:\(encoded)?mode=ro&immutable=1"
         var db: OpaquePointer?
         guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
               let handle = db else {
             if let handle = db { sqlite3_close(handle) }
-            return
+            return []
         }
         defer { sqlite3_close(handle) }
 
         let sql = "SELECT conversation_id, COALESCE(title, ''), COALESCE(workspace_uris, '') FROM conversation_summaries"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let query = stmt else {
-            return
+            return []
         }
         defer { sqlite3_finalize(query) }
 
+        var changed: [(cid: String, title: String, project: String)] = []
         while sqlite3_step(query) == SQLITE_ROW {
             guard let cidPtr = sqlite3_column_text(query, 0) else { continue }
             let cid = String(cString: cidPtr)
@@ -855,11 +1282,17 @@ public final class TelemetryStore {
             if let prev = dbMeta[cid] {
                 let bestTitle = (!title.isEmpty) ? title : prev.title
                 let bestProj = (prev.project == "(无工作区)" && proj != "(无工作区)") ? proj : prev.project
-                dbMeta[cid] = (bestTitle, bestProj)
+                if bestTitle != prev.title || bestProj != prev.project {
+                    dbMeta[cid] = (bestTitle, bestProj)
+                    changed.append((cid, bestTitle, bestProj))
+                }
             } else {
-                dbMeta[cid] = (title.isEmpty ? String(cid.prefix(8)) : title, proj)
+                let finalTitle = title.isEmpty ? String(cid.prefix(8)) : title
+                dbMeta[cid] = (finalTitle, proj)
+                changed.append((cid, finalTitle, proj))
             }
         }
+        return changed
     }
 
     /// Reads newly appended (and any previously in-progress/rewound) `steps.metadata` protobuf blobs
@@ -911,6 +1344,8 @@ public final class TelemetryStore {
             var enriched = 0
             var stepRc: Int32 = SQLITE_ROW
             var seenInQuery: Set<Int> = []
+            var dbTimingUpdates: [(dedupKey: String, dur: Double, ttft: Double?, decode: Double?, reasoning: Int64?)] = []
+            var dbReasoningOnly: [(dedupKey: String, reasoning: Int64)] = []
             while true {
                 stepRc = sqlite3_step(query)
                 if stepRc != SQLITE_ROW { break }
@@ -936,45 +1371,54 @@ public final class TelemetryStore {
                     pending.insert(idx)
                     if let r = timing?.reasoningTokens, r > 0 {
                         let dedupKey = "agy:\(cid):\(idx)"
-                        if var rec = turnsByKey[dedupKey], rec.reasoningTokens == 0 {
-                            rec.reasoningTokens = min(r, rec.outputTokens)
-                            turnsByKey[dedupKey] = rec
+                        if hotStore.updateReasoningIfMissing(dedupKey: dedupKey, reasoning: r) {
                             enriched += 1
                         }
+                        dbReasoningOnly.append((dedupKey, r))
                     }
                     continue
                 }
 
                 let dedupKey = "agy:\(cid):\(idx)"
-                if var rec = turnsByKey[dedupKey] {
+                let knownTs = hotStore.timestamp(forDedupKey: dedupKey) ?? indexDB.queryTurnTimestamp(dedupKey: dedupKey)
+                if let recTs = knownTs {
                     // Guard against stale SQLite row right after a conversation rewind/retry
-                    if let startTs = timing.startTimestamp, abs(startTs - rec.timestamp) > 15.0 {
+                    if let startTs = timing.startTimestamp, abs(startTs - recTs) > 15.0 {
                         pending.insert(idx)
                         continue
                     }
                     pending.remove(idx)
-                    stepTimings[dedupKey] = timing
-                    var changed = false
-                    if rec.durationSec != dur || rec.ttftSec != timing.ttftSec || rec.decodeSec != timing.decodeSec {
-                        rec.durationSec = dur
-                        rec.ttftSec = timing.ttftSec
-                        rec.decodeSec = timing.decodeSec
-                        changed = true
-                    }
-                    if let r = timing.reasoningTokens, r > 0, rec.reasoningTokens == 0 {
-                        rec.reasoningTokens = min(r, rec.outputTokens)
-                        changed = true
-                    }
-                    if changed {
-                        turnsByKey[dedupKey] = rec
+                    unmatchedStepTimings.removeValue(forKey: dedupKey)
+                    let hotChanged = hotStore.updateTiming(
+                        dedupKey: dedupKey,
+                        dur: dur,
+                        ttft: timing.ttftSec,
+                        decode: timing.decodeSec,
+                        reasoning: timing.reasoningTokens
+                    )
+                    dbTimingUpdates.append((dedupKey, dur, timing.ttftSec, timing.decodeSec, timing.reasoningTokens))
+                    if hotChanged || recTs < hotWindowCutoff {
                         enriched += 1
                     }
                 } else {
                     pending.remove(idx)
-                    stepTimings[dedupKey] = timing
+                    // Keep only tiny ephemeral buffer for turns not yet flushed to transcript.jsonl
+                    if unmatchedStepTimings.count < 256 {
+                        unmatchedStepTimings[dedupKey] = timing
+                    }
                 }
             }
             if stepRc == SQLITE_DONE {
+                if !dbTimingUpdates.isEmpty || !dbReasoningOnly.isEmpty {
+                    indexDB.beginTransaction()
+                    for u in dbTimingUpdates {
+                        indexDB.overwriteTiming(dedupKey: u.dedupKey, dur: u.dur, ttft: u.ttft, decode: u.decode, reasoning: u.reasoning)
+                    }
+                    for r in dbReasoningOnly {
+                        indexDB.updateTiming(dedupKey: r.dedupKey, dur: nil, ttft: nil, decode: nil, reasoning: r.reasoning)
+                    }
+                    indexDB.commitTransaction()
+                }
                 convDbMaxIdx[dbPath] = maxIdx
                 // Drop stale pending indices that disappeared or fell far behind maxIdx (abandoned/cancelled steps)
                 let minKeep = maxIdx - 60
@@ -1009,13 +1453,25 @@ public final class TelemetryStore {
             copyDescription: nil
         )
         let cfPaths = dirs as CFArray
-        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let flags = FSEventStreamCreateFlags(
+            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
+        )
+        let callback: FSEventStreamCallback = { _, info, _, eventPaths, _, _ in
             guard let info = info else { return }
             let store = Unmanaged<TelemetryStore>.fromOpaque(info).takeUnretainedValue()
-            let updated = store.refreshIncremental()
-            let bridgeChanged = store.checkBridgeSignatureChanged()
-            if updated > 0 || bridgeChanged {
+            let pathsArr = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String] ?? []
+            var res = store.refreshForChangedPaths(pathsArr)
+            if res.needsDiscovery {
+                let nowTs = Date().timeIntervalSince1970
+                store.lock.lock()
+                let sinceLast = nowTs - store.lastDiscoveryAt
+                store.lock.unlock()
+                if sinceLast >= 5.0 {
+                    res.updatedTurns += store.refreshIncremental()
+                }
+            }
+            if res.updatedTurns > 0 || res.bridgeChanged {
+                store.wasActiveOnLastTick = true
                 store.onChangeCallback?()
             }
         }
@@ -1034,21 +1490,47 @@ public final class TelemetryStore {
             self.fsStream = stream
         }
 
-        // Light 2-second heartbeat so sliding 1m/5m live pulse decays smoothly even when idle
-        let timer = DispatchSource.makeTimerSource(queue: watchQueue)
-        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
-        timer.setEventHandler { [weak self] in
+        // Activity-gated 2-second pure-memory decay timer (0 disk I/O; goes silent when completely idle!)
+        let dTimer = DispatchSource.makeTimerSource(queue: watchQueue)
+        dTimer.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(250))
+        dTimer.setEventHandler { [weak self] in
             guard let self = self else { return }
-            _ = self.refreshIncremental()
-            self.onChangeCallback?()
+            autoreleasepool {
+                let activeNow = self.hasActiveDecayWork()
+                if activeNow || self.wasActiveOnLastTick {
+                    self.wasActiveOnLastTick = activeNow
+                    self.onChangeCallback?()
+                }
+            }
         }
-        timer.resume()
-        self.sweepTimer = timer
+        dTimer.resume()
+        self.decayTimer = dTimer
+
+        // Low-power 60-second reconciliation sweep: catches any newly created directories FSEvents missed
+        // and prunes hotStore past the 8-day rolling boundary to keep RAM strictly bounded.
+        let rTimer = DispatchSource.makeTimerSource(queue: watchQueue)
+        rTimer.schedule(deadline: .now() + 60.0, repeating: 60.0, leeway: .seconds(5))
+        rTimer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            autoreleasepool {
+                let updated = self.refreshIncremental()
+                let bridgeChanged = self.checkBridgeSignatureChanged()
+                self.pruneHotWindowIfNeeded()
+                if updated > 0 || bridgeChanged {
+                    self.wasActiveOnLastTick = true
+                    self.onChangeCallback?()
+                }
+            }
+        }
+        rTimer.resume()
+        self.reconcileTimer = rTimer
     }
 
     public func stopWatching() {
-        sweepTimer?.cancel()
-        sweepTimer = nil
+        decayTimer?.cancel()
+        decayTimer = nil
+        reconcileTimer?.cancel()
+        reconcileTimer = nil
         if let stream = fsStream {
             FSEventStreamStop(stream)
             FSEventStreamInvalidate(stream)
@@ -1056,6 +1538,27 @@ public final class TelemetryStore {
             fsStream = nil
         }
         onChangeCallback = nil
+    }
+
+    private func hasActiveDecayWork() -> Bool {
+        let nowTs = Date().timeIntervalSince1970
+        lock.lock()
+        let recentTurn = hotStore.hasTurnSince(nowTs - 310.0)
+        lock.unlock()
+        if recentTurn { return true }
+        return bridgeStore.hasActiveWork()
+    }
+
+    private func pruneHotWindowIfNeeded() {
+        let targetCutoff = Date().timeIntervalSince1970 - 8.0 * 86400.0
+        lock.lock()
+        if targetCutoff - hotWindowCutoff >= 3600.0 {
+            hotWindowCutoff = targetCutoff
+            hotStore.pruneOlderThan(targetCutoff)
+            histAggCacheKey = nil
+            histAggCacheVal = nil
+        }
+        lock.unlock()
     }
 
     private func checkBridgeSignatureChanged() -> Bool {
@@ -1085,21 +1588,44 @@ public final class TelemetryStore {
         sourceFilter: String = "all",
         hostFilter: String = "all",
         launchAtLogin: Bool = false,
-        now: Date = Date()
+        now: Date = Date(),
+        includeHeatmap: Bool = true,
+        includeBillingAndBudget: Bool = true,
+        cachedBridgeSnap: BridgeSnapshot? = nil
     ) -> DashboardPayload {
-        lock.lock()
-        let rawTurns = Array(turnsByKey.values)
-        let tracked = fileCursors.count + jsonFileSignatures.count + (openCodeDbMtime > 0 ? 1 : 0)
-        let orcaDirs = orcaSessionDirCount
-        let scanMs = lastScanDurationMs
-        let codexRL = latestCodexRateLimit
-        lock.unlock()
+        return autoreleasepool {
+            snapshotBody(
+                range: range,
+                dateString: dateString,
+                startDate: startDate,
+                endDate: endDate,
+                sourceFilter: sourceFilter,
+                hostFilter: hostFilter,
+                launchAtLogin: launchAtLogin,
+                now: now,
+                includeHeatmap: includeHeatmap,
+                includeBillingAndBudget: includeBillingAndBudget,
+                cachedBridgeSnap: cachedBridgeSnap
+            )
+        }
+    }
 
+    private func snapshotBody(
+        range: TimeRange,
+        dateString: String?,
+        startDate: String?,
+        endDate: String?,
+        sourceFilter: String,
+        hostFilter: String,
+        launchAtLogin: Bool,
+        now: Date,
+        includeHeatmap: Bool,
+        includeBillingAndBudget: Bool,
+        cachedBridgeSnap: BridgeSnapshot?
+    ) -> DashboardPayload {
         let settings = settingsStore.get()
-        let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
-        let allTurns = settings.excludeVerifyProbeSessions
-            ? rawTurns.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) }
-            : rawTurns
+        let excludeProbes = settings.excludeVerifyProbeSessions
+        let excludedProbeIds = excludeProbes ? verifyStore.allProbeSessionIds() : []
         let mutedSet = Set(settings.mutedAlertIds)
 
         let cal = Calendar.current
@@ -1115,13 +1641,180 @@ public final class TelemetryStore {
         let endTs = resolved.endTs
         let windowLabel = resolved.label
         let isSingleDay = resolved.isSingleDay
+        let nowTs = now.timeIntervalSince1970
 
-        let filtered = allTurns.filter { rec in
-            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { return false }
-            if let s = startTs, rec.timestamp < s { return false }
-            if let e = endTs, rec.timestamp >= e { return false }
-            return true
+        // Determine whether this query can be answered 100% from our compact 8-day in-memory hotStore
+        // (TRUE for 5h, today, 7d, menuBar, Popover; falls back to indexed SQLite for 30d / all / old dates).
+        let minNeededForWindowAndBilling: TimeInterval? = {
+            guard let s = startTs else { return nil }
+            let billingFloor = includeBillingAndBudget ? (nowTs - 7.0 * 86400.0) : (nowTs - 900.0)
+            return min(s, billingFloor)
+        }()
+
+        var priceLookup = pricing.makeFastLookup()
+
+        // Precompute calendar boundaries for heatmap & budget before locking so zero-alloc hot pass runs once
+        let todayStart = cal.startOfDay(for: now)
+        let startOfTodayTs = todayStart.timeIntervalSince1970
+        let monthComps = cal.dateComponents([.year, .month], from: now)
+        let startOfMonthDate = cal.date(from: monthComps) ?? todayStart
+        let startOfMonthTs = startOfMonthDate.timeIntervalSince1970
+        let weekday = cal.component(.weekday, from: todayStart)
+        let mondayOffset = (weekday + 5) % 7
+        let thisMonday = cal.date(byAdding: .day, value: -mondayOffset, to: todayStart)!
+        let gridStart = cal.date(byAdding: .day, value: -15 * 7, to: thisMonday)!
+        let tomorrowStart = cal.date(byAdding: .day, value: 1, to: todayStart)!
+        let gridStartTs = gridStart.timeIntervalSince1970
+        let tomorrowTs = tomorrowStart.timeIntervalSince1970
+
+        lock.lock()
+        let tracked = fileCursors.count + jsonFileSignatures.count + (openCodeDbMtime > 0 ? 1 : 0)
+        let orcaDirs = orcaSessionDirCount
+        let scanMs = lastScanDurationMs
+        let codexRL = latestCodexRateLimit
+        let currentHotCutoff = hotWindowCutoff
+        let useHotOnly = (minNeededForWindowAndBilling != nil && minNeededForWindowAndBilling! >= currentHotCutoff)
+        let exportMinTs: TimeInterval? = useHotOnly ? currentHotCutoff : minNeededForWindowAndBilling
+
+        let allTurns: [TurnRecord]
+        var precomputedBilling: BillingWindowsPayload? = nil
+        var precomputedHotHeatmapDays: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)]? = nil
+        var precomputedHotTodayCost = 0.0
+        var precomputedHotMonthCost = 0.0
+
+        if useHotOnly {
+            // Export ONLY turns needed for the requested window + 15m live pulse (e.g. today=7K instead of 25K!)
+            // with dedupKey skipped (never read in snapshot) -> eliminates ~20 MB transient peak burst!
+            let windowExportMin = min(startTs ?? currentHotCutoff, nowTs - 900.0)
+            let windowExportMax: TimeInterval? = {
+                guard let e = endTs else { return nil }
+                return max(e, nowTs + 5.0)
+            }()
+            allTurns = hotStore.exportTurns(
+                minTs: windowExportMin,
+                maxTs: windowExportMax,
+                excludeProbes: excludeProbes,
+                excludedProbeIds: excludedProbeIds,
+                includeDedupKey: false
+            )
+
+            // Zero-allocation POD pass over 8-day hotStore for billing windows, heatmap & monthly budget!
+            if includeBillingAndBudget || includeHeatmap {
+                let win5hSec: TimeInterval = 5.0 * 3600.0
+                let win7dSec: TimeInterval = 7.0 * 86400.0
+                let cutoff5h = nowTs - win5hSec
+                let cutoff7d = nowTs - win7dSec
+                let upperBound = nowTs + 5.0
+
+                var acc5h = BucketAcc()
+                var acc7d = BucketAcc()
+                var oldest5h: TimeInterval? = nil
+                var oldest7d: TimeInterval? = nil
+                var hourlyBuckets = [Int64](repeating: 0, count: 5)
+                var dailyBuckets = [Int64](repeating: 0, count: 7)
+
+                let hotBucketer = includeHeatmap
+                    ? FastDayBucketer(from: min(gridStart, startOfMonthDate), through: todayStart, calendar: cal)
+                    : nil
+                let hmLower = max(gridStartTs, currentHotCutoff)
+                var hotDayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)] = [:]
+
+                hotStore.forEachCompactTurn(
+                    minTs: currentHotCutoff,
+                    excludeProbes: excludeProbes,
+                    excludedProbeIds: excludedProbeIds
+                ) { ct, src, cid, mdl, proj in
+                    if !matchesFilters(src, sourceFilter: sourceFilter, hostFilter: hostFilter) { return }
+                    let cost = priceLookup.estimate(
+                        model: mdl,
+                        input: ct.inputTokens,
+                        cacheRead: ct.cacheReadTokens,
+                        cacheWrite: ct.cacheWriteTokens,
+                        output: ct.outputTokens
+                    )
+                    let totalTok = ct.inputTokens + ct.cacheReadTokens + ct.cacheWriteTokens + ct.outputTokens
+
+                    if includeBillingAndBudget {
+                        if ct.timestamp >= cutoff7d && ct.timestamp <= upperBound {
+                            let ageSec = max(0.0, nowTs - ct.timestamp)
+                            acc7d.addCompact(ct, source: src, cid: cid, project: proj, cost: cost)
+                            if let o7 = oldest7d {
+                                if ct.timestamp < o7 { oldest7d = ct.timestamp }
+                            } else {
+                                oldest7d = ct.timestamp
+                            }
+                            dailyBuckets[6 - min(6, Int(ageSec / 86400.0))] += totalTok
+
+                            if ct.timestamp >= cutoff5h {
+                                acc5h.addCompact(ct, source: src, cid: cid, project: proj, cost: cost)
+                                if let o5 = oldest5h {
+                                    if ct.timestamp < o5 { oldest5h = ct.timestamp }
+                                } else {
+                                    oldest5h = ct.timestamp
+                                }
+                                hourlyBuckets[4 - min(4, Int(ageSec / 3600.0))] += totalTok
+                            }
+                        }
+                        if ct.timestamp >= startOfMonthTs {
+                            precomputedHotMonthCost += cost.costUsd
+                            if ct.timestamp >= startOfTodayTs {
+                                precomputedHotTodayCost += cost.costUsd
+                            }
+                        }
+                    }
+
+                    if includeHeatmap, let hb = hotBucketer, ct.timestamp >= hmLower && ct.timestamp < tomorrowTs {
+                        let dk = hb.dayKey(for: ct.timestamp)
+                        let reas = min(max(0, ct.reasoningTokens), max(0, ct.outputTokens))
+                        let cur = hotDayTotals[dk] ?? (0, 0, 0.0, 0)
+                        hotDayTotals[dk] = (cur.total + totalTok, cur.reqs + 1, cur.cost + cost.costUsd, cur.reasoning + reas)
+                    }
+                }
+
+                if includeBillingAndBudget {
+                    let resets5h: Int
+                    let oldest5hStr: String?
+                    if let o5 = oldest5h {
+                        resets5h = min(Int(win5hSec), max(0, Int((o5 + win5hSec) - nowTs)))
+                        oldest5hStr = FastTimeFormat.localDateTime(o5)
+                    } else {
+                        resets5h = 0; oldest5hStr = nil
+                    }
+                    let resets7d: Int
+                    let oldest7dStr: String?
+                    if let o7 = oldest7d {
+                        resets7d = min(Int(win7dSec), max(0, Int((o7 + win7dSec) - nowTs)))
+                        oldest7dStr = FastTimeFormat.localDateTime(o7)
+                    } else {
+                        resets7d = 0; oldest7dStr = nil
+                    }
+                    precomputedBilling = BillingWindowsPayload(
+                        window5h: RollingWindow5h(stats: acc5h.finalize(), oldestTurnAt: oldest5hStr, resetsInSec: resets5h, hourlyBuckets: hourlyBuckets),
+                        window7d: RollingWindow7d(stats: acc7d.finalize(), oldestTurnAt: oldest7dStr, resetsInSec: resets7d, dailyBuckets: dailyBuckets)
+                    )
+                }
+                if includeHeatmap {
+                    precomputedHotHeatmapDays = hotDayTotals
+                }
+            }
+        } else {
+            let raw = indexDB.queryTurns(startTs: minNeededForWindowAndBilling, endTs: nil)
+            allTurns = excludeProbes
+                ? raw.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) }
+                : raw
         }
+        lock.unlock()
+
+        // Precompute DST-accurate local-day bucketer for window aggregation (0 ICU DateFormatter calls in hot loop)
+        let bucketStartDay: Date = {
+            if let s = startTs { return Date(timeIntervalSince1970: s) }
+            if let minT = allTurns.min(by: { $0.timestamp < $1.timestamp })?.timestamp {
+                return Date(timeIntervalSince1970: minT)
+            }
+            return cal.startOfDay(for: now)
+        }()
+        let bucketEndDay: Date = endTs.map { Date(timeIntervalSince1970: $0) } ?? now
+        let windowBucketer = FastDayBucketer(from: bucketStartDay, through: bucketEndDay, calendar: cal)
 
         var overallAcc = BucketAcc()
         var bySourceAcc: [String: BucketAcc] = [:]
@@ -1135,28 +1828,23 @@ public final class TelemetryStore {
         }
         var toolCounts: [String: Int] = [:]
         var turnsBySession: [String: [TurnRecord]] = [:]
+        let hourKeys: [String] = (0..<24).map { String(format: "%02d", $0) }
 
-        let dayFmt = DateFormatter()
-        dayFmt.dateFormat = "yyyy-MM-dd"
-        dayFmt.timeZone = cal.timeZone
-        let hourFmt = DateFormatter()
-        hourFmt.dateFormat = "HH"
-        hourFmt.timeZone = cal.timeZone
-        let fullFmt = DateFormatter()
-        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        fullFmt.timeZone = cal.timeZone
+        for rec in allTurns {
+            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+            if let s = startTs, rec.timestamp < s { continue }
+            if let e = endTs, rec.timestamp >= e { continue }
 
-        for rec in filtered {
-            let cost = pricing.estimate(
+            let cost = priceLookup.estimate(
                 model: rec.model,
                 input: rec.inputTokens,
                 cacheRead: rec.cacheReadTokens,
                 cacheWrite: rec.cacheWriteTokens,
                 output: rec.outputTokens
             )
-            let d = Date(timeIntervalSince1970: rec.timestamp)
-            let dayKey = dayFmt.string(from: d)
-            let hourKey = hourFmt.string(from: d)
+            let b = windowBucketer.bucket(for: rec.timestamp)
+            let dayKey = b.dayKey
+            let hourKey = hourKeys[b.hour]
 
             overallAcc.add(rec, cost: cost)
             bySourceAcc[rec.source.rawValue, default: BucketAcc()].add(rec, cost: cost)
@@ -1177,7 +1865,6 @@ public final class TelemetryStore {
         var historicalAlerts: [AlertItem] = []
         var mutedCount = 0
         var sessionRows: [SessionSummaryRow] = []
-        let nowTs = now.timeIntervalSince1970
 
         for (cid, rawTurns) in turnsBySession {
             let sorted = rawTurns.sorted {
@@ -1185,7 +1872,7 @@ public final class TelemetryStore {
                 return $0.stepIndex < $1.stepIndex
             }
             guard let latest = sorted.last else { continue }
-            let sessAlertsRaw = detectAlertsForSession(turns: sorted, formatter: fullFmt, settings: settings, nowTs: nowTs)
+            let sessAlertsRaw = detectAlertsForSession(turns: sorted, settings: settings, nowTs: nowTs, priceLookup: &priceLookup)
             var unmutedSessAlerts = 0
             for a in sessAlertsRaw {
                 if mutedSet.contains(a.id) {
@@ -1203,7 +1890,7 @@ public final class TelemetryStore {
             var acc = BucketAcc()
             var modelCounts: [String: Int] = [:]
             for t in sorted {
-                let c = pricing.estimate(
+                let c = priceLookup.estimate(
                     model: t.model,
                     input: t.inputTokens,
                     cacheRead: t.cacheReadTokens,
@@ -1215,7 +1902,7 @@ public final class TelemetryStore {
             }
             let finalized = acc.finalize()
             let primaryModel = modelCounts.max(by: { $0.value < $1.value })?.key ?? latest.model
-            let ctxWindow = latest.contextWindow ?? pricing.price(for: primaryModel).contextWindow
+            let ctxWindow = latest.contextWindow ?? priceLookup.price(for: primaryModel).contextWindow
             let isLive = (nowTs - latest.timestamp) <= 120.0
 
             sessionRows.append(SessionSummaryRow(
@@ -1225,7 +1912,7 @@ public final class TelemetryStore {
                 displayLabel: latest.displayLabel,
                 source: latest.source.rawValue,
                 model: primaryModel,
-                lastActive: fullFmt.string(from: Date(timeIntervalSince1970: latest.timestamp)),
+                lastActive: FastTimeFormat.localDateTime(latest.timestamp),
                 isLive: isLive,
                 reqs: finalized.reqs,
                 input: finalized.input,
@@ -1243,7 +1930,7 @@ public final class TelemetryStore {
             ))
         }
 
-        let bridgeSnap = bridgeStore.snapshot(now: now)
+        let bridgeSnap = cachedBridgeSnap ?? bridgeStore.snapshot(now: now)
         if settings.enableBridgeModule && bridgeSnap.installed {
             let allBridgeAlerts = bridgeStore.activeAlerts(from: bridgeSnap, mutedIds: [])
             for ba in allBridgeAlerts {
@@ -1269,14 +1956,13 @@ public final class TelemetryStore {
             var cur = cal.startOfDay(for: Date(timeIntervalSince1970: sTs))
             let endDay: Date
             if let eTs = endTs {
-                // endTs is exclusive next-day midnight, so inclusive last day is eTs - 1s
                 endDay = cal.startOfDay(for: Date(timeIntervalSince1970: eTs - 1))
             } else {
                 endDay = cal.startOfDay(for: now)
             }
             var guardDays = 0
             while cur <= endDay && guardDays < 400 {
-                let dk = dayFmt.string(from: cur)
+                let dk = FastTimeFormat.localDate(cur.timeIntervalSince1970 + 1.0)
                 dayItems.append(NamedBucketItem(name: dk, stats: (byDayAcc[dk] ?? BucketAcc()).finalize()))
                 guard let next = cal.date(byAdding: .day, value: 1, to: cur) else { break }
                 cur = next
@@ -1287,35 +1973,110 @@ public final class TelemetryStore {
         }
 
         let hourItems = (0..<24).map { h -> NamedBucketItem in
-            let k = String(format: "%02d", h)
+            let k = hourKeys[h]
             return NamedBucketItem(name: k, stats: (byHourAcc[k] ?? BucketAcc()).finalize())
         }
 
-        let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
-        let billingWindows = computeBillingWindows(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
-        let heatmap = computeHeatmap(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, cal: cal, dayFmt: dayFmt)
+        let livePulse = computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, priceLookup: &priceLookup)
 
-        // Compute offline daily & monthly equivalent cost for budget progress bars
-        let startOfTodayTs = cal.startOfDay(for: now).timeIntervalSince1970
-        let monthComps = cal.dateComponents([.year, .month], from: now)
-        let startOfMonthTs = (cal.date(from: monthComps) ?? cal.startOfDay(for: now)).timeIntervalSince1970
+        let billingWindows: BillingWindowsPayload
+        if includeBillingAndBudget {
+            billingWindows = precomputedBilling ?? computeBillingWindows(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, priceLookup: &priceLookup)
+        } else {
+            billingWindows = BillingWindowsPayload(
+                window5h: RollingWindow5h(stats: BucketStats(), oldestTurnAt: nil, resetsInSec: 0, hourlyBuckets: [0, 0, 0, 0, 0]),
+                window7d: RollingWindow7d(stats: BucketStats(), oldestTurnAt: nil, resetsInSec: 0, dailyBuckets: [0, 0, 0, 0, 0, 0, 0])
+            )
+        }
+
+        // Compute 16-week heatmap + offline daily/monthly budget using cached historical SQLite rollups + zero-alloc hot pass
+        let heatmap: HeatmapPayload
         var todayBudgetCost = 0.0
         var monthBudgetCost = 0.0
-        for rec in allTurns {
-            if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
-            guard rec.timestamp >= startOfMonthTs else { continue }
-            let c = pricing.estimate(
-                model: rec.model,
-                input: rec.inputTokens,
-                cacheRead: rec.cacheReadTokens,
-                cacheWrite: rec.cacheWriteTokens,
-                output: rec.outputTokens
-            )
-            monthBudgetCost += c.costUsd
-            if rec.timestamp >= startOfTodayTs {
-                todayBudgetCost += c.costUsd
+
+        if includeHeatmap || includeBillingAndBudget {
+            let histUpperTs: TimeInterval? = exportMinTs
+            let histBucketer = FastDayBucketer(from: min(gridStart, startOfMonthDate), through: todayStart, calendar: cal)
+
+            var historicalDayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)] = [:]
+            if let upperTs = histUpperTs, (gridStartTs < upperTs || startOfMonthTs < upperTs) {
+                let histCache = loadHistoricalAggregates(
+                    gridStartTs: gridStartTs,
+                    monthStartTs: startOfMonthTs,
+                    upperExclusiveTs: upperTs,
+                    bucketer: histBucketer,
+                    sourceFilter: sourceFilter,
+                    hostFilter: hostFilter,
+                    excludeProbes: excludeProbes,
+                    excludedProbeIds: excludedProbeIds
+                )
+                historicalDayTotals = histCache.dayTotals
+                monthBudgetCost += histCache.monthCostUsd
             }
+
+            if includeHeatmap {
+                if let hotDays = precomputedHotHeatmapDays {
+                    for (dk, v) in hotDays {
+                        let cur = historicalDayTotals[dk] ?? (0, 0, 0.0, 0)
+                        historicalDayTotals[dk] = (cur.total + v.total, cur.reqs + v.reqs, cur.cost + v.cost, cur.reasoning + v.reasoning)
+                    }
+                    heatmap = computeHeatmap(
+                        allTurns: [],
+                        historicalDayTotals: historicalDayTotals,
+                        hotLowerBoundTs: nil,
+                        sourceFilter: sourceFilter,
+                        hostFilter: hostFilter,
+                        gridStart: gridStart,
+                        todayStart: todayStart,
+                        tomorrowTs: tomorrowTs,
+                        cal: cal,
+                        bucketer: histBucketer,
+                        priceLookup: &priceLookup
+                    )
+                } else {
+                    heatmap = computeHeatmap(
+                        allTurns: allTurns,
+                        historicalDayTotals: historicalDayTotals,
+                        hotLowerBoundTs: histUpperTs,
+                        sourceFilter: sourceFilter,
+                        hostFilter: hostFilter,
+                        gridStart: gridStart,
+                        todayStart: todayStart,
+                        tomorrowTs: tomorrowTs,
+                        cal: cal,
+                        bucketer: histBucketer,
+                        priceLookup: &priceLookup
+                    )
+                }
+            } else {
+                heatmap = HeatmapPayload(days: [], activeDays: 0, currentStreakDays: 0, longestStreakDays: 0, peakDate: nil, peakTotal: 0, totalTokens: 0)
+            }
+
+            if useHotOnly {
+                monthBudgetCost += precomputedHotMonthCost
+                todayBudgetCost += precomputedHotTodayCost
+            } else {
+                for rec in allTurns {
+                    if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
+                    if let upperTs = histUpperTs, rec.timestamp < upperTs { continue }
+                    guard rec.timestamp >= startOfMonthTs else { continue }
+                    let c = priceLookup.estimate(
+                        model: rec.model,
+                        input: rec.inputTokens,
+                        cacheRead: rec.cacheReadTokens,
+                        cacheWrite: rec.cacheWriteTokens,
+                        output: rec.outputTokens
+                    )
+                    monthBudgetCost += c.costUsd
+                    if rec.timestamp >= startOfTodayTs {
+                        todayBudgetCost += c.costUsd
+                    }
+                }
+            }
+        } else {
+            heatmap = HeatmapPayload(days: [], activeDays: 0, currentStreakDays: 0, longestStreakDays: 0, peakDate: nil, peakTotal: 0, totalTokens: 0)
         }
+
         let budgetSnap = BudgetUsageSnapshot(
             todayCostUsd: (todayBudgetCost * 10000.0).rounded() / 10000.0,
             monthCostUsd: (monthBudgetCost * 10000.0).rounded() / 10000.0,
@@ -1335,7 +2096,7 @@ public final class TelemetryStore {
             isSingleDay: isSingleDay,
             sourceFilter: sourceFilter,
             hostFilter: hostFilter,
-            generatedAt: fullFmt.string(from: now),
+            generatedAt: FastTimeFormat.localDateTime(nowTs),
             scanMs: scanMs,
             trackedFiles: tracked,
             orcaSessionDirs: orcaDirs,
@@ -1363,48 +2124,109 @@ public final class TelemetryStore {
         )
     }
 
+    private func loadHistoricalAggregates(
+        gridStartTs: TimeInterval,
+        monthStartTs: TimeInterval,
+        upperExclusiveTs: TimeInterval,
+        bucketer: FastDayBucketer,
+        sourceFilter: String,
+        hostFilter: String,
+        excludeProbes: Bool,
+        excludedProbeIds: Set<String>
+    ) -> HistoricalAggCacheValue {
+        let key = HistoricalAggCacheKey(
+            histRev: historicalWriteRevision,
+            pricingRev: pricing.revision,
+            sourceFilter: sourceFilter,
+            hostFilter: hostFilter,
+            excludeProbes: excludeProbes,
+            excludedIdsCount: excludedProbeIds.count,
+            gridStartDay: FastTimeFormat.localDate(gridStartTs + 1.0),
+            monthStartDay: FastTimeFormat.localDate(monthStartTs + 1.0),
+            upperExclusiveSec: Int64(upperExclusiveTs)
+        )
+        lock.lock()
+        if histAggCacheKey == key, let cached = histAggCacheVal {
+            lock.unlock()
+            return cached
+        }
+        var dayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)] = [:]
+        var monthCost = 0.0
+        var priceLookup = pricing.makeFastLookup()
+        let queryStart = min(gridStartTs, monthStartTs)
+        indexDB.streamHistoricalRows(startTs: queryStart, endTs: upperExclusiveTs) { row in
+            if !matchesFilters(row.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { return }
+            if excludeProbes {
+                if excludedProbeIds.contains(row.conversationId) { return }
+                if row.project.count >= 9 && row.project.prefix(9).lowercased() == "ap-probe-" { return }
+                if row.title.count >= 9 && row.title.prefix(9).lowercased() == "ap-probe-" { return }
+            }
+            let cost = priceLookup.estimate(
+                model: row.model,
+                input: row.inputTokens,
+                cacheRead: row.cacheReadTokens,
+                cacheWrite: row.cacheWriteTokens,
+                output: row.outputTokens
+            ).costUsd
+            if row.timestamp >= monthStartTs {
+                monthCost += cost
+            }
+            if row.timestamp >= gridStartTs {
+                let dk = bucketer.dayKey(for: row.timestamp)
+                let total = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens + row.outputTokens
+                let reas = min(max(0, row.reasoningTokens), max(0, row.outputTokens))
+                let cur = dayTotals[dk] ?? (0, 0, 0.0, 0)
+                dayTotals[dk] = (cur.total + total, cur.reqs + 1, cur.cost + cost, cur.reasoning + reas)
+            }
+        }
+        let val = HistoricalAggCacheValue(dayTotals: dayTotals, monthCostUsd: monthCost)
+        histAggCacheKey = key
+        histAggCacheVal = val
+        lock.unlock()
+        return val
+    }
+
     public static func isVerifyProbeTurn(_ rec: TurnRecord, excludedIds: Set<String>) -> Bool {
         if excludedIds.contains(rec.conversationId) { return true }
-        if rec.project.lowercased().hasPrefix("ap-probe-") { return true }
-        if rec.title.lowercased().hasPrefix("ap-probe-") { return true }
+        if rec.project.count >= 9 && rec.project.prefix(9).lowercased() == "ap-probe-" { return true }
+        if rec.title.count >= 9 && rec.title.prefix(9).lowercased() == "ap-probe-" { return true }
         return false
     }
 
     public func livePulse(sourceFilter: String = "all", hostFilter: String = "all", now: Date = Date()) -> LivePulseSnapshot {
-        lock.lock()
-        let rawTurns = Array(turnsByKey.values)
-        lock.unlock()
         let settings = settingsStore.get()
-        let excludedProbeIds = settings.excludeVerifyProbeSessions ? verifyStore.allProbeSessionIds() : []
-        let allTurns = settings.excludeVerifyProbeSessions
-            ? rawTurns.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) }
-            : rawTurns
-        let fullFmt = DateFormatter()
-        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, formatter: fullFmt)
+        let excludeProbes = settings.excludeVerifyProbeSessions
+        let excludedProbeIds = excludeProbes ? verifyStore.allProbeSessionIds() : []
+        let nowTs = now.timeIntervalSince1970
+        let win15m = nowTs - 900.0
+        lock.lock()
+        let allTurns: [TurnRecord]
+        if win15m >= hotWindowCutoff {
+            allTurns = hotStore.exportTurns(minTs: win15m, excludeProbes: excludeProbes, excludedProbeIds: excludedProbeIds)
+        } else {
+            let raw = indexDB.queryTurns(startTs: win15m, endTs: nowTs + 5.0)
+            allTurns = excludeProbes ? raw.filter { !Self.isVerifyProbeTurn($0, excludedIds: excludedProbeIds) } : raw
+        }
+        lock.unlock()
+        var priceLookup = pricing.makeFastLookup()
+        return computeLivePulse(allTurns: allTurns, sourceFilter: sourceFilter, hostFilter: hostFilter, now: now, priceLookup: &priceLookup)
     }
 
     public func sessionDrilldown(conversationId: String) -> SessionDrilldownPayload? {
         lock.lock()
-        let turns = turnsByKey.values.filter { $0.conversationId == conversationId }
+        let sorted = indexDB.queryTurnsForSession(cid: conversationId)
         lock.unlock()
-
-        let sorted = turns.sorted {
-            if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
-            return $0.stepIndex < $1.stepIndex
-        }
         guard let latest = sorted.last else { return nil }
 
         let settings = settingsStore.get()
-        let fullFmt = DateFormatter()
-        fullFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var priceLookup = pricing.makeFastLookup()
 
         var acc = BucketAcc()
         var detailRows: [TurnDetailRow] = []
         var prevHit: Double? = nil
 
         for (idx, t) in sorted.enumerated() {
-            let c = pricing.estimate(
+            let c = priceLookup.estimate(
                 model: t.model,
                 input: t.inputTokens,
                 cacheRead: t.cacheReadTokens,
@@ -1427,7 +2249,7 @@ public final class TelemetryStore {
             detailRows.append(TurnDetailRow(
                 turnNumber: idx + 1,
                 stepIndex: t.stepIndex,
-                timestamp: fullFmt.string(from: Date(timeIntervalSince1970: t.timestamp)),
+                timestamp: FastTimeFormat.localDateTime(t.timestamp),
                 model: t.model,
                 input: t.inputTokens,
                 cacheRead: t.cacheReadTokens,
@@ -1445,8 +2267,8 @@ public final class TelemetryStore {
             ))
         }
 
-        let alerts = detectAlertsForSession(turns: sorted, formatter: fullFmt, settings: settings, nowTs: Date().timeIntervalSince1970)
-        let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
+        let alerts = detectAlertsForSession(turns: sorted, settings: settings, nowTs: Date().timeIntervalSince1970, priceLookup: &priceLookup)
+        let ctxWin = latest.contextWindow ?? priceLookup.price(for: latest.model).contextWindow
         return SessionDrilldownPayload(
             conversationId: conversationId,
             title: latest.title,
@@ -1520,7 +2342,7 @@ public final class TelemetryStore {
         sourceFilter: String,
         hostFilter: String,
         now: Date,
-        formatter: DateFormatter
+        priceLookup: inout PricingCatalog.FastLookup
     ) -> LivePulseSnapshot {
         let nowTs = now.timeIntervalSince1970
         let win1m = nowTs - 60.0
@@ -1654,7 +2476,7 @@ public final class TelemetryStore {
                 var sAcc = perSourceAcc[chId] ?? SourceLiveAcc()
                 sAcc.activeSessions.insert(rec.conversationId)
                 perSourceAcc[chId] = sAcc
-                let c = pricing.estimate(
+                let c = priceLookup.estimate(
                     model: rec.model,
                     input: rec.inputTokens,
                     cacheRead: rec.cacheReadTokens,
@@ -1707,7 +2529,7 @@ public final class TelemetryStore {
             .prefix(8)
             .map { entry -> ActiveSessionPulse in
                 let r = entry.latest
-                let ctxWin = r.contextWindow ?? pricing.price(for: r.model).contextWindow
+                let ctxWin = r.contextWindow ?? priceLookup.price(for: r.model).contextWindow
                 return ActiveSessionPulse(
                     conversationId: r.conversationId,
                     title: r.title,
@@ -1779,7 +2601,7 @@ public final class TelemetryStore {
             activeSessions: activeList,
             activeBySource: activeBySource,
             recentMinutes15: buckets15,
-            updatedAt: formatter.string(from: now)
+            updatedAt: FastTimeFormat.localDateTime(nowTs)
         )
     }
 
@@ -1788,7 +2610,7 @@ public final class TelemetryStore {
         sourceFilter: String,
         hostFilter: String,
         now: Date,
-        formatter: DateFormatter
+        priceLookup: inout PricingCatalog.FastLookup
     ) -> BillingWindowsPayload {
         let nowTs = now.timeIntervalSince1970
         let win5hSec: TimeInterval = 5.0 * 3600.0
@@ -1808,7 +2630,7 @@ public final class TelemetryStore {
             if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
             if rec.timestamp < cutoff7d || rec.timestamp > upperBound { continue }
 
-            let cost = pricing.estimate(
+            let cost = priceLookup.estimate(
                 model: rec.model,
                 input: rec.inputTokens,
                 cacheRead: rec.cacheReadTokens,
@@ -1842,7 +2664,7 @@ public final class TelemetryStore {
         let oldest5hStr: String?
         if let o5 = oldest5h {
             resets5h = min(Int(win5hSec), max(0, Int((o5 + win5hSec) - nowTs)))
-            oldest5hStr = formatter.string(from: Date(timeIntervalSince1970: o5))
+            oldest5hStr = FastTimeFormat.localDateTime(o5)
         } else {
             resets5h = 0
             oldest5hStr = nil
@@ -1852,7 +2674,7 @@ public final class TelemetryStore {
         let oldest7dStr: String?
         if let o7 = oldest7d {
             resets7d = min(Int(win7dSec), max(0, Int((o7 + win7dSec) - nowTs)))
-            oldest7dStr = formatter.string(from: Date(timeIntervalSince1970: o7))
+            oldest7dStr = FastTimeFormat.localDateTime(o7)
         } else {
             resets7d = 0
             oldest7dStr = nil
@@ -1875,31 +2697,29 @@ public final class TelemetryStore {
     }
 
     /// Computes a 16-week calendar-aligned (Monday..Sunday) daily consumption heatmap ending on `now`'s local date,
-    /// respecting `sourceFilter` & `hostFilter` (independent of selected calendar `range`).
+    /// combining cached historical SQLite rollups with hot in-memory turns.
     private func computeHeatmap(
         allTurns: [TurnRecord],
+        historicalDayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)],
+        hotLowerBoundTs: TimeInterval?,
         sourceFilter: String,
         hostFilter: String,
-        now: Date,
+        gridStart: Date,
+        todayStart: Date,
+        tomorrowTs: TimeInterval,
         cal: Calendar,
-        dayFmt: DateFormatter
+        bucketer: FastDayBucketer,
+        priceLookup: inout PricingCatalog.FastLookup
     ) -> HeatmapPayload {
-        let todayStart = cal.startOfDay(for: now)
-        let weekday = cal.component(.weekday, from: todayStart) // 1=Sun, 2=Mon .. 7=Sat
-        let mondayOffset = (weekday + 5) % 7 // Mon->0 .. Sun->6
-        let thisMonday = cal.date(byAdding: .day, value: -mondayOffset, to: todayStart)!
-        let gridStart = cal.date(byAdding: .day, value: -15 * 7, to: thisMonday)!
-        let tomorrowStart = cal.date(byAdding: .day, value: 1, to: todayStart)!
-
         let gridStartTs = gridStart.timeIntervalSince1970
-        let tomorrowTs = tomorrowStart.timeIntervalSince1970
+        let effectiveLower = max(gridStartTs, hotLowerBoundTs ?? gridStartTs)
 
-        var dayTotals: [String: (total: Int64, reqs: Int, cost: Double, reasoning: Int64)] = [:]
+        var dayTotals = historicalDayTotals
         for rec in allTurns {
             if !matchesFilters(rec.source, sourceFilter: sourceFilter, hostFilter: hostFilter) { continue }
-            if rec.timestamp < gridStartTs || rec.timestamp >= tomorrowTs { continue }
-            let dk = dayFmt.string(from: Date(timeIntervalSince1970: rec.timestamp))
-            let cost = pricing.estimate(
+            if rec.timestamp < effectiveLower || rec.timestamp >= tomorrowTs { continue }
+            let dk = bucketer.dayKey(for: rec.timestamp)
+            let cost = priceLookup.estimate(
                 model: rec.model,
                 input: rec.inputTokens,
                 cacheRead: rec.cacheReadTokens,
@@ -1922,7 +2742,7 @@ public final class TelemetryStore {
         var cur = gridStart
         var guardDays = 0
         while cur <= todayStart && guardDays < 120 {
-            let dk = dayFmt.string(from: cur)
+            let dk = FastTimeFormat.localDate(cur.timeIntervalSince1970 + 1.0)
             let entry = dayTotals[dk] ?? (0, 0, 0.0, 0)
             let roundedCost = (entry.cost * 1000.0).rounded() / 1000.0
             rawCells.append(HeatmapDayCell(
@@ -2021,9 +2841,9 @@ public final class TelemetryStore {
 
     private func detectAlertsForSession(
         turns: [TurnRecord],
-        formatter: DateFormatter,
         settings: AppSettings,
-        nowTs: TimeInterval
+        nowTs: TimeInterval,
+        priceLookup: inout PricingCatalog.FastLookup
     ) -> [AlertItem] {
         guard let latest = turns.last else { return [] }
         var alerts: [AlertItem] = []
@@ -2032,7 +2852,7 @@ public final class TelemetryStore {
 
         // 1. Context Watermark Alert
         let ctx = latest.totalInputTokens
-        let ctxWin = latest.contextWindow ?? pricing.price(for: latest.model).contextWindow
+        let ctxWin = latest.contextWindow ?? priceLookup.price(for: latest.model).contextWindow
         let ratio = ctxWin > 0 ? Double(ctx) / Double(ctxWin) : 0.0
         if ctx >= settings.contextCriticalThreshold || ratio >= 0.75 {
             alerts.append(AlertItem(
@@ -2047,7 +2867,7 @@ public final class TelemetryStore {
                 source: latest.source.rawValue,
                 message: "高上下文水位 \(formatCompact(ctx))（建议 /compact 或开新会话）",
                 detail: "当前输入上下文占窗口 \(Int((ratio * 100).rounded()))%（阈值 \(formatCompact(settings.contextCriticalThreshold)) / 窗口 \(formatCompact(ctxWin))）。",
-                timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
+                timestamp: FastTimeFormat.localDateTime(latest.timestamp)
             ))
         } else if ctx >= settings.contextWarnThreshold || ratio >= 0.60 {
             alerts.append(AlertItem(
@@ -2062,7 +2882,7 @@ public final class TelemetryStore {
                 source: latest.source.rawValue,
                 message: "上下文水位偏高 \(formatCompact(ctx))",
                 detail: "超过 \(formatCompact(settings.contextWarnThreshold)) 警戒线（窗口占比 \(Int((ratio * 100).rounded()))%），注意控制大图读取或适时压缩。",
-                timestamp: formatter.string(from: Date(timeIntervalSince1970: latest.timestamp))
+                timestamp: FastTimeFormat.localDateTime(latest.timestamp)
             ))
         }
 
@@ -2084,7 +2904,7 @@ public final class TelemetryStore {
                     source: t.source.rawValue,
                     message: "缓存命中率断崖：\(String(format: "%.0f%% → %.0f%%", ph, hit))",
                     detail: "Step #\(t.stepIndex) 重新输入 \(formatCompact(t.inputTokens))（可能因切换模型、会话超时或读入大图导致 Prompt Cache 失效）。",
-                    timestamp: formatter.string(from: Date(timeIntervalSince1970: t.timestamp))
+                    timestamp: FastTimeFormat.localDateTime(t.timestamp)
                 ))
             }
             if t.totalInputTokens >= 10_000 {
@@ -2132,52 +2952,52 @@ public final class TelemetryStore {
         now: Date,
         cal: Calendar
     ) -> (startTs: TimeInterval?, endTs: TimeInterval?, label: String, isSingleDay: Bool, normStart: String?, normEnd: String?) {
-        let dayFmt = DateFormatter()
-        dayFmt.dateFormat = "yyyy-MM-dd"
-        dayFmt.timeZone = cal.timeZone
-
-        // Custom inclusive date range: startDate ~ endDate
         let rawS = startDate?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawE = endDate?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedS = (rawS?.isEmpty == false) ? dayFmt.date(from: rawS!) : nil
-        let parsedE = (rawE?.isEmpty == false) ? dayFmt.date(from: rawE!) : nil
-        if parsedS != nil || parsedE != nil {
-            var d1 = cal.startOfDay(for: parsedS ?? parsedE!)
-            var d2 = cal.startOfDay(for: parsedE ?? parsedS!)
-            if d1 > d2 { swap(&d1, &d2) }
-            let endExcl = cal.date(byAdding: .day, value: 1, to: d2)!
-            let sStr = dayFmt.string(from: d1)
-            let eStr = dayFmt.string(from: d2)
-            let single = (sStr == eStr)
-            let label = single ? sStr : "\(sStr) ~ \(eStr)"
-            return (d1.timeIntervalSince1970, endExcl.timeIntervalSince1970, label, single, sStr, eStr)
-        }
+        let hasCustomDate = (rawS?.isEmpty == false) || (rawE?.isEmpty == false) || (dateString?.isEmpty == false)
 
-        if let ds = dateString, !ds.isEmpty, let parsedDate = dayFmt.date(from: ds) {
-            let start = cal.startOfDay(for: parsedDate)
-            let end = cal.date(byAdding: .day, value: 1, to: start)!
-            return (start.timeIntervalSince1970, end.timeIntervalSince1970, ds, true, ds, ds)
+        if hasCustomDate {
+            let dayFmt = DateFormatter()
+            dayFmt.dateFormat = "yyyy-MM-dd"
+            dayFmt.timeZone = cal.timeZone
+
+            let parsedS = (rawS?.isEmpty == false) ? dayFmt.date(from: rawS!) : nil
+            let parsedE = (rawE?.isEmpty == false) ? dayFmt.date(from: rawE!) : nil
+            if parsedS != nil || parsedE != nil {
+                var d1 = cal.startOfDay(for: parsedS ?? parsedE!)
+                var d2 = cal.startOfDay(for: parsedE ?? parsedS!)
+                if d1 > d2 { swap(&d1, &d2) }
+                let endExcl = cal.date(byAdding: .day, value: 1, to: d2)!
+                let sStr = FastTimeFormat.localDate(d1.timeIntervalSince1970 + 1.0)
+                let eStr = FastTimeFormat.localDate(d2.timeIntervalSince1970 + 1.0)
+                let single = (sStr == eStr)
+                let label = single ? sStr : "\(sStr) ~ \(eStr)"
+                return (d1.timeIntervalSince1970, endExcl.timeIntervalSince1970, label, single, sStr, eStr)
+            }
+
+            if let ds = dateString, !ds.isEmpty, let parsedDate = dayFmt.date(from: ds) {
+                let start = cal.startOfDay(for: parsedDate)
+                let end = cal.date(byAdding: .day, value: 1, to: start)!
+                return (start.timeIntervalSince1970, end.timeIntervalSince1970, ds, true, ds, ds)
+            }
         }
 
         let todayStart = cal.startOfDay(for: now)
-        let todayStr = dayFmt.string(from: todayStart)
+        let todayStr = FastTimeFormat.localDate(todayStart.timeIntervalSince1970 + 1.0)
         switch range {
         case .fiveHours:
             let start = now.addingTimeInterval(-5.0 * 3600.0)
-            let hmFmt = DateFormatter()
-            hmFmt.dateFormat = "HH:mm"
-            hmFmt.timeZone = cal.timeZone
-            let label = "近 5 小时 (\(hmFmt.string(from: start)) ~ \(hmFmt.string(from: now)))"
+            let label = "近 5 小时 (\(FastTimeFormat.localHourMinute(start.timeIntervalSince1970)) ~ \(FastTimeFormat.localHourMinute(now.timeIntervalSince1970)))"
             return (start.timeIntervalSince1970, nil, label, true, nil, nil)
         case .today:
             return (todayStart.timeIntervalSince1970, nil, "今天 (\(todayStr))", true, todayStr, todayStr)
         case .sevenDays:
             let start = cal.date(byAdding: .day, value: -6, to: todayStart)!
-            let sStr = dayFmt.string(from: start)
+            let sStr = FastTimeFormat.localDate(start.timeIntervalSince1970 + 1.0)
             return (start.timeIntervalSince1970, nil, "近 7 天 (\(sStr) ~ \(todayStr))", false, sStr, todayStr)
         case .thirtyDays:
             let start = cal.date(byAdding: .day, value: -29, to: todayStart)!
-            let sStr = dayFmt.string(from: start)
+            let sStr = FastTimeFormat.localDate(start.timeIntervalSince1970 + 1.0)
             return (start.timeIntervalSince1970, nil, "近 30 天 (\(sStr) ~ \(todayStr))", false, sStr, todayStr)
         case .all:
             return (nil, nil, "全部历史", false, nil, nil)
@@ -2200,43 +3020,8 @@ public final class TelemetryStore {
     /// sorted by most-recently-used then request count descending.
     public func recentModelsByVerifyAgent() -> [String: [String]] {
         lock.lock()
-        let allTurns = Array(turnsByKey.values)
+        let result = indexDB.queryRecentModelsByVerifyAgent()
         lock.unlock()
-
-        var buckets: [String: [String: (lastTs: TimeInterval, count: Int)]] = [:]
-        for t in allTurns {
-            let model = t.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !model.isEmpty, model.lowercased() != "unknown" else { continue }
-            let agentKey: String
-            switch t.source {
-            case .codex, .codexOrca:
-                agentKey = "codex"
-            case .pi, .piOrca:
-                agentKey = "pi"
-            case .claudeCode, .claudeOrca:
-                agentKey = "claude"
-            case .agyApp, .agyOrca, .agyCli, .agyIde:
-                agentKey = "agy"
-            default:
-                continue
-            }
-            var mMap = buckets[agentKey] ?? [:]
-            if let prev = mMap[model] {
-                mMap[model] = (max(prev.lastTs, t.timestamp), prev.count + 1)
-            } else {
-                mMap[model] = (t.timestamp, 1)
-            }
-            buckets[agentKey] = mMap
-        }
-
-        var result: [String: [String]] = [:]
-        for (k, mMap) in buckets {
-            result[k] = mMap.sorted { a, b in
-                if a.value.lastTs != b.value.lastTs { return a.value.lastTs > b.value.lastTs }
-                if a.value.count != b.value.count { return a.value.count > b.value.count }
-                return a.key < b.key
-            }.map { $0.key }
-        }
         return result
     }
 }
@@ -2259,6 +3044,36 @@ private struct BucketAcc {
     var timedDurationSec: Double = 0
     var ttftCount: Int = 0
     var ttftSumSec: Double = 0
+
+    mutating func addCompact(_ ct: CompactHotStore.CompactTurn, source: AgentSource, cid: String, project: String, cost: CostResult) {
+        reqs += 1
+        input += ct.inputTokens
+        cacheRead += ct.cacheReadTokens
+        cacheWrite += ct.cacheWriteTokens
+        output += ct.outputTokens
+        reasoning += min(max(0, ct.reasoningTokens), max(0, ct.outputTokens))
+        toolCalls += Int(ct.toolCount)
+        sessions.insert(cid)
+        if project != "(无工作区)" { projects.insert(project) }
+        sources.insert(source.rawValue)
+        costUsd += cost.costUsd
+        cacheSavedUsd += cost.cacheSavedUsd
+        if (ct.flags & 2) != 0 {
+            let dur = Double(ct.durationSec)
+            if TelemetryStore.isSaneTimedTurn(outputTokens: ct.outputTokens, durationSec: dur) {
+                timedReqs += 1
+                timedOutputTokens += ct.outputTokens
+                timedDurationSec += dur
+            }
+        }
+        if (ct.flags & 4) != 0 {
+            let ttft = Double(ct.ttftSec)
+            if ttft >= 0.01, ttft <= 300.0 {
+                ttftCount += 1
+                ttftSumSec += ttft
+            }
+        }
+    }
 
     mutating func add(_ rec: TurnRecord, cost: CostResult) {
         reqs += 1

@@ -1191,7 +1191,7 @@ body.style-minimal .src-live-dot { background: var(--text); opacity: .72; animat
         </svg>
       </div>
       <div class="brand-title">AgentPulse</div>
-      <button type="button" class="ver-pill" id="topbarVerPill" title="查看更新记录">v0.9.1</button>
+      <button type="button" class="ver-pill" id="topbarVerPill" title="查看更新记录">v0.10.0</button>
     </div>
 
     <div class="nav-pill-bar" id="navTabs">
@@ -2131,6 +2131,20 @@ body.style-minimal .src-live-dot { background: var(--text); opacity: .72; animat
 
       <div class="form-row">
         <div>
+          <div style="font-weight:600"><span id="lblSetLaunchSilent">启动时静默驻留菜单栏</span><i class="info-tip" data-tip="开启后启动不自动弹出主窗口、不提前加载 WebView，后台常驻内存可进一步显著压低">i</i></div>
+          <div class="muted" style="font-size:11.5px" id="subSetLaunchSilent">启动不弹主窗、按需加载总览以极致省内存</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="setLaunchSilentLabel" class="muted" style="font-size:12px">已开启</span>
+          <label class="mac-switch">
+            <input type="checkbox" id="setLaunchSilent" checked />
+            <span class="mac-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
           <div style="font-weight:600">菜单栏显示</div>
           <div class="muted" style="font-size:11.5px">自定义 macOS 顶部状态栏右侧文字</div>
         </div>
@@ -2665,7 +2679,7 @@ body.style-minimal .src-live-dot { background: var(--text); opacity: .72; animat
   <div class="footer-note">
     <span id="footerTagline"></span>
     <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <a class="link-inline" id="footerVer" style="font-weight:700;color:var(--text)" title="点击查看更新记录">AgentPulse v0.9.1</a>
+      <a class="link-inline" id="footerVer" style="font-weight:700;color:var(--text)" title="点击查看更新记录">AgentPulse v0.10.0</a>
       <span>· MIT ·</span>
       <a class="link-inline" id="footerChangelog">更新记录</a>
       <button class="star-pill" id="footerStarBtn" type="button" title="前往 GitHub 为 AgentPulse 点亮 Star">
@@ -2824,7 +2838,7 @@ body.style-minimal .src-live-dot { background: var(--text); opacity: .72; animat
     <div class="drawer-head">
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="cl-ver-tag current" id="clDrawerVerPill">v0.9.1</span>
+          <span class="cl-ver-tag current" id="clDrawerVerPill">v0.10.0</span>
           <h3 style="margin:0;font-size:16px">AgentPulse 更新记录</h3>
         </div>
         <div class="muted" id="clDrawerSub" style="margin-top:4px;font-size:12px">内置版本变更日志（CHANGELOG.md）</div>
@@ -3086,6 +3100,8 @@ function applyDashboardI18n() {
   setTxt("#lblExtVerifyToggle", "启用", "Enabled");
   setTxt("#lblSetLaunchLogin", "登录时打开", "Launch at Login");
   setTxt("#subSetLaunchLogin", "开机后自动在后台启动", "Start silently in background at login");
+  setTxt("#lblSetLaunchSilent", "启动时静默驻留菜单栏", "Launch Silently in Menu Bar");
+  setTxt("#subSetLaunchSilent", "启动不弹主窗、按需加载总览以极致省内存", "Stay in menu bar on launch without loading WebView for minimal RAM");
   setTxt("#lblSetNotify", "系统通知", "Notifications");
   setTxt("#subSetNotify", "状态变化时通过系统通知提醒", "Notify on new status transitions");
   setTxt("#lblTechDetailsSummary", "数据存储与监控路径（高级）", "Storage & Telemetry Paths (Advanced)");
@@ -3796,6 +3812,14 @@ function hydrateSettingsForm(d, force = false) {
   const loginCb = document.getElementById("setLaunchLogin");
   loginCb.checked = Boolean(d.launch_at_login);
   document.getElementById("setLaunchLoginLabel").textContent = d.launch_at_login ? tr("已开启", "On") : tr("已关闭", "Off");
+
+  const silentCb = document.getElementById("setLaunchSilent");
+  if (silentCb) {
+    const isSilent = s.launch_silently_in_menu_bar !== false;
+    silentCb.checked = isSilent;
+    const silentLbl = document.getElementById("setLaunchSilentLabel");
+    if (silentLbl) silentLbl.textContent = isSilent ? tr("已开启", "On") : tr("已关闭", "Off");
+  }
 
   if (!state.settingsInitialized || force) {
     state.settingsInitialized = true;
@@ -5808,11 +5832,22 @@ document.getElementById("setLaunchLogin").addEventListener("change", (ev) => {
   postNative({ action: "setLaunchAtLogin", enabled: Boolean(ev.target.checked) });
   showToast(ev.target.checked ? "已开启开机自动启动" : "已关闭开机自动启动");
 });
+const silentToggleEl = document.getElementById("setLaunchSilent");
+if (silentToggleEl) {
+  silentToggleEl.addEventListener("change", (ev) => {
+    const on = Boolean(ev.target.checked);
+    const lbl = document.getElementById("setLaunchSilentLabel");
+    if (lbl) lbl.textContent = on ? tr("已开启", "On") : tr("已关闭", "Off");
+    saveUpdaterSettingPatch({ launchSilentlyInMenuBar: on });
+    showToast(on ? tr("已开启启动静默驻留菜单栏", "Silent menu bar launch enabled") : tr("已关闭启动静默驻留菜单栏", "Silent menu bar launch disabled"));
+  });
+}
 document.getElementById("btnSaveSettings").addEventListener("click", () => {
   postNative({
     action: "saveSettings",
     language: document.getElementById("setLanguage").value,
     menuBarMode: document.getElementById("setMenuBarMode").value,
+    launchSilentlyInMenuBar: Boolean(document.getElementById("setLaunchSilent") && document.getElementById("setLaunchSilent").checked),
     dailyBudgetUsd: Number((document.getElementById("setDailyBudgetUsd") && document.getElementById("setDailyBudgetUsd").value) || 0),
     monthlyBudgetUsd: Number((document.getElementById("setMonthlyBudgetUsd") && document.getElementById("setMonthlyBudgetUsd").value) || 0),
     contextWarnThreshold: Number(document.getElementById("setWarnTh").value || 150000),

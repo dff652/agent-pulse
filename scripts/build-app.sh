@@ -10,7 +10,7 @@ VERSION="${AGENT_PULSE_VERSION:-}"
 if [ -z "$VERSION" ]; then
   VERSION="$(sed -nE 's/.*public static let version = "([^"]+)".*/\1/p' "$ROOT/Sources/AgentPulseCore/Models.swift" | head -n 1)"
 fi
-VERSION="${VERSION:-0.9.1}"
+VERSION="${VERSION:-0.10.0}"
 
 cd "$ROOT"
 

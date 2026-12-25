@@ -5,15 +5,15 @@ import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKScriptMessageHandler, WKNavigationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuDelegate, WKScriptMessageHandler, WKNavigationDelegate, UNUserNotificationCenterDelegate {
     private let store = TelemetryStore()
     private let updater = AppUpdater()
-    private let updateQueue = DispatchQueue(label: "io.agentpulse.updater", qos: .utility)
+    private let updateQueue = DispatchQueue(label: "io.agentpulse.updater", qos: .utility, autoreleaseFrequency: .workItem)
     private var updateTimer: Timer?
     private var latestUpdateStatus = AppUpdateStatus()
     private var latestRepoMeta = RepoMetaStatus(stars: nil)
     private lazy var verifyRunner = ModelVerifyRunner(store: store.verifyStore)
-    private let verifyQueue = DispatchQueue(label: "io.agentpulse.verify", qos: .userInitiated)
+    private let verifyQueue = DispatchQueue(label: "io.agentpulse.verify", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var cachedVerifyEnv: VerifyEnvironmentStatus? = nil
     private var currentVerifyTargetFilter: String = "all"
     private var currentVerifyVerdictFilter: String = "all"
@@ -28,6 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var mainWindow: NSWindow?
     private var webView: WKWebView?
     private var webLoaded = false
+    private var webViewTeardownWorkItem: DispatchWorkItem?
+    private let visibilityLock = NSLock()
+    private var _mainWindowVisible = false
+    private var _popoverVisible = false
+
+    private var mainWindowVisible: Bool {
+        get { visibilityLock.lock(); defer { visibilityLock.unlock() }; return _mainWindowVisible }
+        set { visibilityLock.lock(); _mainWindowVisible = newValue; visibilityLock.unlock() }
+    }
+    private var popoverVisible: Bool {
+        get { visibilityLock.lock(); defer { visibilityLock.unlock() }; return _popoverVisible }
+        set { visibilityLock.lock(); _popoverVisible = newValue; visibilityLock.unlock() }
+    }
 
     // Active UI filter state mirrored for automatic FSEvents live push
     private var currentRange: TimeRange = .today
@@ -48,8 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         L10n.resolve(store.settingsStore.get().language)
     }
 
-    private let bgQueue = DispatchQueue(label: "io.agentpulse.compute", qos: .userInitiated)
-    private let queryQueue = DispatchQueue(label: "io.agentpulse.query", qos: .userInteractive)
+    private let bgQueue = DispatchQueue(label: "io.agentpulse.compute", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let queryQueue = DispatchQueue(label: "io.agentpulse.query", qos: .userInteractive, autoreleaseFrequency: .workItem)
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.withoutEscapingSlashes]
@@ -57,21 +70,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        let launchSilent = store.settingsStore.get().launchSilentlyInMenuBar
+        NSApp.setActivationPolicy(launchSilent ? .accessory : .regular)
         setupNotifications()
         setupMainMenu()
         setupStatusBar()
-        setupMainWindow()
+        if !launchSilent {
+            showMainWindow()
+        }
 
-        // Fast 2-stage startup: recent 24h pops in <300ms, then backfill full history + FSEvents
+        // Fast startup: if warm SQLite index already loaded, single incremental sync; otherwise 2-stage cold backfill
         bgQueue.async { [weak self] in
             guard let self = self else { return }
-            let fastCutoff = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 - 3600
-            _ = self.store.refreshIncremental(minMtime: fastCutoff)
-            self.pushLiveUpdate()
+            if !self.store.hasWarmIndex {
+                let fastCutoff = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 - 3600
+                _ = self.store.refreshIncremental(minMtime: fastCutoff)
+                self.pushLiveUpdate()
+            }
 
             _ = self.store.refreshIncremental()
             self.pushLiveUpdate()
+            if launchSilent {
+                self.store.releaseTransientMemory()
+            }
             self.store.startWatching { [weak self] in
                 self?.pushLiveUpdate()
             }
@@ -110,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationWillTerminate(_ notification: Notification) {
         updateTimer?.invalidate()
+        teardownWebView()
         verifyRunner.cancelActiveJob()
         store.stopWatching()
     }
@@ -399,6 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         popover.contentViewController = popoverVC
         popover.behavior = .transient
         popover.contentSize = NSSize(width: 416, height: 668)
+        popover.delegate = self
     }
 
     @objc private func handleStatusBarClick(_ sender: Any?) {
@@ -430,11 +453,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            popoverVisible = true
+            popoverVC.setVisible(true)
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
             bgQueue.async { [weak self] in
                 self?.pushLiveUpdate()
             }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popoverVisible = false
+        popoverVC.setVisible(false)
+        bgQueue.async { [weak self] in
+            self?.store.releaseTransientMemory()
         }
     }
 
@@ -599,6 +632,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state: isLaunchAtLoginEnabled() ? .on : .off
         ))
 
+        menu.addItem(makeMenuItem(
+            title: L10n.t("启动时静默驻留菜单栏", "Launch Silently in Menu Bar", lang),
+            action: #selector(statusMenuToggleLaunchSilent),
+            state: settings.launchSilentlyInMenuBar ? .on : .off
+        ))
+
         menu.addItem(NSMenuItem.separator())
 
         // Section 3: Settings, Updates, Changelog, About & Quit
@@ -666,6 +705,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    @objc private func statusMenuToggleLaunchSilent() {
+        bgQueue.async { [weak self] in
+            guard let self = self else { return }
+            _ = self.store.settingsStore.update { $0.launchSilentlyInMenuBar.toggle() }
+            self.pushLiveUpdate()
+        }
+    }
+
     @objc private func statusMenuFocusGemini() {
         focusGeminiApp()
     }
@@ -709,16 +756,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.terminate(nil)
     }
 
-    // MARK: - Main Window & WKWebView
+    // MARK: - Main Window & WKWebView (Lazy Creation + 30s Idle Teardown)
 
-    private func setupMainWindow() {
-        let cfg = WKWebViewConfiguration()
-        cfg.userContentController.add(self, name: "agentPulse")
-
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.navigationDelegate = self
-        self.webView = wv
-
+    private func ensureMainWindow() {
+        if mainWindow != nil { return }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -730,11 +771,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
-        win.contentView = wv
         self.mainWindow = win
+    }
 
+    private func ensureWebViewAttached() {
+        ensureMainWindow()
+        webViewTeardownWorkItem?.cancel()
+        webViewTeardownWorkItem = nil
+        if webView != nil { return }
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(self, name: "agentPulse")
+        let wv = WKWebView(frame: mainWindow?.contentView?.bounds ?? .zero, configuration: cfg)
+        wv.navigationDelegate = self
+        self.webLoaded = false
+        self.webView = wv
+        mainWindow?.contentView = wv
         loadDashboardHTML()
-        showMainWindow()
+    }
+
+    private func scheduleWebViewTeardown() {
+        webViewTeardownWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            guard !self.mainWindowVisible, self.mainWindow?.isVisible != true else { return }
+            self.teardownWebView()
+        }
+        webViewTeardownWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0, execute: item)
+    }
+
+    private func teardownWebView() {
+        webViewTeardownWorkItem?.cancel()
+        webViewTeardownWorkItem = nil
+        guard let wv = webView else { return }
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "agentPulse")
+        mainWindow?.contentView = NSView(frame: .zero)
+        self.webView = nil
+        self.webLoaded = false
+        currentRange = .today
+        currentDate = nil
+        currentStartDate = nil
+        currentEndDate = nil
+        currentSource = "all"
+        currentHost = "all"
+        AppIconResolver.shared.clearWebDataURIs()
+        bgQueue.async { [weak self] in
+            self?.store.releaseTransientMemory()
+        }
     }
 
     private func loadDashboardHTML() {
@@ -789,6 +874,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         bridgeTaskId: String? = nil,
         openChangelog: Bool = false
     ) {
+        ensureWebViewAttached()
+        mainWindowVisible = true
         NSApp.setActivationPolicy(.regular)
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -835,7 +922,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowWillClose(_ notification: Notification) {
+        mainWindowVisible = false
         NSApp.setActivationPolicy(.accessory)
+        scheduleWebViewTeardown()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -877,70 +966,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    // MARK: - Live Push
+    // MARK: - Live Push (Visibility-Gated: 0 Heatmap / 0 JSON / 0 Popover work when hidden)
 
     private func pushLiveUpdate() {
-        let loginEnabled = isLaunchAtLoginEnabled()
-        let todayAllSnap = store.snapshot(range: .today, sourceFilter: "all", hostFilter: "all", launchAtLogin: loginEnabled)
-        let pendingNotices = notificationEngine.evaluate(snapshot: todayAllSnap)
-        if !pendingNotices.isEmpty {
-            dispatchNotifications(pendingNotices)
-        }
-        let popoverAgentAllHostsSnap: DashboardPayload
-        if popoverSource == "all" {
-            popoverAgentAllHostsSnap = todayAllSnap
-        } else {
-            popoverAgentAllHostsSnap = store.snapshot(range: .today, sourceFilter: popoverSource, hostFilter: "all", launchAtLogin: loginEnabled)
-        }
-        let popoverSnap: DashboardPayload
-        if popoverHost == "all" {
-            popoverSnap = popoverAgentAllHostsSnap
-        } else {
-            popoverSnap = store.snapshot(range: .today, sourceFilter: popoverSource, hostFilter: popoverHost, launchAtLogin: loginEnabled)
-        }
+        autoreleasepool {
+            let now = Date()
+            let loginEnabled = isLaunchAtLoginEnabled()
+            let winVisible = mainWindowVisible && webLoaded
+            let popVisible = popoverVisible
 
-        let viewSnap: DashboardPayload
-        if currentRange == .today && currentDate == nil && currentStartDate == nil && currentEndDate == nil && currentSource == "all" && currentHost == "all" {
-            viewSnap = todayAllSnap
-        } else {
-            viewSnap = store.snapshot(
-                range: currentRange,
-                dateString: currentDate,
-                startDate: currentStartDate,
-                endDate: currentEndDate,
-                sourceFilter: currentSource,
-                hostFilter: currentHost,
-                launchAtLogin: loginEnabled
+            // Compute BridgeSnapshot at most ONCE per tick (cached internally by BridgeStore)
+            let sharedBridge = store.bridgeStore.snapshot(now: now)
+
+            let needBillingForToday = popVisible || winVisible
+            let needHeatmapForToday = winVisible && currentRange == .today && currentDate == nil && currentStartDate == nil && currentEndDate == nil && currentSource == "all" && currentHost == "all"
+
+            let todayAllSnap = store.snapshot(
+                range: .today,
+                sourceFilter: "all",
+                hostFilter: "all",
+                launchAtLogin: loginEnabled,
+                now: now,
+                includeHeatmap: needHeatmapForToday,
+                includeBillingAndBudget: needBillingForToday,
+                cachedBridgeSnap: sharedBridge
             )
-        }
 
-        let jsonStr: String?
-        if let data = try? encoder.encode(viewSnap), let s = String(data: data, encoding: .utf8) {
-            jsonStr = s
-        } else {
-            jsonStr = nil
-        }
+            let pendingNotices = notificationEngine.evaluate(snapshot: todayAllSnap)
+            if !pendingNotices.isEmpty {
+                dispatchNotifications(pendingNotices)
+            }
 
-        let selectedPopSrc = popoverSource
-        let selectedPopHost = popoverHost
-        let resolvedLang = L10n.resolve(todayAllSnap.settings.language)
-        let todayAllSources = Array(Set(todayAllSnap.bySource.map { $0.name } + todayAllSnap.billingWindows.window7d.stats.sources))
-        let allActiveBySource = todayAllSnap.livePulse.activeBySource
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.latestTodaySnapshot = todayAllSnap
-            self.updateStatusBarTitle(todayAllSnap)
-            self.popoverVC.update(
-                with: popoverSnap,
-                agentAllHostsSummary: popoverAgentAllHostsSnap.byHost,
-                todayAllSources: todayAllSources,
-                allActiveBySource: allActiveBySource,
-                selectedSource: selectedPopSrc,
-                selectedHost: selectedPopHost,
-                lang: resolvedLang
-            )
-            if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
-                self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
+            // Compute Popover snapshots ONLY when Popover is actually open
+            var popoverAgentAllHostsSnap: DashboardPayload? = nil
+            var popoverSnap: DashboardPayload? = nil
+            if popVisible {
+                let agentAll: DashboardPayload
+                if popoverSource == "all" {
+                    agentAll = todayAllSnap
+                } else {
+                    agentAll = store.snapshot(
+                        range: .today,
+                        sourceFilter: popoverSource,
+                        hostFilter: "all",
+                        launchAtLogin: loginEnabled,
+                        now: now,
+                        includeHeatmap: false,
+                        includeBillingAndBudget: true,
+                        cachedBridgeSnap: sharedBridge
+                    )
+                }
+                popoverAgentAllHostsSnap = agentAll
+                if popoverHost == "all" {
+                    popoverSnap = agentAll
+                } else {
+                    popoverSnap = store.snapshot(
+                        range: .today,
+                        sourceFilter: popoverSource,
+                        hostFilter: popoverHost,
+                        launchAtLogin: loginEnabled,
+                        now: now,
+                        includeHeatmap: false,
+                        includeBillingAndBudget: true,
+                        cachedBridgeSnap: sharedBridge
+                    )
+                }
+            }
+
+            // Compute Main Dashboard snapshot + JSON encoding ONLY when Main Window is visible
+            var jsonStr: String? = nil
+            if winVisible {
+                let viewSnap: DashboardPayload
+                if needHeatmapForToday {
+                    viewSnap = todayAllSnap
+                } else {
+                    viewSnap = store.snapshot(
+                        range: currentRange,
+                        dateString: currentDate,
+                        startDate: currentStartDate,
+                        endDate: currentEndDate,
+                        sourceFilter: currentSource,
+                        hostFilter: currentHost,
+                        launchAtLogin: loginEnabled,
+                        now: now,
+                        includeHeatmap: true,
+                        includeBillingAndBudget: true,
+                        cachedBridgeSnap: sharedBridge
+                    )
+                }
+                if let data = try? encoder.encode(viewSnap), let s = String(data: data, encoding: .utf8) {
+                    jsonStr = s
+                }
+            }
+
+            let selectedPopSrc = popoverSource
+            let selectedPopHost = popoverHost
+            let resolvedLang = L10n.resolve(todayAllSnap.settings.language)
+            let todayAllSources = popVisible
+                ? Array(Set(todayAllSnap.bySource.map { $0.name } + todayAllSnap.billingWindows.window7d.stats.sources))
+                : []
+            let allActiveBySource = popVisible ? todayAllSnap.livePulse.activeBySource : []
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.latestTodaySnapshot = todayAllSnap
+                self.updateStatusBarTitle(todayAllSnap)
+                if self.popover.isShown, let pSnap = popoverSnap, let pAllHosts = popoverAgentAllHostsSnap {
+                    self.popoverVC.update(
+                        with: pSnap,
+                        agentAllHostsSummary: pAllHosts.byHost,
+                        todayAllSources: todayAllSources,
+                        allActiveBySource: allActiveBySource,
+                        selectedSource: selectedPopSrc,
+                        selectedHost: selectedPopHost,
+                        lang: resolvedLang
+                    )
+                }
+                if self.webLoaded, self.mainWindow?.isVisible == true, let jsPayload = jsonStr {
+                    self.webView?.evaluateJavaScript("window.__pulseReceiveStats && window.__pulseReceiveStats(\(jsPayload));")
+                }
             }
         }
     }
@@ -1151,6 +1295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if let udm = body["updateDownloadMirror"] as? String { s.updateDownloadMirror = udm }
                     if let db = (body["dailyBudgetUsd"] as? NSNumber)?.doubleValue { s.dailyBudgetUsd = db }
                     if let mb = (body["monthlyBudgetUsd"] as? NSNumber)?.doubleValue { s.monthlyBudgetUsd = mb }
+                    if let ls = body["launchSilentlyInMenuBar"] as? Bool { s.launchSilentlyInMenuBar = ls }
                 }
                 if updated.notificationsEnabled && self.canUseUserNotifications {
                     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }

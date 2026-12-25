@@ -39,6 +39,8 @@ public struct AppSettings: Codable, Equatable {
     /// Optional offline budget caps (USD, 0 = disabled)
     public var dailyBudgetUsd: Double
     public var monthlyBudgetUsd: Double
+    /// Stay silently in the menu bar on launch (skip opening main window & loading WebKit until opened)
+    public var launchSilentlyInMenuBar: Bool
 
     public static let `default` = AppSettings(
         menuBarMode: "throughput",
@@ -70,7 +72,8 @@ public struct AppSettings: Codable, Equatable {
         updateNotesTiming: "after",
         updateDownloadMirror: "",
         dailyBudgetUsd: 0,
-        monthlyBudgetUsd: 0
+        monthlyBudgetUsd: 0,
+        launchSilentlyInMenuBar: true
     )
 
     public init(
@@ -103,7 +106,8 @@ public struct AppSettings: Codable, Equatable {
         updateNotesTiming: String = "after",
         updateDownloadMirror: String = "",
         dailyBudgetUsd: Double = 0,
-        monthlyBudgetUsd: Double = 0
+        monthlyBudgetUsd: Double = 0,
+        launchSilentlyInMenuBar: Bool = true
     ) {
         self.menuBarMode = menuBarMode
         self.contextWarnThreshold = contextWarnThreshold
@@ -135,6 +139,7 @@ public struct AppSettings: Codable, Equatable {
         self.updateDownloadMirror = updateDownloadMirror
         self.dailyBudgetUsd = dailyBudgetUsd
         self.monthlyBudgetUsd = monthlyBudgetUsd
+        self.launchSilentlyInMenuBar = launchSilentlyInMenuBar
     }
 
     enum CodingKeys: String, CodingKey {
@@ -168,6 +173,7 @@ public struct AppSettings: Codable, Equatable {
         case updateDownloadMirror = "update_download_mirror"
         case dailyBudgetUsd = "daily_budget_usd"
         case monthlyBudgetUsd = "monthly_budget_usd"
+        case launchSilentlyInMenuBar = "launch_silently_in_menu_bar"
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,6 +209,7 @@ public struct AppSettings: Codable, Equatable {
         self.updateDownloadMirror = (try? c.decodeIfPresent(String.self, forKey: .updateDownloadMirror)) ?? def.updateDownloadMirror
         self.dailyBudgetUsd = (try? c.decodeIfPresent(Double.self, forKey: .dailyBudgetUsd)) ?? def.dailyBudgetUsd
         self.monthlyBudgetUsd = (try? c.decodeIfPresent(Double.self, forKey: .monthlyBudgetUsd)) ?? def.monthlyBudgetUsd
+        self.launchSilentlyInMenuBar = (try? c.decodeIfPresent(Bool.self, forKey: .launchSilentlyInMenuBar)) ?? def.launchSilentlyInMenuBar
     }
 
     public mutating func sanitize() {

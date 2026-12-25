@@ -89,6 +89,81 @@ public final class PricingCatalog {
     public let configURL: URL
     private let lock = NSLock()
     private var customOverrides: [String: ModelPrice] = [:]
+    private var sortedCustomCache: [(prefixLower: String, price: ModelPrice)] = []
+    private var resolvedPriceCache: [String: ModelPrice] = [:]
+    private var revisionCounter: UInt64 = 1
+
+    public var revision: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return revisionCounter
+    }
+
+    /// Lock-free single-snapshot price resolver with local memoization (0 NSLock overhead in tight loops).
+    public struct FastLookup {
+        private let sortedCustom: [(prefixLower: String, price: ModelPrice)]
+        private var memo: [String: ModelPrice]
+
+        fileprivate init(sortedCustom: [(prefixLower: String, price: ModelPrice)], seed: [String: ModelPrice]) {
+            self.sortedCustom = sortedCustom
+            self.memo = seed
+        }
+
+        public mutating func price(for model: String) -> ModelPrice {
+            if let hit = memo[model] { return hit }
+            let resolved = PricingCatalog.resolvePrice(model: model, sortedCustom: sortedCustom)
+            memo[model] = resolved
+            return resolved
+        }
+
+        public mutating func estimate(
+            model: String,
+            input: Int64,
+            cacheRead: Int64,
+            cacheWrite: Int64,
+            output: Int64
+        ) -> CostResult {
+            let p = price(for: model)
+            let invM = 1.0 / 1_000_000.0
+            let inCost = Double(max(0, input)) * invM * p.inputPerMillion
+            let crCost = Double(max(0, cacheRead)) * invM * p.cacheReadPerMillion
+            let cwCost = Double(max(0, cacheWrite)) * invM * p.cacheWritePerMillion
+            let outCost = Double(max(0, output)) * invM * p.outputPerMillion
+            let saved = Double(max(0, cacheRead)) * invM * max(0.0, p.inputPerMillion - p.cacheReadPerMillion)
+            return CostResult(costUsd: inCost + crCost + cwCost + outCost, cacheSavedUsd: saved)
+        }
+    }
+
+    private func rebuildCachesLocked() {
+        sortedCustomCache = customOverrides
+            .sorted { $0.key.count > $1.key.count }
+            .map { ($0.key.lowercased(), $0.value) }
+        resolvedPriceCache.removeAll(keepingCapacity: true)
+        revisionCounter &+= 1
+    }
+
+    private static func resolvePrice(model: String, sortedCustom: [(prefixLower: String, price: ModelPrice)]) -> ModelPrice {
+        let norm = normalizeModelName(model).lowercased()
+        for entry in sortedCustom {
+            if norm.hasPrefix(entry.prefixLower) || norm.contains(entry.prefixLower) {
+                return entry.price
+            }
+        }
+        for (prefix, price) in defaultRules {
+            if norm.hasPrefix(prefix) {
+                return price
+            }
+        }
+        return fallbackPrice
+    }
+
+    public func makeFastLookup() -> FastLookup {
+        lock.lock()
+        let custom = sortedCustomCache
+        let seed = resolvedPriceCache
+        lock.unlock()
+        return FastLookup(sortedCustom: custom, seed: seed)
+    }
 
     public init(configURL: URL? = nil) {
         let url = configURL ?? Self.defaultConfigPath
@@ -110,6 +185,7 @@ public final class PricingCatalog {
         } else {
             self.customOverrides = [:]
         }
+        rebuildCachesLocked()
     }
 
     public func allEffectiveRules() -> [PricingRuleRow] {
@@ -138,6 +214,7 @@ public final class PricingCatalog {
     public func saveOverrides(_ rules: [String: ModelPrice]) {
         lock.lock()
         self.customOverrides = rules
+        rebuildCachesLocked()
         lock.unlock()
 
         let fm = FileManager.default
@@ -152,6 +229,7 @@ public final class PricingCatalog {
     public func resetToDefaults() {
         lock.lock()
         self.customOverrides = [:]
+        rebuildCachesLocked()
         lock.unlock()
         try? FileManager.default.removeItem(at: configURL)
     }
@@ -177,23 +255,21 @@ public final class PricingCatalog {
     }
 
     public func price(for model: String) -> ModelPrice {
-        let norm = Self.normalizeModelName(model).lowercased()
         lock.lock()
-        let overrides = customOverrides
+        if let hit = resolvedPriceCache[model] {
+            lock.unlock()
+            return hit
+        }
+        let custom = sortedCustomCache
         lock.unlock()
 
-        let sortedCustom = overrides.sorted { $0.key.count > $1.key.count }
-        for (prefix, price) in sortedCustom {
-            if norm.hasPrefix(prefix.lowercased()) || norm.contains(prefix.lowercased()) {
-                return price
-            }
+        let resolved = Self.resolvePrice(model: model, sortedCustom: custom)
+        lock.lock()
+        if resolvedPriceCache.count < 512 {
+            resolvedPriceCache[model] = resolved
         }
-        for (prefix, price) in Self.defaultRules {
-            if norm.hasPrefix(prefix) {
-                return price
-            }
-        }
-        return Self.fallbackPrice
+        lock.unlock()
+        return resolved
     }
 
     public func estimate(
