@@ -2,6 +2,11 @@
 
 All notable changes to **AgentPulse** are documented in this file.
 
+## [v0.10.1] - 2026-12-25
+
+### 修复
+- **修复弹窗与主大盘无法刷出数据的死锁问题**：修复 `FSEvents` 捕获 Gemini Bridge 文件变动时 `refreshForChangedPaths` 重入同一非递归 `NSLock` 导致后台计算队列永久阻塞的回归问题，并补齐专项防死锁回归测试。
+
 ## [v0.10.0] - 2026-12-25
 
 ### 新增

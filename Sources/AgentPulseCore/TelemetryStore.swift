@@ -781,7 +781,8 @@ public final class TelemetryStore {
 
     /// O(changed files) targeted FSEvents handler: inspects ONLY the 1-5 paths reported by macOS FSEvents
     /// instead of walking all 3,000+ historical files and directories.
-    private func refreshForChangedPaths(_ rawPaths: [String]) -> (updatedTurns: Int, bridgeChanged: Bool, needsDiscovery: Bool) {
+    @discardableResult
+    public func refreshForChangedPaths(_ rawPaths: [String]) -> (updatedTurns: Int, bridgeChanged: Bool, needsDiscovery: Bool) {
         return autoreleasepool {
             let fm = FileManager.default
             let bridgeRoot = bridgeStore.paths.rootURL.path
@@ -800,10 +801,11 @@ public final class TelemetryStore {
             var seenPaths: Set<String> = []
             var updatedTurns = 0
 
-            lock.lock()
-            defer { lock.unlock() }
+            do {
+                lock.lock()
+                defer { lock.unlock() }
 
-            var dirtyTurns: [TurnRecord] = []
+                var dirtyTurns: [TurnRecord] = []
             var dirtyCursors: [FileCursor] = []
             var dirtyConvDbStates: [(dbPath: String, mtime: TimeInterval, maxIdx: Int)] = []
             var dirtyKvMtimes: [(key: String, mtime: TimeInterval, size: UInt64)] = []
@@ -980,15 +982,17 @@ public final class TelemetryStore {
                 }
             }
 
-            flushDirtyStateLocked(
-                dirtyTurns: &dirtyTurns,
-                dirtyCursors: &dirtyCursors,
-                dirtyConvDbStates: &dirtyConvDbStates,
-                dirtyKvMtimes: &dirtyKvMtimes,
-                dirtyDbMeta: &dirtyDbMeta,
-                codexRateLimitChanged: &codexRateLimitChanged
-            )
+                flushDirtyStateLocked(
+                    dirtyTurns: &dirtyTurns,
+                    dirtyCursors: &dirtyCursors,
+                    dirtyConvDbStates: &dirtyConvDbStates,
+                    dirtyKvMtimes: &dirtyKvMtimes,
+                    dirtyDbMeta: &dirtyDbMeta,
+                    codexRateLimitChanged: &codexRateLimitChanged
+                )
+            }
 
+            // Must run OUTSIDE `lock` because checkBridgeSignatureChanged() acquires `lock` briefly
             let bridgeChanged = bridgeTouched ? checkBridgeSignatureChanged() : false
             return (updatedTurns, bridgeChanged, needsDiscovery)
         }

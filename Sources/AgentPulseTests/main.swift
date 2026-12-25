@@ -1040,7 +1040,7 @@ do {
            "All 3 new sources aggregate under hostFilter=native (6 reqs)")
     expect(store.snapshot(range: .today, sourceFilter: "all", hostFilter: "orca", now: now).overall.reqs == 0,
            "All 3 new sources excluded under hostFilter=orca")
-    expect(AppInfo.version == "0.10.0", "AppInfo.version bumped to 0.10.0")
+    expect(AppInfo.version == "0.10.1", "AppInfo.version bumped to 0.10.1")
 }
 
 // Test Gemini Task Bridge read-only monitor, alerts integration, task detail, and locked config update
@@ -2100,6 +2100,21 @@ do {
     _ = silentSettingsStore.update { $0.launchSilentlyInMenuBar = false }
     let silentSettingsReload = SettingsStore(fileURL: tmpRewind.appendingPathComponent("silent_settings.json"))
     expect(silentSettingsReload.get().launchSilentlyInMenuBar == false, "SettingsStore persists launchSilentlyInMenuBar=false across reload")
+
+    // Regression test: FSEvents bridge path change must NOT self-deadlock on non-recursive NSLock
+    let bridgeTmp = tmpRewind.appendingPathComponent("bridge-deadlock-test")
+    try FileManager.default.createDirectory(at: bridgeTmp, withIntermediateDirectories: true)
+    let bridgeHealthFile = bridgeTmp.appendingPathComponent(".daemon_health.json")
+    try Data("{\"pid\":123}".utf8).write(to: bridgeHealthFile)
+    let bridgeDeadlockStore = TelemetryStore(
+        paths: TelemetryPaths.defaultHome(tmpRewind),
+        settingsStore: SettingsStore(fileURL: tmpRewind.appendingPathComponent("s2.json")),
+        bridgeStore: BridgeStore(paths: BridgePaths(rootURL: bridgeTmp)),
+        verifyStore: VerifyStore(historyURL: tmpRewind.appendingPathComponent("vh2.json"), profilesURL: tmpRewind.appendingPathComponent("vp2.json"), secretStore: InMemoryVerifySecretStore())
+    )
+    let fsRes = bridgeDeadlockStore.refreshForChangedPaths([bridgeHealthFile.path])
+    expect(fsRes.bridgeChanged == true, "refreshForChangedPaths detects bridge file change without NSLock self-deadlock")
+    expect(bridgeDeadlockStore.snapshot(range: .today).overall.reqs == 2, "snapshot() succeeds immediately after bridge FSEvents path update")
 } catch {
     expect(false, "UpdateEngine test threw unexpected error: \(error)")
 }
